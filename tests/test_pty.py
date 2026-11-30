@@ -66,14 +66,18 @@ class Screen:
 
 
 class Session:
-    def __init__(self, cols, lines, args, term, config_home, state_home, managed_fixture, gesture_fixture):
+    def __init__(self, cols, lines, args, term, config_home, state_home, managed_fixture, gesture_fixture, profile_fixture):
         self.master, self.slave = pty.openpty()
         self.original = termios.tcgetattr(self.slave)
+        self.profile_fixture = profile_fixture
+        self.temporary_state = tempfile.TemporaryDirectory(dir=ROOT) if state_home is None else None
+        if self.temporary_state is not None:
+            state_home = self.temporary_state.name
         self.output = bytearray()
         self.resize(cols, lines, notify=False)
         env = dict(os.environ, TERM=term,
                    XDG_CONFIG_HOME=str(config_home or ROOT / ".test-no-default-config"),
-                   XDG_STATE_HOME=str(state_home or ROOT / ".test-no-default-state"))
+                   XDG_STATE_HOME=str(state_home))
         env["CARDPUTER_UI_TTY1_SESSION"] = "1"
         entry = ENTRY
         if managed_fixture is not None:
@@ -87,7 +91,18 @@ class Session:
                 source = source.replace("GESTURE_OWNER = 0", f"GESTURE_OWNER = {os.geteuid()}")
             entry.write_text(source, encoding="utf-8")
             entry.chmod(0o700)
-        self.process = subprocess.Popen([str(entry), *args], stdin=self.slave, stdout=self.slave,
+        command = [str(entry), *args]
+        if profile_fixture:
+            profile = ROOT / "extras/profile.d/cardputer-zero-ui.sh"
+            source = profile.read_text().replace("/dev/tty1", os.ttyname(self.slave))
+            source = source.replace("/usr/local/bin/cardputer-zero-ui", str(entry))
+            profile_fixture.write_text(source)
+            env.pop("CARDPUTER_UI_TTY1_SESSION", None)
+            env.pop("SSH_CONNECTION", None)
+            env.pop("CARDPUTER_UI_SESSION_STARTED", None)
+            command = ["/usr/bin/bash", "--noprofile", "--norc", "-lic",
+                       '. "$1"; echo SHELL_RETURNED', "-bash", str(profile_fixture)]
+        self.process = subprocess.Popen(command, stdin=self.slave, stdout=self.slave,
                                         stderr=self.slave, env=env, preexec_fn=self.controlling_tty)
 
     @staticmethod
@@ -120,6 +135,11 @@ class Session:
     def send(self, value):
         os.write(self.master, value)
 
+    def stop(self):
+        self.process.terminate()
+        assert self.process.wait(timeout=3) == 0
+        self.check_restored()
+
     def exit_with(self, key, code=0):
         self.send(key)
         assert self.process.wait(timeout=3) == code
@@ -129,7 +149,10 @@ class Session:
         while self.read(0):
             pass
         assert termios.tcgetattr(self.slave) == self.original
-        assert self.output.endswith(b"\x1b[?25h"), self.output[-80:]
+        if self.profile_fixture:
+            assert b"\x1b[?25h" in self.output
+        else:
+            assert self.output.endswith(b"\x1b[?25h"), self.output[-80:]
 
     def close(self):
         if self.process.poll() is None:
@@ -141,12 +164,14 @@ class Session:
                 self.process.wait()
         os.close(self.slave)
         os.close(self.master)
+        if self.temporary_state is not None:
+            self.temporary_state.cleanup()
 
 
 @contextmanager
 def terminal(cols, lines, *args, term="xterm", config_home=None, state_home=None,
-             managed_fixture=None, gesture_fixture=None):
-    session = Session(cols, lines, args, term, config_home, state_home, managed_fixture, gesture_fixture)
+             managed_fixture=None, gesture_fixture=None, profile_fixture=None):
+    session = Session(cols, lines, args, term, config_home, state_home, managed_fixture, gesture_fixture, profile_fixture)
     try:
         yield session
     finally:
@@ -164,7 +189,7 @@ def test_home():
             assert "78% +" not in p.screen.text()
             p.expect("21 Jan 2025")
             assert "2h 14m" not in p.screen.text()
-            p.expect("q Exit")
+            p.expect("l Lock")
             assert p.screen.rows[0][-1][0] == "%"
             assert p.screen.rows[0][0][1]
             assert p.screen.rows[lines - 2][0][0] == "-"
@@ -195,7 +220,7 @@ def test_home():
             p.expect("Tab then Enter")
             p.send(b"\t\r")
             p.expect("Settings", selected=True)
-            p.exit_with(b"q")
+            p.stop()
             assert (b"\x1b[?1049h" in p.output) == (term != "linux")
 
 
@@ -211,7 +236,7 @@ def test_apps():
         p.expect("Screen lock only")
         p.send(b"\t\r")
         p.expect("[LIST]", selected=True)
-        p.exit_with(b"q")
+        p.stop()
 
     with terminal(63, 20, "--demo", "apps", "--fixture", str(ROOT / "tests/apps.txt")) as p:
         p.expect("Alpha", selected=True)
@@ -248,7 +273,7 @@ def test_themes():
                 p.send(b"xxxxc")
                 p.expect("Amber")
                 assert b"\x1b[0;33;40;1m" in p.output
-                p.exit_with(b"q")
+                p.stop()
             assert (root / "cardputer-zero-ui/theme").read_text() == "Amber\n"
             with terminal(columns, lines, term=term, config_home=root, state_home=root) as p:
                 p.expect("Amber")
@@ -256,7 +281,7 @@ def test_themes():
                 p.send(b"xxxxz")
                 p.expect("Default")
                 assert b"\x1b[0;32;40;1m" in p.output
-                p.exit_with(b"q")
+                p.stop()
 
 
 def test_config():
@@ -305,6 +330,54 @@ def wait_blank(p):
     assert not p.screen.text().strip(), p.screen.text()
 
 
+def test_managed_restart():
+    with tempfile.TemporaryDirectory(dir=ROOT) as temporary:
+        root = Path(temporary)
+        cfg = root / "cardputer-zero-ui/config.ini"
+        cfg.parent.mkdir()
+        original = "[display]\nrenderer=pixel\ntimeout_seconds=60\n[navigation]\nstart_screen=settings\n[labels]\nsettings=Fixture Setup\n"
+        cfg.write_text(original)
+        states = root / "state"
+        options = dict(term="linux", config_home=root, state_home=states, managed_fixture=root / "real-ui",
+                       profile_fixture=root / "profile.sh")
+        with terminal(63, 20, **options) as p:
+            p.expect("Fixture Setup")
+            assert b"using ANSI" in p.output  # The PTY has no Cardputer DRM device.
+            p.send(b"cx" * 7 + b"c")
+            for value in ("List", "12h", "Amber", "120 s", "15 s", "2 min"):
+                p.expect(value)
+            p.send(b"l")
+            p.expect("Shift+S Sign out")
+            p.send(b"S\r")
+            p.expect("Sign out of this session?")
+            p.send(b"\x1b")
+            p.expect("Tab then Enter")
+            p.send(b"\t\r")
+            p.expect("Fixture Setup")
+            p.send(b"l")
+            p.expect("Shift+S Sign out")
+            p.send(b"S")
+            p.expect("Sign out of this session?")
+            p.exit_with(b"\r")
+            assert b"SHELL_RETURNED" not in p.output
+        with terminal(63, 20, **options) as p:
+            p.expect("Fixture Setup")
+            for value in ("List", "12h", "Amber", "120 s", "15 s", "2 min"):
+                p.expect(value)
+            assert b"\x1b[0;33;40;22m" in p.output
+            p.send(b"q")
+            p.read(.15)
+            assert p.process.poll() is None
+            p.send(b"l")
+            p.expect("Shift+S Sign out")
+            p.send(b"S")
+            p.expect("Sign out of this session?")
+            p.exit_with(b"\r")
+        assert cfg.read_text() == original
+        assert (states / "cardputer-zero-ui/status").read_text() == "off\n"
+        assert (states / "cardputer-zero-ui/bright").read_text() == "off\n"
+
+
 def test_timeout():
     for cols, lines, term in ((64, 21, "xterm"), (63, 20, "linux")):
         with tempfile.TemporaryDirectory(dir=ROOT) as temp:
@@ -345,7 +418,7 @@ def test_timeout():
                 p.send(b"z")
                 p.expect("Off", selected=True)
                 assert p.read(1.2) == 0
-                p.exit_with(b"q")
+                p.stop()
             assert config.read_text(encoding="ascii") == original
             state = state_home / "cardputer-zero-ui" / "screen-timeout"
             assert state.read_text(encoding="ascii") == "0\n"
@@ -358,7 +431,7 @@ def test_timeout():
                 p.expect("Off", selected=True)
                 p.send(b"c")
                 p.expect("15 s", selected=True)
-                p.exit_with(b"q")
+                p.stop()
             assert state.read_text(encoding="ascii") == "15\n"
 
             with terminal(cols, lines, "--config", str(config), **settings) as p:
@@ -401,7 +474,7 @@ def test_gestures():
                 p.expect("Tab then Enter")
                 p.send(b"\t\r")
                 p.expect("[GRID]", selected=True)
-                p.exit_with(b"q")
+                p.stop()
 
             with terminal(cols, lines, **options) as p:
                 p.expect("[GRID]", selected=True)
@@ -434,7 +507,7 @@ def test_gestures():
                 p.expect("1 s", selected=True)
                 p.send(b"z")
                 p.expect("Off", selected=True)
-                p.exit_with(b"q")
+                p.stop()
 
             lock_pref = root / "state/cardputer-zero-ui/lock-timeout"
             assert lock_pref.read_text() == "0\n"
@@ -449,7 +522,7 @@ def test_gestures():
                 p.expect("Tab then Enter")
                 p.send(b"\t\r")
                 p.expect("[GRID]", selected=True)
-                p.exit_with(b"q")
+                p.stop()
 
 
 def test_signout():
@@ -473,14 +546,14 @@ def test_signout():
                 p.expect("Sign-out timeout", selected=True)
                 p.send(b"c")
                 p.expect("2 min", selected=True)
-                p.exit_with(b"q")
+                p.stop()
             signout_path = state_home / "cardputer-zero-ui" / "signout-timeout"
             assert signout_path.read_text() == "120\n"
             with terminal(cols, lines, **managed) as p:
                 p.expect("Sign-out timeout")
                 p.send(b"f")
                 p.expect("2 min", selected=True)
-                p.exit_with(b"q")
+                p.stop()
 
             config.write_text("[display]\ntimeout_seconds=0\n[session]\nsignout_seconds=1\n")
             with terminal(cols, lines, **common) as p:
@@ -494,7 +567,7 @@ def test_signout():
                 p.expect("Tab then Enter")
                 p.send(b"\t\r")
                 p.expect("Apps", selected=True)
-                p.exit_with(b"q")
+                p.stop()
 
             config.write_text("[display]\ntimeout_seconds=1\n[session]\nsignout_seconds=3\n")
             with terminal(cols, lines, "--config", str(config), **managed) as p:
@@ -530,7 +603,7 @@ def test_signout():
                 p.expect("[LIST]", selected=True)
                 assert p.read(1.5) == 0
                 assert p.process.poll() is None
-                p.exit_with(b"q")
+                p.stop()
 
             assert signout_path.read_text() == "120\n"
 
@@ -549,7 +622,7 @@ def measure(configured):
         args = ("--config", str(config)) if configured else ()
         with terminal(63, 20, *args, term="linux") as p:
             p.expect("Apps", selected=True)
-            p.expect("q Exit")
+            p.expect("l Lock")
             while p.read(0):
                 pass
             first_ticks, first_rss = proc_usage(p.process.pid)
@@ -567,7 +640,7 @@ def measure(configured):
             print(f"Idle home ({variant}): {elapsed:.2f} s; CPU {final_ticks - first_ticks} ticks "
                   f"at {os.sysconf('SC_CLK_TCK')} Hz; RSS {first_rss} -> {final_rss} KiB; "
                   f"{writes} PTY reads carrying {count} display bytes")
-            p.exit_with(b"q")
+            p.stop()
 
 
 if __name__ == "__main__":
@@ -578,6 +651,7 @@ if __name__ == "__main__":
         test_apps()
         test_config()
         test_themes()
+        test_managed_restart()
         test_timeout()
         test_gestures()
         test_signout()

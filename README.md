@@ -26,14 +26,14 @@ Use Linux with Python 3.9 or later, GNU env and an interactive ANSI terminal. No
 | **V** | Toggle the apps screen between grid and list. |
 | **L** | Lock the current view immediately. |
 | **Hold Tab for 3 seconds** | Lock from the built-in keyboard when the optional hardware service is running. |
-| **Q** | Exit to the shell from an unlocked UI screen. |
-| **Ctrl+C** | Exit and restore terminal settings. |
+| **Shift+S**, then **Enter** | From the lock screen, confirm sign-out of the managed tty1 session. **Esc** cancels. |
+| **Switch to tty2** | Use the stock console. |
 
 Use lowercase **f** for ↑, **z** for ←, **x** for ↓, and **c** for →. These mirror the matching positions in the stock V5 Fn layer. Fn plus those keys also works through the arrow sequences, as do external arrow keys. Login and shell typing use the system keymap. The letter shortcuts keep navigation usable without switching layers. Files shows its availability in Home. System displays status read from Linux. Apps ships empty in both views. The test fixture is display-only and available through demo mode.
 
 By default the unlocked UI blanks after 60 seconds of inactivity. Press any key that the terminal delivers to wake to the clock and lock screen. The lock screen defaults to a separate 10-second visible period after a manual lock or wake. The wake key is discarded. Press Tab followed by Enter to resume where you left off. An intervening or reversed key press cannot unlock it. Press **L** to open the same lock screen immediately.
 
-This is a password-free privacy screen inside an already authenticated session. To secure the console, exit the UI and log out of the shell so Linux requires account credentials again. Ctrl+C still exits to the shell when sign-out is Off. While blanked, the app displays black, hides the cursor, and stops refreshing status and the clock. The console driver controls the physical backlight. Backlight behavior and battery savings require hardware measurement.
+This is a password-free privacy screen inside an already authenticated session. To require account credentials again, press **L**, then **Shift+S** from the lock screen, and confirm with a separate **Enter**. This restores the display and ends the managed tty1 login shell. Stock agetty and Fedora PAM handle signing in again. While blanked, the app displays black, hides the cursor, and stops refreshing status and the clock. The console driver controls the physical backlight. Backlight behavior and battery savings require hardware measurement.
 
 ## Configure
 
@@ -43,7 +43,7 @@ Set the ANSI palette and brightness, clock format, status visibility and samplin
 
 **Settings → Theme** cycles Default, Amber, Ice and High contrast. Left and Right or Enter apply the selection immediately in both renderers and save it to **$XDG_STATE_HOME/cardputer-zero-ui/theme**. Default uses the foreground and background in the configuration. Pixel text advances by six pixels per glyph at unit scale. ANSI uses single-width terminal cells. Remove old navigation overrides from **[keys]** to adopt the new defaults, or set **up=f**, **left=z**, **down=x** and **right=c** there.
 
-**Settings → Screen timeout** controls the unlocked UI and offers Off, 15 s, 30 s, 60 s, 120 s and 300 s. **Lock timeout** controls how long the lock screen stays visible and offers Off, 5 s, 10 s, 15 s, 30 s, 60 s and 120 s. Use Left or Right to cycle, or Enter for the next value. The UI saves these values separately in **$XDG_STATE_HOME/cardputer-zero-ui/screen-timeout** and **lock-timeout**, with **~/.local/state** as the default. It replaces the changed state file atomically and leaves the INI intact. Other in-app changes last for the current process except the theme and sign-out preference.
+**Settings → Screen timeout** controls the unlocked UI and offers Off, 15 s, 30 s, 60 s, 120 s and 300 s. **Lock timeout** controls how long the lock screen stays visible and offers Off, 5 s, 10 s, 15 s, 30 s, 60 s and 120 s. Use Left or Right to cycle, or Enter for the next value. The UI saves these values separately in **$XDG_STATE_HOME/cardputer-zero-ui/screen-timeout** and **lock-timeout**, with **~/.local/state** as the default. It replaces the changed state file atomically and leaves the INI intact. The app saves clock format, Apps view, status visibility and text brightness in the same state directory. User choices apply on the next login. The app accepts a legacy **[keys] quit** entry as inert so older config files still load.
 
 Optional **[display] timeout_seconds** and **lock_timeout_seconds** values in the default INI, each from 0 to 3600, seed the settings before a user choice exists. Zero disables the corresponding blanking timer. Values in an explicit **--config** take precedence and the corresponding row is marked **(config)**. In that launch, edit the INI to change the fixed value. Explicit files without a timeout still use the normal per-user preference. Demo mode keeps settings in memory.
 
@@ -61,7 +61,7 @@ The UI watches for fresh replacements with inotify. If the directory is absent a
 
 **Settings → Sign-out timeout** is available when Fedora's interactive non-root Bash login on tty1 starts the UI through the installed system-wide profile. The default is **Off**. Choose 2, 5, 10, 15, or 30 minutes to have the profile end that login after inactivity. The tty1 getty then returns to the Fedora sign-in prompt.
 
-A recognized action in the unlocked UI restarts the sign-out interval. Blanking, waking, lock input, and Tab→Enter by itself leave that deadline in place. The screen timeout and Tab→Enter still provide the fast privacy lock before sign-out. With sign-out enabled, Ctrl+C from the locked or blanked UI is treated as lock input. Q and Ctrl+C from the unlocked UI still return to the current shell, ending the UI's timer. Use the shell's logout to end the session when already at the shell.
+A recognized action in the unlocked UI restarts the sign-out interval. Blanking, waking, lock input, and Tab→Enter by itself leave that deadline in place. The screen timeout and Tab→Enter still provide the fast privacy lock before sign-out. Manual sign-out is available even when the timer is Off. Use tty2 for a stock console. System signals still tear down the UI and restore text mode.
 
 The user preference is stored in **$XDG_STATE_HOME/cardputer-zero-ui/signout-timeout**, with **~/.local/state** as the default. An optional **[session] signout_seconds** value from 0 to 3600 seeds the preference. Use 0 for Off. An explicit **--config** containing that value fixes it for the launch. Standalone, development, recovery, and personal-launcher sessions cannot trigger tty1 sign-out.
 
@@ -112,14 +112,14 @@ install -D -o 0 -g 0 -m 0644 extras/udev/72-cardputer-zero-lcd.rules "$TARGET/et
 install -D -o 0 -g 0 -m 0644 libexec/cardputer-zero-ui/pixel-native.so "$TARGET/usr/local/libexec/cardputer-zero-ui/pixel-native.so"
 ~~~
 
-On the Cardputer, complete enrollment and sign in on tty1. Press **Q** for the shell and set **renderer = pixel** in the existing **[display]** section of the per-user config. By default the config path is **~/.config/cardputer-zero-ui/config.ini**. Create it with the following contents if it is absent. Log out and sign in again on tty1 to run through the installed profile.
+On the Cardputer, complete enrollment and sign in on tty1. Sign into a stock shell on tty2 as the same user and set **renderer = pixel** in the existing **[display]** section of the per-user config. By default the config path is **~/.config/cardputer-zero-ui/config.ini**. Create it with the following contents if it is absent. Log out and sign in again on tty1 to run through the installed profile.
 
 ~~~ini
 [display]
 renderer = pixel
 ~~~
 
-**--renderer pixel** or **--renderer ansi** overrides the INI when supplied to the executable. For normal use with the stock profile, edit the INI. Use **renderer = ansi** or remove the renderer line to return to ANSI. Recovery tty stays available. While testing pixel mode, verify a round trip to the recovery VT and a normal **Q** return to the shell before relying on it.
+**--renderer pixel** or **--renderer ansi** overrides the INI when supplied to the executable. For normal use with the stock profile, edit the INI. Use **renderer = ansi** or remove the renderer line to return to ANSI. Recovery tty stays available. While testing pixel mode, verify a round trip to the recovery VT and confirmed sign-out back to the stock tty1 login before relying on it.
 
 ### Display eligibility and recovery
 
@@ -131,7 +131,7 @@ Fedora supplies a seat ACL for DRM primary devices through its existing udev rul
 
 For fbdev, the kernel must map tty1 to the unique framebuffer identified by the **cardputerzero,st7789v_lcd** device-tree compatible. The backend checks native dimensions, offsets, stride, memory bounds, and supported packed truecolor. It supports RGB565, BGR565, and 32-bit layouts with eight bits per colour channel and optional eight-bit alpha.
 
-On release the DRM backend restores the saved console scanout and closes its device descriptor before acknowledging the switch. When tty1 returns it rechecks the session and display, and redraws the UI or restores black if asleep. The app returns the VT to text mode on normal exit or handled signals. A failed restore ends the UI with an error. Keep the plain recovery VT available. Check the on-panel colour and partial updates, the logind ACL under an enforcing target, a round trip through tty2, and **Q** back to the text shell during handheld validation.
+On release the DRM backend restores the saved console scanout and closes its device descriptor before acknowledging the switch. When tty1 returns it waits briefly for logind activation and transient device access or DRM master errors. It watches logind events and retries access with backoff for at most 2.5 seconds. It then redraws, or restores black if asleep. Permanent acquisition errors and exhausted retries fall back to ANSI after restoring text mode. The app returns the VT to text mode on normal exit or handled signals. A failed restore ends the UI with an error. Keep the plain recovery VT available. Check the on-panel colour and partial updates, the logind ACL under an enforcing target, a round trip through tty2, and manual sign-out to the stock Fedora prompt during handheld validation. Sign back in with the normal Fedora username and password to confirm the saved settings and autostart.
 
 See the [Linux framebuffer API](https://docs.kernel.org/fb/api.html) for the fbdev format contract.
 
@@ -191,7 +191,7 @@ qemu-system-aarch64 -M virt -cpu cortex-a53 -m 1024 -display none -monitor none 
   -append 'console=ttyAMA0,115200 fbcon=map:1,nodefer video=HDMI-A-1:d rdinit=/init loglevel=5 panic=1'
 ~~~
 
-Require **STOCK_FEDORA_DRM_VT_PROBE_PASS** on the serial console. The probe uses a simpledrm stand-in for the SPI connector and supplies test session metadata for the real libsystemd calls. It verifies the unprivileged backend selector, full and partial updates, an unchanged frame, VT away and back, and restoration while a second process keeps an independent DRM descriptor open. It also injects a failure after setting the mode. The handheld check covers real SPI transfer, display colours, PAM and logind seat ACLs under SELinux, and recovery after switching VTs.
+Require **STOCK_FEDORA_DRM_VT_PROBE_PASS** on the serial console. The probe uses a simpledrm stand-in for the SPI connector and supplies test session metadata for the real libsystemd calls. It verifies the unprivileged backend selector, full and partial updates, an unchanged frame, VT away and back with delayed activation and DRM device access, and restoration while a second process keeps an independent DRM descriptor open. It also injects a failure after setting the mode. The handheld check covers real SPI transfer, display colours, PAM and logind seat ACLs under SELinux, and recovery after switching VTs.
 
 The PTY tests exercise the executable at both target sizes, 40×14, and a larger terminal. They cover navigation, empty apps and fixture paging, configuration, independent screen and lock timeouts, trusted gesture events, wake and lock key order, sign-out while blanked or receiving lock input, persisted preferences, resize and terminal restoration.
 

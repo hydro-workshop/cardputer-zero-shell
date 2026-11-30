@@ -289,7 +289,7 @@ class Renderer:
             self.zone("clock", (205, 103, 113, 45), (clock, date), local_time)
         keys = ui.config["keys"]
         self.footer(((keys["up"] + "/" + keys["down"], "Move"), ("Enter", "Open"),
-                     (keys["lock"], "Lock"), (keys["quit"], "Exit")), ui.notice)
+                     (keys["lock"], "Lock")), ui.notice)
 
     def apps(self, ui, now):
         p = self.surface
@@ -367,9 +367,13 @@ class Renderer:
         clock, date = ui.lock_time(now)
         self.zone("clock", (2, 37, 316, 60), clock, lambda: p.centered(39, clock, self.accent, 8))
         self.zone("date", (2, 106, 316, 17), date, lambda: p.centered(106, date, self.ink))
-        self.zone("privacy", (2, 132, 316, 12), True,
-                  lambda: p.centered(132, "Screen lock only", self.quiet))
-        keys = (("Enter", "Resume"),) if ui.armed else (("Tab", "then Enter"),)
+        caption = ui.lock_caption()
+        self.zone("privacy", (2, 132, 316, 12), caption,
+                  lambda: p.centered(132, caption, self.quiet))
+        if ui.confirm_signout:
+            keys = (("Enter", "Sign out"), ("Esc", "Cancel"))
+        else:
+            keys = (("Enter", "Resume"),) if ui.armed else (("Tab", "then Enter"),)
         self.footer(keys)
 
 

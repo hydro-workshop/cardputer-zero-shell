@@ -10,7 +10,7 @@ import time
 SCREENS = ("home", "apps", "system", "settings", "lock")
 COLORS = ("black", "red", "green", "yellow", "blue", "magenta", "cyan", "white")
 DEFAULT_KEYS = dict(up="f", down="x", left="z", right="c", back="b",
-                    view="v", lock="l", quit="q")
+                    view="v", lock="l")
 DEFAULT_LABELS = dict(apps="Apps", files="Files", system="System", settings="Settings")
 SAMPLE_TIME = 1737425700
 TIMEOUT_CHOICES = (0, 15, 30, 60, 120, 300)
@@ -25,6 +25,8 @@ GESTURE_OWNER = 0
 LOCK_TIMEOUT_STATE = "lock-timeout"
 LOCK_TIMEOUT_CHOICES = (0, 5, 10, 15, 30, 60, 120)
 DEFAULT_LOCK_TIMEOUT = 10
+EDITABLE = {"clock": ("12h", "24h"), "view": ("list", "grid"),
+            "status": ("on", "off"), "bright": ("on", "off")}
 THEME_STATE = "theme"
 THEMES = {"Default": None, "Amber": ("yellow", "black"),
           "Ice": ("cyan", "black"), "High contrast": ("white", "black")}
@@ -56,7 +58,7 @@ def read_config(path, required):
         "navigation": ("start_screen", "default_item", "apps_view"),
         "status": ("visible", "refresh_seconds"),
         "session": ("signout_seconds",),
-        "keys": DEFAULT_KEYS,
+        "keys": (*DEFAULT_KEYS, "quit"),
         "labels": DEFAULT_LABELS,
     }
     if ini.defaults():
@@ -139,6 +141,11 @@ def save_preference(directory, filename, value):
             os.fsync(target.fileno())
             target.close()
             os.replace(staged, os.path.join(directory, filename))
+            directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
         finally:
             try:
                 os.unlink(staged)
@@ -320,11 +327,17 @@ class Interface:
         self.screen = config["screen"]
         self.return_to = "home"
         self.armed = False
+        self.confirm_signout = self.signout_requested = False
         self.asleep = False
         self.state_dir = state_dir
         self.base_colors = (config["fg"], config["bg"])
         theme = read_value(os.path.join(state_dir, THEME_STATE)) if state_dir is not None else ""
         self.apply_theme(theme if theme in THEMES else "Default")
+        if state_dir is not None:
+            for key, choices in EDITABLE.items():
+                stored = read_value(os.path.join(state_dir, key))
+                if stored in choices:
+                    config[key] = stored == "on" if key in ("status", "bright") else stored
         self.managed = managed
         self.fixed_timeout = explicit_config and config["timeout"] is not None
         self.fixed_signout = explicit_config and config["signout"] is not None
@@ -366,7 +379,7 @@ class Interface:
     def lock(self):
         if self.screen != "lock":
             self.return_to, self.screen = self.screen, "lock"
-        self.armed = False
+        self.armed = self.confirm_signout = False
 
     def timeout_preference(self, option, filename, choices, default, fixed):
         if self.state_dir is not None and not fixed:
@@ -411,14 +424,29 @@ class Interface:
                 return
         setattr(self, attribute, seconds)
 
+    def edit_preference(self, key, value):
+        if self.state_dir is not None:
+            stored = ("on" if value else "off") if isinstance(value, bool) else value
+            try:
+                save_preference(self.state_dir, key, stored)
+            except OSError:
+                self.notice = f"Could not save {key}"
+                return False
+        self.config[key] = value
+        return True
+
     def move(self, action, width):
-        key = self.config["keys"]
-        if action == "quit" and self.screen != "lock":
-            return False
         if self.screen == "lock":
-            if self.armed and action == "enter":
-                self.screen = self.return_to
-            self.armed = not self.armed and action == "tab"
+            if self.confirm_signout:
+                self.confirm_signout = False
+                self.signout_requested = self.managed and action == "enter"
+            elif action == "signout" and self.managed:
+                self.armed = False
+                self.confirm_signout = True
+            else:
+                if self.armed and action == "enter":
+                    self.screen = self.return_to
+                self.armed = not self.armed and action == "tab"
             return True
         if action == "lock":
             self.lock()
@@ -434,7 +462,7 @@ class Interface:
             if action == "enter":
                 destination = labels[self.home]
                 if destination == "files":
-                    self.notice = f"Files unavailable   [{key['quit']}] Exit"
+                    self.notice = "Files unavailable"
                 else:
                     self.screen = destination
         elif self.screen == "apps":
@@ -451,11 +479,11 @@ class Interface:
                 if self.setting == 0:
                     self.toggle_view()
                 elif self.setting == 1:
-                    self.config["clock"] = "12h" if self.config["clock"] == "24h" else "24h"
+                    self.edit_preference("clock", "12h" if self.config["clock"] == "24h" else "24h")
                 elif self.setting == 2:
-                    self.config["status"] = not self.config["status"]
+                    self.edit_preference("status", not self.config["status"])
                 elif self.setting == 3:
-                    self.config["bright"] = not self.config["bright"]
+                    self.edit_preference("bright", not self.config["bright"])
                 elif self.setting == 4:
                     self.change_theme(-1 if action == "left" else 1)
                 else:
@@ -463,7 +491,9 @@ class Interface:
         return True
 
     def toggle_view(self):
-        self.view = "list" if self.view == "grid" else "grid"
+        view = "list" if self.view == "grid" else "grid"
+        if self.edit_preference("view", view):
+            self.view = view
 
     @staticmethod
     def grid_columns(width):
@@ -472,7 +502,7 @@ class Interface:
     def render(self, columns, lines, now):
         c = Canvas(columns, lines)
         if columns < 40 or lines < 14:
-            c.put(0, 0, f"Need 40x14  [{self.config['keys']['quit']}] Exit"
+            c.put(0, 0, "Need 40x14"
                   if self.screen != "lock" else self.unlock_prompt())
         else:
             getattr(self, "draw_" + self.screen)(c, now)
@@ -525,7 +555,7 @@ class Interface:
             c.put(x, clock_y + 1, date, style=SECONDARY)
         key = self.config["keys"]
         c.footer(((f"{key['up']}/{key['down']}", "Move"), ("Enter", "Open"),
-                  (key["lock"], "Lock"), (key["quit"], "Exit")), self.notice)
+                  (key["lock"], "Lock")), self.notice)
 
     @staticmethod
     def battery_gauge(c, x, y, width, value):
@@ -665,19 +695,26 @@ class Interface:
                     x += glyph_width
                 x += 2
         c.center(start + len(rows) + 1, date)
-        c.center(c.height - 4, "Screen lock only", style=SECONDARY)
+        c.center(c.height - 4, self.lock_caption(), style=SECONDARY)
         c.line(c.height - 2)
         prompt = self.unlock_prompt()
         y = c.height - 1
         x = (c.width - len(prompt)) // 2
         c.put(x, y, prompt)
-        if self.armed:
+        if self.armed or self.confirm_signout:
             c.put(x, y, "Enter", style=INVERSE)
         else:
             c.put(x, y, "Tab", style=INVERSE)
             c.put(x + 9, y, "Enter", style=INVERSE)
 
+    def lock_caption(self):
+        if self.confirm_signout:
+            return "Sign out of this session?"
+        return "Shift+S Sign out" if self.managed else "Screen lock only"
+
     def unlock_prompt(self):
+        if self.confirm_signout:
+            return "Enter Sign out   Esc Cancel"
         return "Enter to resume" if self.armed else "Tab then Enter"
 
 
@@ -700,8 +737,8 @@ class Input:
                     yield "enter"
                 elif first == 9:
                     yield "tab"
-                elif first == 3:
-                    yield "interrupt"
+                elif first == ord("S"):
+                    yield "signout"
                 else:
                     yield self.keys.get(first, "other")
                 continue
@@ -1032,18 +1069,16 @@ def run(ui, gestures=None, open_display=None):
                 break
             last_activity = time.monotonic()
             if ui.asleep:
-                if not ui.signout_seconds and b"\x03" in chunk:
-                    return 130
                 ui.asleep = False
                 lock_visible_since = last_activity
                 continue
             for action in keys.actions(chunk):
                 was_locked = ui.screen == "lock"
-                if action == "interrupt" and (not was_locked or not ui.signout_seconds):
-                    return 130
-                if not interact(action):
-                    return 0
-                if was_locked and ui.screen != "lock":
+                confirming = ui.confirm_signout
+                interact(action)
+                if ui.signout_requested:
+                    return SIGNOUT_EXIT
+                if was_locked and (ui.screen != "lock" or confirming != ui.confirm_signout):
                     keys.reset()
                     break
     finally:
@@ -1118,9 +1153,14 @@ def pixel_display(managed):
     raise OSError("; ".join(errors))
 
 
+def xdg_path(variable, fallback):
+    value = os.environ.get(variable, "")
+    return value if os.path.isabs(value) else os.path.expanduser(fallback)
+
+
 def main():
     config_arg, demo, fixture, renderer, snapshot = command_options()
-    default_root = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    default_root = xdg_path("XDG_CONFIG_HOME", "~/.config")
     config_path = config_arg if config_arg is not None else default_root + "/cardputer-zero-ui/config.ini"
     try:
         config = read_config(config_path, config_arg is not None)
@@ -1138,7 +1178,7 @@ def main():
                     if len(name) > 32 or not all(32 <= ord(c) <= 126 for c in name):
                         raise ValueError("fixture names must be at most 32 printable ASCII characters")
                     apps.append(name)
-        state_root = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+        state_root = xdg_path("XDG_STATE_HOME", "~/.local/state")
         state_dir = None if demo else os.path.join(state_root, "cardputer-zero-ui")
         console = not demo and on_console()
         managed = console and os.environ.get("CARDPUTER_UI_TTY1_SESSION") == "1"

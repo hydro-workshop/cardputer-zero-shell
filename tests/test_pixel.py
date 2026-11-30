@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Pixel and VT tests. All framebuffer writes target ordinary disposable files."""
+from contextlib import contextmanager
 import errno
 import fcntl
 import mmap
@@ -582,23 +583,31 @@ def test_scheduler(folder):
         p.expect(b"home:108800\r\n")
         p.send(b"l")
         p.expect(b"lock:108800\r\n")
+        p.send(b"S\r")
+        p.expect(b"lock:17696\r\n")
+        p.send(b"\x1b")
+        p.expect(b"lock:17696\r\n")
         p.send(b"\r")
         assert not p.read(0.12)
         p.send(b"\t")
         p.expect(b"lock:10112\r\n")
         p.send(b"\r")
         p.expect(b"home:108800\r\n")
-        p.send(b"q")
+        p.send(b"l")
+        p.expect(b"lock:108800\r\n")
+        p.send(b"S")
+        p.expect(b"lock:17696\r\n")
+        p.send(b"\r")
         p.expect(b"restored")
-        p.restored()
+        p.restored(75)
 
     with PixelSession(folder, backend="pixel-failure", columns=64, lines=21) as p:
         p.expect(b"home:108800\r\n")
         p.send(b"x")
         p.expect(b"restored\r\n")
         p.expect(b"pixel renderer unavailable; using ANSI: fixture scanout failure")
-        p.expect(b"Exit")
-        p.send(b"q")
+        p.expect(b"Lock")
+        p.proc.terminate()
         p.restored()
 
     with PixelSession(folder, idle=1, locked=1, signout=4, columns=64, lines=21) as p:
@@ -614,6 +623,46 @@ def test_scheduler(folder):
         p.expect(b"blank:108800\r\n")
         p.expect(b"restored")
         p.restored(75)
+
+
+def test_retry_drm():
+    kms = ui["load_pixel"]("cz_drm")
+    fd, wake = os.pipe()
+    seat = [False]
+    opened = []
+
+    @contextmanager
+    def watch(_tty):
+        def flush():
+            os.read(fd, 1)
+            seat[0] = True
+        yield (lambda: seat[0], fd, flush)
+
+    def open_drm():
+        opened.append(time.monotonic())
+        if len(opened) <= 2:
+            code = errno.EACCES if len(opened) == 1 else errno.EBUSY
+            raise OSError(code, "fixture permission/master settling")
+        return "DRM capture"
+
+    try:
+        os.write(wake, b"+")
+        with patch.object(kms, "seat_watch", watch), patch.object(kms.Scanout, "open", open_drm):
+            assert kms.acquire_scanout(0) == "DRM capture"
+        assert len(opened) == 3 and opened[-1] - opened[0] >= 0.06
+        with patch.object(kms, "seat_watch", watch), patch.object(
+                kms.Scanout, "open", side_effect=OSError(errno.ENODEV, "panel removed")) as missing:
+            rejects(lambda: kms.acquire_scanout(0), "panel removed")
+            assert missing.call_count == 1
+        with patch.object(kms, "seat_watch", watch), patch.object(
+                kms.Scanout, "open", side_effect=PermissionError(errno.EACCES, "denied")) as denied:
+            start = time.monotonic()
+            rejects(lambda: kms.acquire_scanout(0), "denied")
+            assert 2.4 <= time.monotonic() - start < 3.5
+            assert 4 < denied.call_count <= 12
+    finally:
+        os.close(wake)
+        os.close(fd)
 
 
 def test_backend_preference():
@@ -661,7 +710,7 @@ def test_ansi_fallback():
     with terminal(63, 20, "--renderer", "pixel") as p:
         p.expect("Apps", selected=True)
         assert b"pixel renderer unavailable; using ANSI" in p.output
-        p.exit_with(b"q")
+        p.stop()
 
 
 def proc_info(pid):
@@ -672,7 +721,7 @@ def proc_info(pid):
 
 
 def benchmark(folder):
-    for kind, prompt in (("ansi", b"Exit"), ("pixel", b"home:108800\r\n")):
+    for kind, prompt in (("ansi", b"Lock"), ("pixel", b"home:108800\r\n")):
         with PixelSession(folder, backend=kind) as p:
             p.expect(prompt)
             while p.read(0):
@@ -697,7 +746,7 @@ def benchmark(folder):
                   f"{os.sysconf('SC_CLK_TCK')} Hz in 12 s, 0 idle bytes, "
                   f"{sorted(sizes)[15]} {'framebuffer' if kind == 'pixel' else 'PTY'} bytes per Home move, "
                   f"{sorted(samples)[15]:.2f} ms median including PTY dispatch")
-            p.send(b"q")
+            p.proc.terminate()
             p.restored()
 
     for native in (False, True):
@@ -736,5 +785,6 @@ if __name__ == "__main__":
             test_vt_and_probe(folder)
             test_scheduler(folder)
             test_backend_preference()
+            test_retry_drm()
             test_ansi_fallback()
             print("Pixel rendering, backend selection, fbdev, DRM allowlist and VT fixtures passed")
