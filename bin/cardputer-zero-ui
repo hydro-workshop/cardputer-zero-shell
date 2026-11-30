@@ -143,9 +143,58 @@ def save_timeout(directory, filename, seconds):
                 pass
 
 
+def wireless_name(interface):
+    # Linux Wireless Extensions SIOCGIWESSID, a read-only link query.
+    try:
+        import ctypes
+        import fcntl
+        import socket
+        import struct
+
+        name = os.fsencode(interface)
+        if len(name) >= 16:
+            return ""
+        data = ctypes.create_string_buffer(33)
+        request = bytearray(32)
+        request[:len(name)] = name
+        struct.pack_into("@PHH", request, 16, ctypes.addressof(data), len(data), 0)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as handle:
+            fcntl.ioctl(handle, 0x8B1B, request)
+        _, length, flags = struct.unpack_from("@PHH", request, 16)
+        return safe_network_name(data.raw[:min(length, 33)].removesuffix(b"\0")) if flags else ""
+    except (ImportError, OSError):
+        return ""
+
+
+def safe_network_name(data):
+    return "".join(chr(byte) if 32 <= byte <= 126 else "?" for byte in data).strip()
+
+
+def wireless_levels(text):
+    levels = {}
+    for entry in text.splitlines()[2:]:
+        interface, separator, metrics = entry.partition(":")
+        interface = interface.strip()
+        if not separator or not interface or "/" in interface or interface in (".", ".."):
+            continue
+        fields = metrics.split()
+        level = ""
+        if len(fields) >= 3:
+            try:
+                dbm = int(fields[2].rstrip("."))
+            except ValueError:
+                pass
+            else:
+                # A nonnegative WEXT level can be a driver-specific quality scale.
+                if -127 <= dbm < 0:
+                    level = f"{dbm} dBm"
+        levels[interface] = level
+    return levels
+
+
 def collect_status(demo):
     if demo:
-        return ("78%", "Connected", "2h 14m")
+        return ("78%", "Connected", "2h 14m", "Workshop WiFi", "-54 dBm")
 
     battery = "--"
     try:
@@ -162,12 +211,8 @@ def collect_status(demo):
     except OSError:
         pass
 
-    interfaces = set()
-    for entry in read_value("/proc/net/wireless").splitlines()[2:]:
-        interface, sep, _ = entry.partition(":")
-        interface = interface.strip()
-        if sep and interface and "/" not in interface and interface not in (".", ".."):
-            interfaces.add(interface)
+    levels = wireless_levels(read_value("/proc/net/wireless"))
+    interfaces = set(levels)
     try:
         for interface in os.listdir("/sys/class/net"):
             path = f"/sys/class/net/{interface}"
@@ -176,23 +221,26 @@ def collect_status(demo):
     except OSError:
         pass
     wifi = "--"
-    for interface in interfaces:
+    network = signal_level = ""
+    for interface in sorted(interfaces):
         path = f"/sys/class/net/{interface}"
         carrier = read_value(path + "/carrier")
         if carrier == "1":
             wifi = "Connected"
+            network = wireless_name(interface)
+            signal_level = levels.get(interface, "")
             break
         if carrier == "0" or read_value(path + "/operstate") == "down":
             wifi = "Offline"
 
     raw_uptime = read_value("/proc/uptime").split(maxsplit=1)
     if not raw_uptime:
-        return battery, wifi, "--"
+        return battery, wifi, "--", network, signal_level
     minutes = int(float(raw_uptime[0])) // 60
     hours, minutes = divmod(minutes, 60)
     days, hours = divmod(hours, 24)
     uptime = f"{days}d {hours}h {minutes:02d}m" if days else f"{hours}h {minutes:02d}m"
-    return battery, wifi, uptime
+    return battery, wifi, uptime, network, signal_level
 
 
 PRIMARY, INVERSE, SECONDARY = range(3)
@@ -287,7 +335,7 @@ class Interface:
         self.view = config["view"]
         self.notice = ""
         self.size = (0, 0)
-        self.status = ("--", "--", "--")
+        self.status = ("--", "--", "--", "", "")
         self.status_deadline = 0
 
     def show_status(self):
@@ -439,18 +487,19 @@ class Interface:
                 c.put(split, y, "|", style=SECONDARY)
             x = split + 2
             available = c.width - x
-            battery, wifi, uptime = self.status
             c.put(x, 0, "BATTERY" if available >= 19 else "BAT", style=SECONDARY)
-            c.right(0, battery, style=PRIMARY)
-            self.battery_gauge(c, x, 2, available, battery)
+            c.right(0, self.status[0].removesuffix(" +"), style=PRIMARY)
             wifi_y = body * 4 // 9
-            up_y = body * 7 // 9
+            clock_y = body * 7 // 9
             c.line(wifi_y - 1, x, available)
             c.put(x, wifi_y, "WI-FI", style=SECONDARY)
-            c.put(x, wifi_y + 1, wifi)
-            c.line(up_y - 1, x, available)
-            c.put(x, up_y, "UPTIME", style=SECONDARY)
-            c.put(x, up_y + 1, uptime)
+            network, level = self.home_wifi(available)
+            c.put(x, wifi_y + 1, network)
+            c.put(x, wifi_y + 2, level, style=SECONDARY)
+            clock, date = self.home_time(now)
+            c.line(clock_y - 1, x, available)
+            c.put(x, clock_y, clock)
+            c.put(x, clock_y + 1, date, style=SECONDARY)
         key = self.config["keys"]
         c.footer(((f"{key['up']}/{key['down']}", "Move"), ("Enter", "Open"),
                   (key["lock"], "Lock"), (key["quit"], "Exit")), self.notice)
@@ -501,7 +550,7 @@ class Interface:
     def draw_system(self, c, now):
         c.header(self.config["labels"]["system"])
         body = c.height - 4
-        for index, (label, value) in enumerate(zip(("Battery", "Wi-Fi", "Uptime"), self.status)):
+        for index, (label, value) in enumerate(zip(("Battery", "Wi-Fi", "Uptime"), self.status[:3])):
             y = 2 + body * index // 3
             c.put(0, y, label, style=SECONDARY)
             c.right(y, value)
@@ -549,8 +598,25 @@ class Interface:
         key = self.config["keys"]
         c.footer(((f"{key['up']}/{key['down']}", "Move"), ("Enter", "Change"), ("Esc", "Back")))
 
+    def home_wifi(self, width):
+        _, state, _, name, level = self.status
+        if state != "Connected":
+            return state, ""
+        if len(name) > width:
+            name = name[:width - 3] + "..."
+        return name or state, level
+
+    def clock_text(self, now):
+        return time.strftime("%H:%M" if self.config["clock"] == "24h" else "%I:%M", now)
+
+    def home_time(self, now):
+        clock = self.clock_text(now)
+        if self.config["clock"] == "12h":
+            clock += time.strftime(" %p", now)
+        return clock, time.strftime("%d %b %Y", now)
+
     def lock_time(self, now):
-        clock = time.strftime("%H:%M" if self.config["clock"] == "24h" else "%I:%M", now)
+        clock = self.clock_text(now)
         date = time.strftime("%a  %d %b %Y", now)
         if self.config["clock"] == "12h":
             date += time.strftime("  %p", now)
@@ -559,7 +625,7 @@ class Interface:
     def draw_lock(self, c, now):
         c.put(0, 0, "[ LOCKED ]", style=INVERSE)
         if self.config["status"]:
-            battery, wifi, _ = self.status
+            battery, wifi, _ = self.status[:3]
             c.right(0, f"BAT {battery}  WI-FI {wifi}", style=SECONDARY)
         clock, date = self.lock_time(now)
         glyph_width = 3 if c.width >= 54 else 2

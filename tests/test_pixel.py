@@ -47,8 +47,15 @@ def rasterize(native):
     assert frame == [(2, 3, 190, 32), (2, 40, 190, 32)]
     assert bytes(renderer.surface.data) != frames[0]
     frames.append(bytes(renderer.surface.data))
-    interface.status = ("10%", "Connected", "2h 14m")
+    interface.status = ("10%", *interface.status[1:])
     assert renderer.draw(interface, NOW) == [(205, 3, 113, 45)]
+    frames.append(bytes(renderer.surface.data))
+    later = time.gmtime(ui["SAMPLE_TIME"] + 60)
+    assert renderer.draw(interface, later) == [(205, 103, 113, 45)]
+    assert renderer.draw(interface, later) == []
+    interface.config["clock"] = "12h"
+    assert interface.home_time(later) == ("02:16 AM", "21 Jan 2025")
+    assert renderer.draw(interface, later) == [(205, 103, 113, 45)]
     frames.append(bytes(renderer.surface.data))
     interface.screen = "apps"
     assert renderer.draw(interface, NOW) == [(0, 0, 320, 170)]
@@ -70,6 +77,15 @@ def rasterize(native):
 
 def test_raster():
     assert rasterize(True) == rasterize(False)
+    renderer = pixel.Renderer()
+    renderer.draw(view(), NOW)
+    cells = memoryview(renderer.surface.data).cast("H")
+    icon = tuple(
+        tuple(cells[y * 320 + x] for x in (12, 20, 22))
+        for y in (10, 18, 20)
+    )
+    ink, fill = renderer.bg, renderer.accent
+    assert icon == ((ink, fill, ink), (fill, fill, fill), (ink, fill, ink))
     surf = pixel.Surface()
     surf.clip = (-100, -100, 1000, 1000)
     surf.rect(-2, -2, 3, 3, 0xf800)
@@ -79,6 +95,35 @@ def test_raster():
     assert pixels[0] == 0xf800 and pixels[-1] == 0x07e0
     assert sum(bool(value) for value in pixels) == 2
     assert all(char.upper() in pixel.GLYPHS for char in map(chr, range(32, 127)))
+
+
+def test_home_network():
+    renderer = pixel.Renderer()
+    interface = view()
+    renderer.draw(interface, NOW)
+    interface.status = ("78% +", *interface.status[1:])
+    assert renderer.draw(interface, NOW) == []
+    ansi = "\n".join("".join(chars) for chars, _ in interface.render(63, 20, NOW).rows)
+    assert "78%" in ansi and "78% +" not in ansi
+    assert ui["wireless_levels"]("header\nheader\nwlan0: 0000 50. -54. -90.\nwlan1: 0000 40. 65. 0.\n") == {
+        "wlan0": "-54 dBm", "wlan1": ""}
+    bad_name = ui["safe_network_name"](b"Long\x1b[1m network\xff fixture")
+    assert bad_name == "Long?[1m network? fixture"
+    interface.status = ("78%", "Connected", "2h 14m", bad_name, "-54 dBm")
+    assert interface.home_wifi(13) == ("Long?[1m n...", "-54 dBm")
+    assert renderer.draw(interface, NOW) == [(205, 58, 113, 44)]
+    interface.status = ("78%", "Connected", "2h 14m", "", "")
+    assert interface.home_wifi(19) == ("Connected", "")
+    assert renderer.draw(interface, NOW) == [(205, 58, 113, 44)]
+    interface.status = ("--", "Offline", "2h 14m", bad_name, "-54 dBm")
+    assert interface.home_wifi(19) == ("Offline", "")
+    for width, height in ((40, 14), (63, 20), (64, 21)):
+        ansi = "\n".join("".join(chars) for chars, _ in interface.render(width, height, NOW).rows)
+        assert "Offline" in ansi and "-54 dBm" not in ansi and "Long?" not in ansi
+    assert renderer.draw(interface, NOW) == [(205, 3, 113, 45), (205, 58, 113, 44)]
+    interface.status = ("--", "--", "2h 14m", "", "")
+    assert interface.home_wifi(19) == ("--", "")
+    assert renderer.draw(interface, NOW) == [(205, 58, 113, 44)]
 
 
 def test_snapshot(folder):
@@ -570,6 +615,7 @@ if __name__ == "__main__":
             benchmark(folder)
         else:
             test_raster()
+            test_home_network()
             test_snapshot(folder)
             test_formats(folder)
             access = folder / "access"

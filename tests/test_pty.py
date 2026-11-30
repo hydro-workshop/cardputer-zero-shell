@@ -158,7 +158,12 @@ def test_home():
         with terminal(cols, lines, "--demo", "home", term=term) as p:
             p.expect("Apps", selected=True)
             p.expect("78%")
-            p.expect("2h 14m")
+            p.expect("Workshop" if cols == 40 else "Workshop WiFi")
+            p.expect("-54 dBm")
+            p.expect("02:15")
+            assert "78% +" not in p.screen.text()
+            p.expect("21 Jan 2025")
+            assert "2h 14m" not in p.screen.text()
             p.expect("q Exit")
             assert p.screen.rows[0][-1][0] == "%"
             assert p.screen.rows[0][0][1]
@@ -244,6 +249,7 @@ def test_config():
                           "[labels]\napps=Library\n", encoding="ascii")
         with terminal(63, 20, "--config", str(config), "--demo", "home") as p:
             p.expect("Files", selected=True)
+            p.expect("02:15 AM")
             p.send(b"k\r")
             p.expect("Library")
             p.expect("[LIST]", selected=True)
@@ -407,7 +413,11 @@ def test_gestures():
                 p.expect("[GRID]", selected=True)
                 p.send(b"l")
                 p.expect("Tab then Enter")
-                assert p.read(1.2) == 0
+                deadline = time.monotonic() + 1.2
+                while time.monotonic() < deadline:
+                    p.read(max(0, deadline - time.monotonic()))
+                assert p.process.poll() is None
+                p.expect("Tab then Enter")
                 p.send(b"\t\r")
                 p.expect("[GRID]", selected=True)
                 p.exit_with(b"q")
@@ -448,7 +458,11 @@ def test_signout():
                 p.expect("Apps", selected=True)
                 p.send(b"l")
                 p.expect("Tab then Enter")
-                assert p.read(1.2) == 0
+                deadline = time.monotonic() + 1.2
+                while time.monotonic() < deadline:
+                    p.read(max(0, deadline - time.monotonic()))
+                assert p.process.poll() is None
+                p.expect("Tab then Enter")
                 p.send(b"\t\r")
                 p.expect("Apps", selected=True)
                 p.exit_with(b"q")

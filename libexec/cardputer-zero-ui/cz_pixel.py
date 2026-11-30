@@ -29,6 +29,10 @@ FONT = {
     "\x60": "0001020400", "{": "0008364100", "|": "00007f0000", "}": "0041360800",
     "~": "0804081008",
 }
+HOME_APPS_ICON = (
+    "01111011110", "01111011110", "01111011110", "01111011110", "00000000000",
+    "01111011110", "01111011110", "01111011110", "01111011110",
+)
 ICONS = (
     ("11111111111", "10000000001", "10100000001", "10010000001", "10001000001",
      "10010000001", "10100111001", "10000000001", "11111111111"),
@@ -225,11 +229,11 @@ class Renderer:
             p.rect(2, 20, 316, 1, self.quiet)
         self.zone("header", (2, 2, 316, 19), (title, mode), paint)
 
-    def battery(self, x, y, width, value):
+    def battery(self, x, y, width, value, gauge=True):
         p = self.surface
         p.text(x, y, "Battery", self.quiet)
         p.text(x, y + 12, value, self.ink, 2)
-        if "%" not in value:
+        if not gauge or "%" not in value:
             return
         capacity = int(value.split("%", 1)[0])
         count = (capacity * 5 + 50) // 100
@@ -254,7 +258,7 @@ class Renderer:
                 if selected:
                     p.rect(2, y, menu, 32, self.accent)
                 color = self.bg if selected else self.ink
-                p.icon(10, y + 7, ICONS[index], color)
+                p.icon(10, y + 7, HOME_APPS_ICON if name == "apps" else ICONS[index], color)
                 scale = 1 if p.text_width(label, 2) > menu - 44 else 2
                 p.text(41, y + (9 if scale == 2 else 12), label, color, scale)
                 if name == "files":
@@ -263,16 +267,26 @@ class Renderer:
             self.zone(name, (2, y, menu, 32), (label, selected), item)
         if visible:
             self.zone("split", (196, 3, 1, 144), True, lambda: p.rect(196, 3, 1, 144, self.quiet))
-            battery, wifi, uptime = ui.status
+            battery = ui.status[0].removesuffix(" +")
             self.zone("battery", (205, 3, 113, 45), battery,
-                      lambda: self.battery(205, 3, 113, battery))
-            for y, name, value in ((58, "Wi-Fi", wifi), (103, "Uptime", uptime)):
-                def status():
-                    p.rect(205, y, 113, 1, self.quiet)
-                    p.text(205, y + 7, name, self.quiet)
-                    p.text(205, y + 20, value, self.ink,
-                           2 if p.text_width(value, 2) <= 113 else 1)
-                self.zone(name, (205, y, 113, 35), value, status)
+                      lambda: self.battery(205, 3, 113, battery, gauge=False))
+            name, level = ui.home_wifi(19)
+
+            def network():
+                p.rect(205, 58, 113, 1, self.quiet)
+                p.text(205, 65, "Wi-Fi", self.quiet)
+                p.text(205, 78, name, self.ink, 2 if p.text_width(name, 2) <= 113 else 1)
+                p.text(205, 94, level, self.quiet)
+
+            self.zone("Wi-Fi", (205, 58, 113, 44), (name, level), network)
+            clock, date = ui.home_time(now)
+
+            def local_time():
+                p.rect(205, 103, 113, 1, self.quiet)
+                p.text(205, 115, clock, self.ink, 2)
+                p.text(205, 137, date, self.quiet)
+
+            self.zone("clock", (205, 103, 113, 45), (clock, date), local_time)
         keys = ui.config["keys"]
         self.footer(((keys["up"] + "/" + keys["down"], "Move"), ("Enter", "Open"),
                      (keys["lock"], "Lock"), (keys["quit"], "Exit")), ui.notice)
@@ -311,7 +325,7 @@ class Renderer:
     def system(self, ui, now):
         p = self.surface
         self.header(ui.config["labels"]["system"])
-        battery, wifi, uptime = ui.status
+        battery, wifi, uptime = ui.status[:3]
         self.zone("battery", (3, 30, 150, 45), battery, lambda: self.battery(3, 30, 150, battery))
         for y, name, value in ((85, "Wi-Fi", wifi), (116, "Uptime", uptime)):
             def status():
@@ -346,7 +360,7 @@ class Renderer:
         p = self.surface
         self.header("Locked")
         if ui.config["status"]:
-            battery, wifi, _ = ui.status
+            battery, wifi, _ = ui.status[:3]
             value = f"BAT {battery}  WI-FI {wifi}"
             self.zone("status", (128, 3, 190, 15), value,
                       lambda: p.right(317, 7, value, self.quiet))
