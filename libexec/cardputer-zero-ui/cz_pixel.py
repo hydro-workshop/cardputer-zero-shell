@@ -196,6 +196,8 @@ class Renderer:
         layout = (ui.screen, cfg["fg"], cfg["bg"], cfg["bright"])
         if ui.screen in ("home", "lock"):
             layout += (cfg["status"],)
+        if ui.screen == "apps" and ui.apps:
+            layout += (ui.view,)
         self.begin(layout, rgb565(background))
         getattr(self, ui.screen)(ui, now)
         self.surface.finish()
@@ -261,8 +263,6 @@ class Renderer:
                 p.icon(10, y + 7, HOME_APPS_ICON if name == "apps" else ICONS[index], color)
                 scale = 1 if p.text_width(label, 2) > menu - 44 else 2
                 p.text(41, y + (9 if scale == 2 else 12), label, color, scale)
-                if name == "files":
-                    p.right(menu - 3, y + 12, "--", color)
 
             self.zone(name, (2, y, menu, 32), (label, selected), item)
         if visible:
@@ -320,7 +320,31 @@ class Renderer:
                            self.bg if selected else self.ink)
 
                 self.zone(("app", index), (x, y, cell_width, cell_height), (name, selected), app)
-        self.footer(((ui.config["keys"]["view"], "View"), ("Esc", "Back")))
+        controls = (("Enter", "Open"),) if ui.files_installed else ()
+        self.footer((*controls, (ui.config["keys"]["view"], "View"), ("Esc", "Back")))
+
+    def files(self, ui, now):
+        p = self.surface
+        files = ui.files
+        self.header(ui.config["labels"]["files"], "Read" if files.preview is not None else "")
+        location = files.location(52)
+        self.zone("path", (2, 23, 316, 11), location,
+                  lambda: p.text(3, 25, location, self.quiet))
+        rows = files.body(52, 11)
+        for i in range(11):
+            label, picked = rows[i] if i < len(rows) else ("", False)
+            y = 35 + i * 10
+
+            def row():
+                if picked:
+                    p.rect(2, y, 316, 10, self.accent)
+                p.text(3, y + 1, label, self.bg if picked else self.ink)
+
+            self.zone(i, (2, y, 316, 10), (label, picked), row)
+        status = files.status()
+        self.zone("status", (2, 145, 316, 7), status,
+                  lambda: p.text(3, 145, status, self.quiet))
+        self.footer(ui.files_keys())
 
     def system(self, ui, now):
         p = self.surface

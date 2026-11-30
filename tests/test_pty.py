@@ -66,7 +66,7 @@ class Screen:
 
 
 class Session:
-    def __init__(self, cols, lines, args, term, config_home, state_home, managed_fixture, gesture_fixture, profile_fixture):
+    def __init__(self, cols, lines, args, term, config_home, state_home, managed_fixture, gesture_fixture, profile_fixture, home):
         self.master, self.slave = pty.openpty()
         self.original = termios.tcgetattr(self.slave)
         self.profile_fixture = profile_fixture
@@ -75,7 +75,7 @@ class Session:
             state_home = self.temporary_state.name
         self.output = bytearray()
         self.resize(cols, lines, notify=False)
-        env = dict(os.environ, TERM=term,
+        env = dict(os.environ, TERM=term, HOME=str(home or ROOT),
                    XDG_CONFIG_HOME=str(config_home or ROOT / ".test-no-default-config"),
                    XDG_STATE_HOME=str(state_home))
         env["CARDPUTER_UI_TTY1_SESSION"] = "1"
@@ -170,8 +170,8 @@ class Session:
 
 @contextmanager
 def terminal(cols, lines, *args, term="xterm", config_home=None, state_home=None,
-             managed_fixture=None, gesture_fixture=None, profile_fixture=None):
-    session = Session(cols, lines, args, term, config_home, state_home, managed_fixture, gesture_fixture, profile_fixture)
+             managed_fixture=None, gesture_fixture=None, profile_fixture=None, home=None):
+    session = Session(cols, lines, args, term, config_home, state_home, managed_fixture, gesture_fixture, profile_fixture, home)
     try:
         yield session
     finally:
@@ -195,7 +195,9 @@ def test_home():
             assert p.screen.rows[lines - 2][0][0] == "-"
             assert p.screen.rows[lines - 1][0][0] == "f"
             p.send(b"\x1b[B\r")
-            p.expect("Files unavailable")
+            p.expect("> Files")
+            p.send(b"\x1b")
+            p.expect("Files", selected=True)
             p.send(b"x\r")
             p.expect("Battery")
             p.expect("Connected")
@@ -228,7 +230,7 @@ def test_apps():
     with terminal(64, 21) as p:
         p.expect("Apps", selected=True)
         p.send(b"\r")
-        p.expect("No apps installed")
+        p.expect("Files", selected=True)
         p.expect("[GRID]", selected=True)
         p.send(b"v")
         p.expect("[LIST]", selected=True)
@@ -258,6 +260,59 @@ def test_apps():
         p.resize(90, 30)
         p.expect("Apps", selected=True)
         p.exit_with(b"\x03", 130)
+
+
+def test_files():
+    with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+        home = Path(temp)
+        folder = home / "Documents"
+        folder.mkdir()
+        (home / "Empty").mkdir()
+        (folder / "note.txt").write_bytes(b"Start\x1b[2J\r\n" + b"\n".join(
+            f"Line {i}".encode() for i in range(1, 24)))
+        os.mkfifo(home / "pipe")
+        (home / "raw.bin").write_bytes(b"\0hidden")
+        (home / "symlink").symlink_to(folder / "note.txt")
+        (home / "zero.txt").touch()
+        for cols, lines, term, mode in ((63, 20, "linux", "[GRID]"), (64, 21, "xterm", "[LIST]")):
+            with terminal(cols, lines, "--renderer", "pixel", term=term, home=home) as p:
+                p.expect("Apps", selected=True)
+                assert b"using ANSI" in p.output
+                p.send(b"\r")
+                p.expect("[GRID]", selected=True)
+                if mode == "[LIST]":
+                    p.send(b"v")
+                    p.expect("[LIST]", selected=True)
+                p.send(b"\r")
+                p.expect("Documents", selected=True)
+                p.send(b"c")
+                p.expect("note.txt", selected=True)
+                p.send(b"\r")
+                p.expect("Start?[2J")
+                p.send(b"x" * 15)
+                p.expect("Line 23")
+                p.send(b"l")
+                p.expect("Tab then Enter")
+                p.send(b"\t\r")
+                p.expect("Line 23")
+                p.send(b"z")
+                p.expect("note.txt", selected=True)
+                p.send(b"\x1b[D")
+                p.expect("Documents", selected=True)
+                p.send(b"x\r")
+                p.expect("Empty directory")
+                p.send(b"z")
+                p.expect("Empty", selected=True)
+                for name in ("pipe", "raw.bin", "symlink", "zero.txt"):
+                    p.send(b"x")
+                    p.expect(name, selected=True)
+                    p.send(b"\r")
+                    p.expect("Empty file" if name == "zero.txt" else "Unsupported file type")
+                    p.send(b"z")
+                    p.expect(name, selected=True)
+                p.send(b"\x1b")
+                p.expect(mode, selected=True)
+                p.stop()
 
 
 def test_themes():
@@ -649,6 +704,7 @@ if __name__ == "__main__":
     else:
         test_home()
         test_apps()
+        test_files()
         test_config()
         test_themes()
         test_managed_restart()

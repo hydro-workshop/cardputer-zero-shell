@@ -7,7 +7,7 @@ import sys
 import termios
 import time
 
-SCREENS = ("home", "apps", "system", "settings", "lock")
+SCREENS = ("home", "apps", "system", "settings", "lock", "files")
 COLORS = ("black", "red", "green", "yellow", "blue", "magenta", "cyan", "white")
 DEFAULT_KEYS = dict(up="f", down="x", left="z", right="c", back="b",
                     view="v", lock="l")
@@ -318,12 +318,173 @@ DIGITS = {
 }
 
 
+FILES_READ_LIMIT = 16 * 1024
+FILES_ENTRY_LIMIT = 512
+
+
+def files_ascii(text):
+    return "".join(char if 32 <= ord(char) <= 126 else "?" for char in text)
+
+
+def files_clip(text, width):
+    return text if len(text) <= width else text[:width - 3] + "..."
+
+
+class Files:
+    """Read-only directory and bounded UTF-8 preview state."""
+    def __init__(self):
+        self.fd = None
+        self.entries = []
+        self.path = os.path.expanduser("~")
+        self.index = self.line = 0
+        self.preview = None
+        self.wrapped = ()
+        self.width = 0
+        self.message = self.directory_message = ""
+        try:
+            fd = os.open(os.path.realpath(self.path), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        except OSError:
+            self.message = "Cannot read home directory"
+        else:
+            self.scan(fd)
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+    def scan(self, fd, selected=None):
+        entries = []
+        message = ""
+        try:
+            path = os.readlink(f"/proc/self/fd/{fd}")
+            with os.scandir(fd) as contents:
+                for entry in contents:
+                    if len(entries) == FILES_ENTRY_LIMIT:
+                        message = "Showing first 512 entries"
+                        break
+                    try:
+                        kind = ("dir" if entry.is_dir(follow_symlinks=False) else
+                                "file" if entry.is_file(follow_symlinks=False) else "other")
+                    except OSError:
+                        kind = "other"
+                    entries.append((entry.name, kind))
+        except OSError:
+            os.close(fd)
+            self.message = "Cannot read directory"
+            return
+        self.close()
+        self.fd = fd
+        self.path = path
+        self.message = self.directory_message = message
+        self.entries = sorted(entries, key=lambda item: (item[1] != "dir", item[0].casefold(), item[0]))
+        self.index = next((index for index, item in enumerate(self.entries) if item[0] == selected), 0)
+
+    def directory(self, name):
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                         dir_fd=self.fd)
+        except OSError:
+            self.message = "Cannot read directory"
+            return
+        self.scan(fd, os.path.basename(self.path) if name == ".." else None)
+
+    def read(self, name, kind):
+        import codecs
+        from stat import S_ISREG
+
+        self.preview = (name, ())
+        self.width = self.line = 0
+        self.wrapped = ()
+        self.message = "Unsupported file type"
+        if not kind == "file":
+            return
+        try:
+            # O_PATH pins the inode without opening a possible FIFO, device or symlink.
+            fd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=self.fd)
+            try:
+                if not S_ISREG(os.fstat(fd).st_mode):
+                    return
+                with open(f"/proc/self/fd/{fd}", "rb",
+                          opener=lambda path, flags: os.open(path, flags | os.O_NONBLOCK)) as stream:
+                    data = stream.read(FILES_READ_LIMIT + 1)
+            finally:
+                os.close(fd)
+        except OSError:
+            self.message = "Cannot read file"
+            return
+        partial = len(data) > FILES_READ_LIMIT
+        if b"\0" in data:
+            return
+        try:
+            text = codecs.utf_8_decode(data[:FILES_READ_LIMIT], "strict", not partial)[0]
+        except UnicodeError:
+            return
+        if not text:
+            self.message = "Empty file"
+            return
+        lines = tuple(files_ascii(line.expandtabs(4)) for line in text.replace("\r\n", "\n").split("\n"))
+        self.preview = (name, lines)
+        self.message = "Showing first 16 KiB" if partial else ""
+
+    def move(self, action):
+        if self.preview is not None:
+            if action in ("left", "back"):
+                self.preview = None
+                self.message = self.directory_message
+            elif action in ("up", "down") and self.wrapped:
+                delta = 1 if action == "down" else -1
+                self.line = max(0, min(len(self.wrapped) - 1, self.line + delta))
+        elif action == "back":
+            return False
+        elif action == "left" and self.fd is not None and self.path != "/":
+            self.directory("..")
+        elif self.entries:
+            if action in ("up", "down"):
+                delta = 1 if action == "down" else -1
+                self.index = max(0, min(len(self.entries) - 1, self.index + delta))
+            elif action in ("enter", "right"):
+                name, kind = self.entries[self.index]
+                if kind == "dir":
+                    self.directory(name)
+                else:
+                    self.read(name, kind)
+        return True
+
+    def body(self, width, height):
+        if self.preview is not None:
+            _, lines = self.preview
+            if self.width != width:
+                self.wrapped = tuple(line[i:i + width] for line in lines
+                                     for i in range(0, max(1, len(line)), width))
+                self.width = width
+            self.line = min(self.line, max(0, len(self.wrapped) - 1))
+            return [(line, False) for line in self.wrapped[self.line:self.line + height]]
+        start = self.index // height * height
+        prefixes = {"dir": "[+] ", "file": "    ", "other": "[!] "}
+        return [(files_clip(prefixes[kind] + files_ascii(name), width), index == self.index)
+                for index, (name, kind) in enumerate(self.entries[start:start + height], start)]
+
+    def location(self, width):
+        label = self.preview[0] if self.preview is not None else self.path
+        label = files_ascii(label)
+        return label if len(label) <= width else "..." + label[-(width - 3):]
+
+    def status(self):
+        if self.message:
+            return self.message
+        return "Empty directory" if self.preview is None and not self.entries else ""
+
+
 class Interface:
     def __init__(self, config, demo, apps, state_dir=None, explicit_config=False,
                  managed=False):
         self.config = config
         self.demo = demo
-        self.apps = apps
+        self.files_installed = not apps
+        self.apps = apps or [config["labels"]["files"]]
+        self.files = Files() if config["screen"] == "files" else None
+        self.files_origin = "apps"
         self.screen = config["screen"]
         self.return_to = "home"
         self.armed = False
@@ -452,6 +613,11 @@ class Interface:
             self.lock()
             return True
         self.notice = ""
+        if self.screen == "files":
+            if not self.files.move(action):
+                self.close_files()
+                self.screen = self.files_origin
+            return True
         if action == "back":
             self.screen = "home"
             return True
@@ -462,12 +628,14 @@ class Interface:
             if action == "enter":
                 destination = labels[self.home]
                 if destination == "files":
-                    self.notice = "Files unavailable"
+                    self.open_files("home")
                 else:
                     self.screen = destination
         elif self.screen == "apps":
             if action == "view":
                 self.toggle_view()
+            elif action == "enter" and self.files_installed:
+                self.open_files("apps")
             elif self.apps:
                 if self.view == "grid":
                     delta = delta * self.grid_columns(width)
@@ -489,6 +657,32 @@ class Interface:
                 else:
                     self.change_timeout(-1 if action == "left" else 1)
         return True
+
+    def open_files(self, origin):
+        self.files = Files()
+        self.files_origin = origin
+        self.screen = "files"
+
+    def close_files(self):
+        if self.files is not None:
+            self.files.close()
+            self.files = None
+
+    def files_keys(self):
+        keys = self.config["keys"]
+        move = (f"{keys['up']}/{keys['down']}", "Move")
+        if self.files.preview is not None:
+            return (move, (keys["left"] + "/Esc", "Back"))
+        return (move, (keys["right"] + "/Enter", "Open"), (keys["left"], "Up"), ("Esc", "Back"))
+
+    def draw_files(self, c, now):
+        c.header(self.config["labels"]["files"], "[READ]" if self.files.preview is not None else "")
+        c.put(0, 2, self.files.location(c.width), style=SECONDARY)
+        rows = self.files.body(c.width, c.height - 7)
+        for y, (label, selected) in enumerate(rows, 4):
+            c.put(0, y, label, c.width, INVERSE if selected else PRIMARY)
+        c.put(0, c.height - 3, self.files.status(), style=SECONDARY)
+        c.footer(self.files_keys())
 
     def toggle_view(self):
         view = "list" if self.view == "grid" else "grid"
@@ -530,11 +724,8 @@ class Interface:
             for row, glyph in enumerate(icon, y - 1):
                 c.put(2, row, glyph, style=style)
             label = self.config["labels"][name]
-            suffix = " --" if name == "files" else ""
-            label = label[:max(1, menu_width - 9 - len(suffix))]
+            label = label[:max(1, menu_width - 9)]
             c.put(9, y, label, style=style)
-            if suffix:
-                c.put(9 + len(label), y, suffix, style=style if style == INVERSE else SECONDARY)
         if self.config["status"]:
             for y in range(body):
                 c.put(split, y, "|", style=SECONDARY)
@@ -598,7 +789,8 @@ class Interface:
                 picked = index == self.app
                 c.put(cell * col, 3 + row * 2, ("> " if picked else "  ") + name, cell - 1,
                       INVERSE if picked else PRIMARY)
-        c.footer(((self.config["keys"]["view"], "View"), ("Esc", "Back")))
+        controls = (("Enter", "Open"),) if self.files_installed else ()
+        c.footer((*controls, (self.config["keys"]["view"], "View"), ("Esc", "Back")))
 
     def draw_system(self, c, now):
         c.header(self.config["labels"]["system"])
@@ -1188,7 +1380,10 @@ def main():
             pixels = pixel.Renderer()
             ui.status = collect_status(True)
             pixels.draw(ui, time.gmtime(SAMPLE_TIME))
-            pixel.write_png(snapshot, pixels.surface)
+            try:
+                pixel.write_png(snapshot, pixels.surface)
+            finally:
+                ui.close_files()
             return 0
 
         selected = renderer if renderer is not None else config["renderer"]
@@ -1196,6 +1391,7 @@ def main():
         try:
             return run(ui, gestures, (lambda: pixel_display(managed)) if selected == "pixel" else None)
         finally:
+            ui.close_files()
             if gestures is not None:
                 gestures.close()
     except KeyboardInterrupt:

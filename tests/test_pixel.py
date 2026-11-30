@@ -62,7 +62,7 @@ def rasterize(native):
     interface.screen = "apps"
     assert renderer.draw(interface, NOW) == [(0, 0, 320, 170)]
     interface.move("view", 64)
-    assert renderer.draw(interface, NOW) == [(2, 2, 316, 19)]
+    assert renderer.draw(interface, NOW) == [(0, 0, 320, 170)]
     for screen in ("system", "settings", "lock"):
         interface.screen = screen
         assert renderer.draw(interface, NOW) == [(0, 0, 320, 170)]
@@ -143,6 +143,65 @@ def test_home_network():
     interface.status = ("--", "--", "2h 14m", "", "")
     assert interface.home_wifi(19) == ("--", "")
     assert renderer.draw(interface, NOW) == [(205, 58, 113, 44)]
+
+
+def test_files_pixel(folder):
+    home = folder / "files-home"
+    home.mkdir()
+    data = home / "a.txt"
+    data.write_bytes(b"A" * 16383 + b"\xc3\xa9" + b"ending")
+    (home / "name\x1b[2J").write_text("safe")
+    with patch.dict(os.environ, {"HOME": str(home)}):
+        interface = view()
+        interface.open_files("apps")
+        files = interface.files
+        renderer = pixel.Renderer()
+        try:
+            assert renderer.draw(interface, NOW) == [(0, 0, 320, 170)]
+            assert renderer.draw(interface, NOW) == []
+            assert any("name?[2J" in row for row, _ in files.body(52, 11))
+            interface.move("enter", 64)
+            assert files.status() == "Showing first 16 KiB"
+            assert files.preview[1] == ("A" * 16383,)
+            assert renderer.draw(interface, NOW)
+            assert renderer.draw(interface, NOW) == []
+            interface.move("left", 64)
+            # A stale regular-file listing must still reject a replacement FIFO.
+            data.unlink()
+            os.mkfifo(data)
+            interface.move("enter", 64)
+            assert files.status() == "Unsupported file type"
+            interface.move("left", 64)
+            data.unlink()
+            interface.move("enter", 64)
+            assert files.status() == "Cannot read file"
+            interface.move("left", 64)
+            interface.move("back", 64)
+            assert interface.screen == "apps" and files.fd is None
+        finally:
+            interface.close_files()
+
+    preview = folder / "files.png"
+    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(folder))
+    subprocess.run([ENTRY, "--demo", "files", "--snapshot", preview], env=env, check=True)
+    assert struct.unpack(">II", preview.read_bytes()[16:24]) == (320, 170)
+
+    with patch.dict(os.environ, {"HOME": str(home)}):
+        with PixelSession(folder) as session:
+            session.expect(b"home:108800\r\n")
+            session.send(b"\r")
+            session.expect(b"apps:108800\r\n")
+            session.send(b"\r")
+            session.expect(b"files:108800\r\n")
+            session.send(b"c")
+            session.expect(b"files:")
+            session.send(b"z")
+            session.expect(b"files:")
+            session.send(b"\x1b")
+            session.expect(b"apps:108800\r\n")
+            session.proc.terminate()
+            session.expect(b"restored")
+            session.restored()
 
 
 def test_snapshot(folder):
@@ -775,6 +834,7 @@ if __name__ == "__main__":
             test_pixel_theme()
             test_home_network()
             test_snapshot(folder)
+            test_files_pixel(folder)
             test_formats(folder)
             access = folder / "access"
             access.mkdir()

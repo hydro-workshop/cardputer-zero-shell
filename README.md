@@ -29,11 +29,17 @@ Use Linux with Python 3.9 or later, GNU env and an interactive ANSI terminal. No
 | **Shift+S**, then **Enter** | From the lock screen, confirm sign-out of the managed tty1 session. **Esc** cancels. |
 | **Switch to tty2** | Use the stock console. |
 
-Use lowercase **f** for ↑, **z** for ←, **x** for ↓, and **c** for →. These mirror the matching positions in the stock V5 Fn layer. Fn plus those keys also works through the arrow sequences, as do external arrow keys. Login and shell typing use the system keymap. The letter shortcuts keep navigation usable without switching layers. Files shows its availability in Home. System displays status read from Linux. Apps ships empty in both views. The test fixture is display-only and available through demo mode.
+Use lowercase **f** for ↑, **z** for ←, **x** for ↓, and **c** for →. These mirror the matching positions in the stock V5 Fn layer. Fn plus those keys also works through the arrow sequences, as do external arrow keys. Login and shell typing use the system keymap. The letter shortcuts keep navigation usable without switching layers. Files opens from Home or from either Apps layout. System displays status read from Linux. The demo Apps fixture is display-only.
 
 By default the unlocked UI blanks after 60 seconds of inactivity. Press any key that the terminal delivers to wake to the clock and lock screen. The lock screen defaults to a separate 10-second visible period after a manual lock or wake. The wake key is discarded. Press Tab followed by Enter to resume where you left off. An intervening or reversed key press cannot unlock it. Press **L** to open the same lock screen immediately.
 
 This is a password-free privacy screen inside an already authenticated session. To require account credentials again, press **L**, then **Shift+S** from the lock screen, and confirm with a separate **Enter**. This restores the display and ends the managed tty1 login shell. Stock agetty and Fedora PAM handle signing in again. While blanked, the app displays black, hides the cursor, and stops refreshing status and the clock. The console driver controls the physical backlight. Backlight behavior and battery savings require hardware measurement.
+
+## Browse and read files
+
+Open **Files** from Home, or select **Files** in the Apps grid or list and press Enter. Browsing starts in your home directory. Use **F/X** or Up/Down to select, **C** or Enter to open, and **Z** or Left to go up a directory. In a text preview, **F/X** scrolls and **Z** or **Esc** returns to the listing. From the listing, **Esc** returns to the launcher screen you came from.
+
+Files uses your existing permissions. It lists up to 512 entries per directory and previews the first 16 KiB of UTF-8 text. Long lines wrap. The UI displays only printable ASCII and replaces unsupported characters with question marks. Symlinks, devices, pipes, and binary files are listed with an unavailable preview. Files never edits or executes anything.
 
 ## Configure
 
@@ -193,7 +199,7 @@ qemu-system-aarch64 -M virt -cpu cortex-a53 -m 1024 -display none -monitor none 
 
 Require **STOCK_FEDORA_DRM_VT_PROBE_PASS** on the serial console. The probe uses a simpledrm stand-in for the SPI connector and supplies test session metadata for the real libsystemd calls. It verifies the unprivileged backend selector, full and partial updates, an unchanged frame, VT away and back with delayed activation and DRM device access, and restoration while a second process keeps an independent DRM descriptor open. It also injects a failure after setting the mode. The handheld check covers real SPI transfer, display colours, PAM and logind seat ACLs under SELinux, and recovery after switching VTs.
 
-The PTY tests exercise the executable at both target sizes, 40×14, and a larger terminal. They cover navigation, empty apps and fixture paging, configuration, independent screen and lock timeouts, trusted gesture events, wake and lock key order, sign-out while blanked or receiving lock input, persisted preferences, resize and terminal restoration.
+The PTY tests exercise the executable at both target sizes, 40×14, and a larger terminal. They cover navigation, both Apps layouts, file browsing, text previews, and fixture paging, configuration, independent screen and lock timeouts, trusted gesture events, wake and lock key order, sign-out while blanked or receiving lock input, persisted preferences, resize and terminal restoration.
 
 On systemd-based Fedora, run the getty test as an unprivileged user. It verifies a temporary copy of the unit and its drop-in, then runs the installed **agetty** in PTYs with a fake login executable. It covers initial enrollment ordering, success and cancellation, another boot with enrollment complete, the plain recovery path, and the username argv and terminal mode at handoff. It also checks that the profile launches once on the chosen interactive login terminal and leaves other or noninteractive sessions alone. It exercises no real account or PAM login. On physical hardware, verify the font and brightness in reflective light, the Tab and Enter keyboard layers, battery and Wi-Fi reporting, pre-login boot and account enrollment, password and session startup, and recovery or rollback through the plain VT.
 
