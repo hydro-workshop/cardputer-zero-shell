@@ -1,6 +1,5 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -S
 """Cardputer Zero's character-cell interface."""
-import argparse
 import os
 import select
 import signal
@@ -14,18 +13,43 @@ DEFAULT_KEYS = dict(up="w", down="s", left="a", right="d", back="b",
                     view="v", lock="l", quit="q")
 DEFAULT_LABELS = dict(apps="Apps", files="Files", system="System", settings="Settings")
 SAMPLE_TIME = 1737425700
+DEFAULT_CONFIG = {
+    "keys": DEFAULT_KEYS, "labels": DEFAULT_LABELS, "refresh": 30,
+    "fg": "green", "bg": "black", "bright": True, "status": True,
+    "clock": "24h", "view": "grid", "screen": "home", "home": "apps",
+}
 
 
 def read_config(path, required):
-    from configparser import ConfigParser
-
-    ini = ConfigParser(interpolation=None, delimiters=("=",))
     try:
         with open(path, encoding="utf-8") as source:
-            ini.read_file(source)
+            from configparser import ConfigParser, Error
+
+            ini = ConfigParser(interpolation=None, delimiters=("=",))
+            try:
+                ini.read_file(source)
+            except Error as exc:
+                raise ValueError(str(exc)) from exc
     except FileNotFoundError:
         if required:
             raise
+        return DEFAULT_CONFIG.copy()
+
+    valid = {
+        "display": ("foreground", "background", "bright", "clock"),
+        "navigation": ("start_screen", "default_item", "apps_view"),
+        "status": ("visible", "refresh_seconds"),
+        "keys": DEFAULT_KEYS,
+        "labels": DEFAULT_LABELS,
+    }
+    if ini.defaults():
+        raise ValueError("the DEFAULT section is unsupported")
+    for section in ini.sections():
+        if section not in valid:
+            raise ValueError(f"unknown config section {section}")
+        for name in ini[section]:
+            if name not in valid[section]:
+                raise ValueError(f"unknown config option {section}.{name}")
 
     def choice(section, name, default, options):
         value = ini.get(section, name, fallback=default)
@@ -43,22 +67,22 @@ def read_config(path, required):
     keys = text_options("keys", DEFAULT_KEYS, 1)
     if len(set(keys.values())) != len(keys) or any(not ("a" <= k <= "z") for k in keys.values()):
         raise ValueError("keys must be distinct lowercase ASCII letters")
-    seconds = ini.getint("status", "refresh_seconds", fallback=30)
+    seconds = ini.getint("status", "refresh_seconds", fallback=DEFAULT_CONFIG["refresh"])
     if not 5 <= seconds <= 3600:
         raise ValueError("status.refresh_seconds must be between 5 and 3600")
-    fg = choice("display", "foreground", "green", COLORS)
-    bg = choice("display", "background", "black", COLORS)
+    fg = choice("display", "foreground", DEFAULT_CONFIG["fg"], COLORS)
+    bg = choice("display", "background", DEFAULT_CONFIG["bg"], COLORS)
     if fg == bg:
         raise ValueError("display.foreground and background must differ")
     return {
         "keys": keys, "labels": text_options("labels", DEFAULT_LABELS, 14),
         "refresh": seconds, "fg": fg, "bg": bg,
-        "bright": ini.getboolean("display", "bright", fallback=True),
-        "status": ini.getboolean("status", "visible", fallback=True),
-        "clock": choice("display", "clock", "24h", ("12h", "24h")),
-        "view": choice("navigation", "apps_view", "grid", ("grid", "list")),
-        "screen": choice("navigation", "start_screen", "home", SCREENS),
-        "home": choice("navigation", "default_item", "apps", DEFAULT_LABELS),
+        "bright": ini.getboolean("display", "bright", fallback=DEFAULT_CONFIG["bright"]),
+        "status": ini.getboolean("status", "visible", fallback=DEFAULT_CONFIG["status"]),
+        "clock": choice("display", "clock", DEFAULT_CONFIG["clock"], ("12h", "24h")),
+        "view": choice("navigation", "apps_view", DEFAULT_CONFIG["view"], ("grid", "list")),
+        "screen": choice("navigation", "start_screen", DEFAULT_CONFIG["screen"], SCREENS),
+        "home": choice("navigation", "default_item", DEFAULT_CONFIG["home"], DEFAULT_LABELS),
     }
 
 
@@ -89,16 +113,28 @@ def collect_status(demo):
     except OSError:
         pass
 
-    wifi = "--"
+    interfaces = set()
     for entry in read_value("/proc/net/wireless").splitlines()[2:]:
         interface, sep, _ = entry.partition(":")
         interface = interface.strip()
-        if not sep or not interface or "/" in interface or interface in (".", ".."):
-            continue
-        if read_value(f"/sys/class/net/{interface}/carrier") == "1":
+        if sep and interface and "/" not in interface and interface not in (".", ".."):
+            interfaces.add(interface)
+    try:
+        for interface in os.listdir("/sys/class/net"):
+            path = f"/sys/class/net/{interface}"
+            if os.path.isdir(path + "/wireless") or os.path.exists(path + "/phy80211"):
+                interfaces.add(interface)
+    except OSError:
+        pass
+    wifi = "--"
+    for interface in interfaces:
+        path = f"/sys/class/net/{interface}"
+        carrier = read_value(path + "/carrier")
+        if carrier == "1":
             wifi = "Connected"
             break
-        wifi = "Offline"
+        if carrier == "0" or read_value(path + "/operstate") == "down":
+            wifi = "Offline"
 
     raw_uptime = read_value("/proc/uptime").split(maxsplit=1)
     if not raw_uptime:
@@ -258,7 +294,8 @@ class Interface:
         labels = self.config["labels"]
         for index, (name, icon) in enumerate(zip(labels, (">_", "[]", "()", "::"))):
             availability = "  --" if name == "files" else ""
-            c.put(2, start + index * step, f" {icon}  {labels[name]}{availability}",
+            name_width = split - 9 - len(availability)
+            c.put(2, start + index * step, f" {icon}  {labels[name][:name_width]}{availability}",
                   split - 4, index == self.home)
         if self.config["status"]:
             for y in range(1, c.height - 4):
@@ -281,8 +318,7 @@ class Interface:
         c.put(c.width - 2 - len(mode), 1, mode, inverse=True)
         c.line(2)
         if not self.apps:
-            c.center(c.height // 2 - 1, "No apps installed")
-            c.center(c.height // 2 + 1, "Grid and list share this library")
+            c.center(c.height // 2, "No apps installed")
         elif self.view == "list":
             limit = c.height - 7
             start = self.app // limit * limit
@@ -502,25 +538,33 @@ def run(ui):
             os.close(write_signal)
 
 
-def main():
-    from configparser import Error as ConfigError
+def command_options():
+    if len(sys.argv) == 1:
+        return None, None, None
+
+    import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", help="INI configuration file")
     parser.add_argument("--demo", choices=SCREENS, help="start with fixed demo status and time")
     parser.add_argument("--fixture", help="display-only app names, one ASCII name per line, demo only")
     args = parser.parse_args()
+    return args.config, args.demo, args.fixture
+
+
+def main():
+    config_arg, demo, fixture = command_options()
     default_root = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    config_path = args.config if args.config is not None else default_root + "/cardputer-zero-ui/config.ini"
+    config_path = config_arg if config_arg is not None else default_root + "/cardputer-zero-ui/config.ini"
     try:
-        config = read_config(config_path, args.config is not None)
-        if args.demo:
-            config["screen"] = args.demo
+        config = read_config(config_path, config_arg is not None)
+        if demo:
+            config["screen"] = demo
         apps = []
-        if args.fixture:
-            if not args.demo:
+        if fixture:
+            if not demo:
                 raise ValueError("--fixture requires --demo")
-            with open(args.fixture, encoding="ascii") as source:
+            with open(fixture, encoding="ascii") as source:
                 for raw in source:
                     name = raw.strip()
                     if not name or name.startswith("#"):
@@ -528,10 +572,10 @@ def main():
                     if len(name) > 32 or not all(32 <= ord(c) <= 126 for c in name):
                         raise ValueError("fixture names must be at most 32 printable ASCII characters")
                     apps.append(name)
-        run(Interface(config, bool(args.demo), apps))
+        run(Interface(config, bool(demo), apps))
     except KeyboardInterrupt:
         return 130
-    except (OSError, ValueError, ConfigError) as exc:
+    except (OSError, ValueError) as exc:
         print(f"cardputer-zero-ui: {exc}", file=sys.stderr)
         return 1
     return 0
@@ -539,4 +583,3 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
-
