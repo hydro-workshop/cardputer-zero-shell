@@ -13,9 +13,6 @@ import time
 
 from test_pty import ROOT, Session
 
-DROP_IN = ROOT / "extras/systemd/getty@tty1.service.d/95-cardputer-welcome.conf"
-INSTALLED_ISSUE = "/usr/local/share/cardputer-zero-ui/tty1.issue"
-ISSUE = ROOT / "extras/tty1.issue"
 PROFILE = ROOT / "extras/profile.d/cardputer-zero-ui.sh"
 ENROLL_PATH = "/usr/local/libexec/cardputer-enroll-user"
 
@@ -31,18 +28,17 @@ def commands(path, directive):
     return values
 
 
-def verify_unit(folder, vendor, stock, branded):
+def verify_unit(folder, vendor, stock):
     unit = folder / "getty@tty1.service"
     shutil.copyfile(vendor, unit)
     target = folder / unit.with_suffix(".service.d").name
     target.mkdir()
     enrollment = target / "90-local-admin.conf"
     enrollment.write_text(f"[Service]\nExecStartPre=\nExecStartPre={ENROLL_PATH}\n")
-    shutil.copyfile(DROP_IN, target / DROP_IN.name)
-    assert sorted(path.name for path in target.iterdir()) == [enrollment.name, DROP_IN.name]
+    assert list(target.iterdir()) == [enrollment]
     assert commands(enrollment, "ExecStartPre") == [[ENROLL_PATH]]
-    assert not any(line.startswith("ExecStartPre=") for line in DROP_IN.read_text().splitlines())
-    assert branded == [*stock[:-2], "--issue-file", INSTALLED_ISSUE, *stock[-2:]], (stock, branded)
+    assert commands(enrollment, "ExecStart") == []
+    assert not {"--issue-file", "--login-program", "--autologin"} & set(stock)
 
     # The source has the installed path. Only the temporary unit gets a fixture.
     enrollment.write_text(enrollment.read_text().replace(ENROLL_PATH, str(folder / "enroll")))
@@ -61,7 +57,7 @@ def read_until(fd, needle):
     return bytes(data)
 
 
-def exercise_getty(argv, fake, branded, enrollment=None, response=None):
+def exercise_getty(argv, fake, enrollment=None, response=None):
     # Override only the test login executable. agetty still prompts for the username.
     cmd = [argv[0], "--login-program", str(fake), *argv[1:]]
     cmd = ["linux" if arg == "$" + "{TERM}" else arg for arg in cmd]
@@ -85,9 +81,7 @@ def exercise_getty(argv, fake, branded, enrollment=None, response=None):
                         return
                 output = read_until(master, b" login: ")
                 assert b"Fixture enrollment: " not in output
-                assert (b"CARDPUTER ZERO" in output) == branded, output
-                if branded:
-                    assert b"\x1b[2J" in output and b"\x1b[0m" in output, output
+                assert b"CARDPUTER ZERO" not in output, output
                 os.write(master, b"fixture-only\r")
                 output = read_until(master, b"captured=['--', 'fixture-only']; canonical=True; echo=True")
                 assert b"Password:" not in output, output
@@ -148,7 +142,6 @@ def main():
         raise SystemExit("Run this test as an unprivileged account.")
     vendor = Path("/usr/lib/systemd/system/getty@.service")
     stock, = commands(vendor, "ExecStart")
-    branded, = commands(DROP_IN, "ExecStart")
     with tempfile.TemporaryDirectory(dir=ROOT) as temp:
         folder = Path(temp)
         enrollment = folder / "enroll"
@@ -160,7 +153,7 @@ IFS= read -r response
 : > "$FIXTURE_READY"
 """, encoding="ascii")
         enrollment.chmod(0o700)
-        verify_unit(folder, vendor, stock, branded)
+        verify_unit(folder, vendor, stock)
         fake = folder / "fake-login"
         fake.write_text("""#!/usr/bin/python3 -IS
 import sys
@@ -172,15 +165,12 @@ echo = bool(flags & termios.ECHO)
 print(f"captured={sys.argv[1:]!r}; canonical={canonical}; echo={echo}", flush=True)
 """, encoding="ascii")
         fake.chmod(0o700)
-        fixture = [str(ISSUE) if arg == INSTALLED_ISSUE else arg for arg in branded]
-        exercise_getty(fixture, fake, True, enrollment, b"cancel\n")
+        exercise_getty(stock, fake, enrollment, b"cancel\n")
         assert not (folder / "ready").exists()
-        exercise_getty(fixture, fake, True, enrollment, b"finish\n")
+        exercise_getty(stock, fake, enrollment, b"finish\n")
         assert (folder / "ready").exists()
-        exercise_getty(fixture, fake, True, enrollment)
-        exercise_getty(stock, fake, branded=False)
-        missing = [str(folder / "missing.issue") if arg == INSTALLED_ISSUE else arg for arg in branded]
-        exercise_getty(missing, fake, branded=False)
+        exercise_getty(stock, fake, enrollment)
+        exercise_getty(stock, fake)
         test_profile(folder)
     print("Getty composition, unprivileged PTY handoff, and login profile passed")
 
