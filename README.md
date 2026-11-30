@@ -25,12 +25,13 @@ Use Linux with Python 3.9 or later, GNU env and an interactive ANSI terminal. No
 | **Esc** or **B** | Return home. |
 | **V** | Toggle the apps screen between grid and list. |
 | **L** | Lock the current view immediately. |
+| **Hold Tab for 5 seconds** | Lock from the built-in keyboard when the optional hardware service is running. |
 | **Q** | Exit to the shell from an unlocked UI screen. |
 | **Ctrl+C** | Exit and restore terminal settings. |
 
 Letter shortcuts use lowercase. Arrow and Escape sequences work when the existing keyboard layer emits them. The letter shortcuts keep navigation usable without switching layers. Files shows its availability in Home. System displays status read from Linux. Apps ships empty in both views. The test fixture is display-only and available through demo mode.
 
-By default the UI blanks after 60 seconds of inactivity. Press any key that the terminal delivers to wake to the clock and lock screen. The wake key is discarded. Press Tab followed by Enter to resume where you left off. An intervening or reversed key press cannot unlock it. Press **L** to open the same lock screen immediately.
+By default the unlocked UI blanks after 60 seconds of inactivity. Press any key that the terminal delivers to wake to the clock and lock screen. The lock screen defaults to a separate 10-second visible period after a manual lock or wake. The wake key is discarded. Press Tab followed by Enter to resume where you left off. An intervening or reversed key press cannot unlock it. Press **L** to open the same lock screen immediately.
 
 This is a password-free privacy screen inside an already authenticated session. To secure the console, exit the UI and log out of the shell so Linux requires account credentials again. Ctrl+C still exits to the shell when sign-out is Off. While blanked, the app displays black, hides the cursor, and stops refreshing status and the clock. The console driver controls the physical backlight. Backlight behavior and battery savings require hardware measurement.
 
@@ -40,11 +41,17 @@ To change the defaults, copy [config.example.ini](config.example.ini) to **$XDG_
 
 Set the ANSI palette and brightness, clock format, status visibility and sampling interval, home selection, startup screen, apps view, labels and letter bindings. Colour names are the eight standard ANSI colours. Labels support up to 14 printable ASCII characters. Bindings use distinct lowercase ASCII letters, alongside the fixed arrows, Enter and Esc.
 
-**Settings → Screen timeout** offers Off, 15 s, 30 s, 60 s, 120 s and 300 s. Use Left or Right to cycle, or Enter for the next value. The UI saves this setting to **$XDG_STATE_HOME/cardputer-zero-ui/screen-timeout**, with **~/.local/state** as the default. It replaces just that state file atomically and leaves the INI intact. Other in-app changes last for the current process.
+**Settings → Screen timeout** controls the unlocked UI and offers Off, 15 s, 30 s, 60 s, 120 s and 300 s. **Lock timeout** controls how long the lock screen stays visible and offers Off, 5 s, 10 s, 15 s, 30 s, 60 s and 120 s. Use Left or Right to cycle, or Enter for the next value. The UI saves these values separately in **$XDG_STATE_HOME/cardputer-zero-ui/screen-timeout** and **lock-timeout**, with **~/.local/state** as the default. It replaces the changed state file atomically and leaves the INI intact. Other in-app changes last for the current process.
 
-An optional **[display] timeout_seconds** value in the default INI, from 0 to 3600, seeds the setting before a user choice exists. Zero disables blanking. If the INI is supplied with **--config** and specifies that value, it takes precedence and the timeout row is marked **(config)**. In that launch, edit the INI to change the fixed value. Explicit files without a timeout still use the normal per-user preference. Demo mode keeps settings in memory.
+Optional **[display] timeout_seconds** and **lock_timeout_seconds** values in the default INI, each from 0 to 3600, seed the settings before a user choice exists. Zero disables the corresponding blanking timer. Values in an explicit **--config** take precedence and the corresponding row is marked **(config)**. In that launch, edit the INI to change the fixed value. Explicit files without a timeout still use the normal per-user preference. Demo mode keeps settings in memory.
 
 The settings affect the interface. Linux Wi-Fi, console brightness and device power are controlled outside the UI. System always shows the available diagnostics. Battery percentage and charging come from Linux power-supply data, Wi-Fi comes from detected wireless interfaces with carrier, and uptime comes from Linux. Missing status values appear as **--**. Wi-Fi carrier indicates a link to an access point.
+
+## Built-in keyboard hold-to-lock
+
+The UI on tty1 listens for the optional hardware-key service. That service validates a continuous five-second Tab hold on the built-in keyboard and atomically replaces **/run/cardputer-gestures/tab-hold**. The root-owned directory and regular file must be readable to the UI account and writable only by their owner. Typical modes are 0755 for the directory and 0644 for the marker. The file holds one unsigned decimal CLOCK_MONOTONIC timestamp in nanoseconds followed by a newline.
+
+The UI watches for fresh replacements with inotify. If the directory is absent at launch, holds are unavailable until the next launch. L and Tab→Enter still work. Terminal Tab input and repeats by themselves never trigger a hold. A marker received while blanked or already locked leaves the screen and its timers alone.
 
 ## Optional sign-out timeout
 
@@ -103,7 +110,7 @@ python3 tests/test_pty.py --measure-fast-refresh
 python3 extras/render-preview.py  # optional, requires ImageMagick and Noto Sans Mono
 ~~~
 
-The PTY tests exercise the executable at both target sizes, 40×14, and a larger terminal. They cover navigation, empty apps and fixture paging, configuration, timeout and wake, lock key order, sign-out while blanked or receiving lock input, persisted preferences, resize and terminal restoration.
+The PTY tests exercise the executable at both target sizes, 40×14, and a larger terminal. They cover navigation, empty apps and fixture paging, configuration, independent screen and lock timeouts, trusted gesture events, wake and lock key order, sign-out while blanked or receiving lock input, persisted preferences, resize and terminal restoration.
 
 On systemd-based Fedora, run the getty test as an unprivileged user. It verifies a temporary copy of the unit and its drop-in, then runs the installed **agetty** in PTYs with a fake login executable. It covers initial enrollment ordering, success and cancellation, another boot with enrollment complete, the plain recovery and missing-banner paths, and the username argv and terminal mode at handoff. It also checks that the profile launches once on the chosen interactive login terminal and leaves other or noninteractive sessions alone. It exercises no real account or PAM login. On physical hardware, verify the font and brightness in reflective light, the Tab and Enter keyboard layers, battery and Wi-Fi reporting, pre-login boot and account enrollment, password and session startup, and recovery or rollback through the plain VT.
 

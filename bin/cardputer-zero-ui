@@ -20,11 +20,16 @@ SIGNOUT_STATE = "signout-timeout"
 SIGNOUT_CHOICES = (0, 120, 300, 600, 900, 1800)
 SIGNOUT_EXIT = 75
 MANAGED_TTY = "/dev/tty1"
+GESTURE_DIRECTORY = "/run/cardputer-gestures"
+GESTURE_OWNER = 0
+LOCK_TIMEOUT_STATE = "lock-timeout"
+LOCK_TIMEOUT_CHOICES = (0, 5, 10, 15, 30, 60, 120)
+DEFAULT_LOCK_TIMEOUT = 10
 DEFAULT_CONFIG = {
     "keys": DEFAULT_KEYS, "labels": DEFAULT_LABELS, "refresh": 30,
     "fg": "green", "bg": "black", "bright": True, "status": True,
     "clock": "24h", "view": "grid", "screen": "home", "home": "apps",
-    "timeout": None, "signout": None,
+    "timeout": None, "signout": None, "lock_timeout": None,
 }
 
 
@@ -44,7 +49,7 @@ def read_config(path, required):
         return DEFAULT_CONFIG.copy()
 
     valid = {
-        "display": ("foreground", "background", "bright", "clock", "timeout_seconds"),
+        "display": ("foreground", "background", "bright", "clock", "timeout_seconds", "lock_timeout_seconds"),
         "navigation": ("start_screen", "default_item", "apps_view"),
         "status": ("visible", "refresh_seconds"),
         "session": ("signout_seconds",),
@@ -86,11 +91,14 @@ def read_config(path, required):
     idle = ini.getint("display", "timeout_seconds", fallback=None)
     if idle is not None and not 0 <= idle <= 3600:
         raise ValueError("display.timeout_seconds must be between 0 and 3600")
+    lock_idle = ini.getint("display", "lock_timeout_seconds", fallback=None)
+    if lock_idle is not None and not 0 <= lock_idle <= 3600:
+        raise ValueError("display.lock_timeout_seconds must be between 0 and 3600")
     signout = ini.getint("session", "signout_seconds", fallback=None)
     if signout is not None and not 0 <= signout <= 3600:
         raise ValueError("session.signout_seconds must be between 0 and 3600")
     return {
-        "timeout": idle, "signout": signout,
+        "timeout": idle, "lock_timeout": lock_idle, "signout": signout,
         "keys": keys, "labels": text_options("labels", DEFAULT_LABELS, 14),
         "refresh": seconds, "fg": fg, "bg": bg,
         "bright": ini.getboolean("display", "bright", fallback=DEFAULT_CONFIG["bright"]),
@@ -245,8 +253,12 @@ class Interface:
         self.managed = managed
         self.fixed_timeout = explicit_config and config["timeout"] is not None
         self.fixed_signout = explicit_config and config["signout"] is not None
+        self.fixed_lock_timeout = explicit_config and config["lock_timeout"] is not None
         self.idle_seconds = self.timeout_preference("timeout", TIMEOUT_STATE, TIMEOUT_CHOICES,
                                                     DEFAULT_TIMEOUT, self.fixed_timeout)
+        self.lock_seconds = self.timeout_preference("lock_timeout", LOCK_TIMEOUT_STATE,
+                                                    LOCK_TIMEOUT_CHOICES, DEFAULT_LOCK_TIMEOUT,
+                                                    self.fixed_lock_timeout)
         self.signout_seconds = (self.timeout_preference("signout", SIGNOUT_STATE, SIGNOUT_CHOICES,
                                                         0, self.fixed_signout) if managed else 0)
         self.home = list(DEFAULT_LABELS).index(config["home"])
@@ -289,27 +301,25 @@ class Interface:
         configured = self.config[option]
         return default if configured is None else configured
 
-    def change_timeout(self, direction, *, signout):
-        if signout:
-            current, fixed = self.signout_seconds, self.fixed_signout
-            choices, filename = SIGNOUT_CHOICES, SIGNOUT_STATE
-        else:
-            current, fixed = self.idle_seconds, self.fixed_timeout
-            choices, filename = TIMEOUT_CHOICES, TIMEOUT_STATE
+    def change_timeout(self, direction):
+        names = (
+            ("idle_seconds", self.fixed_timeout, TIMEOUT_CHOICES, TIMEOUT_STATE, "screen"),
+            ("lock_seconds", self.fixed_lock_timeout, LOCK_TIMEOUT_CHOICES, LOCK_TIMEOUT_STATE, "lock"),
+            ("signout_seconds", self.fixed_signout, SIGNOUT_CHOICES, SIGNOUT_STATE, "sign-out"),
+        )
+        attribute, fixed, choices, filename, label = names[self.setting - 4]
         if fixed:
             return
+        current = getattr(self, attribute)
         choices = sorted({current, *choices})
         seconds = choices[(choices.index(current) + direction) % len(choices)]
         if self.state_dir is not None:
             try:
                 save_timeout(self.state_dir, filename, seconds)
             except OSError:
-                self.notice = "Could not save sign-out timeout" if signout else "Could not save screen timeout"
+                self.notice = f"Could not save {label} timeout"
                 return
-        if signout:
-            self.signout_seconds = seconds
-        else:
-            self.idle_seconds = seconds
+        setattr(self, attribute, seconds)
 
     def move(self, action, width):
         key = self.config["keys"]
@@ -346,7 +356,7 @@ class Interface:
                     delta += int(action == "right") - int(action == "left")
                 self.app = max(0, min(len(self.apps) - 1, self.app + delta))
         elif self.screen == "settings":
-            self.setting = (self.setting + delta) % (6 if self.managed else 5)
+            self.setting = (self.setting + delta) % (7 if self.managed else 6)
             if action in ("enter", "left", "right"):
                 if self.setting == 0:
                     self.toggle_view()
@@ -357,7 +367,7 @@ class Interface:
                 elif self.setting == 3:
                     self.config["bright"] = not self.config["bright"]
                 else:
-                    self.change_timeout(-1 if action == "left" else 1, signout=self.setting == 5)
+                    self.change_timeout(-1 if action == "left" else 1)
         return True
 
     def toggle_view(self):
@@ -436,10 +446,13 @@ class Interface:
         timeout = f"{self.idle_seconds} s" if self.idle_seconds else "Off"
         if self.fixed_timeout:
             timeout += " (config)"
+        lock_timeout = f"{self.lock_seconds} s" if self.lock_seconds else "Off"
+        if self.fixed_lock_timeout:
+            lock_timeout += " (config)"
         values = (("Apps view", self.view.title()), ("Clock", self.config["clock"]),
                   ("Home / lock status", "On" if self.config["status"] else "Off"),
                   ("Bright text", "On" if self.config["bright"] else "Off"),
-                  ("Screen timeout", timeout))
+                  ("Screen timeout", timeout), ("Lock timeout", lock_timeout))
         if self.managed:
             seconds = self.signout_seconds
             signout = "Off" if not seconds else f"{seconds // 60} min" if seconds % 60 == 0 else f"{seconds} s"
@@ -582,7 +595,95 @@ class Terminal:
             self.write("".join(output))
 
 
-def run(ui):
+class GestureWatch:
+    MOVED_TO = 0x80
+    MARKER = b"tab-hold"
+
+    def __init__(self, directory_fd, notify_fd):
+        self.directory_fd = directory_fd
+        self.fd = notify_fd
+        self.last_timestamp = time.monotonic_ns()
+
+    @classmethod
+    def open(cls):
+        try:
+            directory_fd = os.open(GESTURE_DIRECTORY, os.O_RDONLY | os.O_DIRECTORY |
+                                   os.O_CLOEXEC | os.O_NOFOLLOW)
+        except OSError:
+            return None
+        notify_fd = -1
+        try:
+            if not cls.trusted(os.fstat(directory_fd)):
+                return None
+
+            import ctypes
+
+            libc = ctypes.CDLL(None)
+            notify_fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+            if notify_fd >= 0:
+                watched = f"/proc/self/fd/{directory_fd}".encode("ascii")
+                if libc.inotify_add_watch(notify_fd, watched, cls.MOVED_TO) >= 0:
+                    watch = cls(directory_fd, notify_fd)
+                    directory_fd = notify_fd = -1
+                    return watch
+        except (ImportError, OSError, AttributeError):
+            pass
+        finally:
+            for fd in (notify_fd, directory_fd):
+                if fd >= 0:
+                    os.close(fd)
+        return None
+
+    @staticmethod
+    def trusted(info):
+        return info.st_uid == GESTURE_OWNER and not info.st_mode & 0o022
+
+    def ready(self):
+        import struct
+
+        try:
+            events = os.read(self.fd, 8192)
+        except BlockingIOError:
+            return False
+        offset = 0
+        changed = False
+        while offset + 16 <= len(events):
+            _, mask, _, length = struct.unpack_from("=iIII", events, offset)
+            offset += 16
+            name = events[offset:offset + length].split(b"\0", 1)[0]
+            changed |= bool(mask & self.MOVED_TO) and name == self.MARKER
+            offset += length
+        if not changed:
+            return False
+
+        from stat import S_ISREG
+
+        try:
+            fd = os.open(self.MARKER, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW,
+                         dir_fd=self.directory_fd)
+            try:
+                info = os.fstat(fd)
+                if not S_ISREG(info.st_mode) or not self.trusted(info) or not 2 <= info.st_size <= 21:
+                    return False
+                marker = os.read(fd, 22)
+            finally:
+                os.close(fd)
+        except OSError:
+            return False
+        if not marker.endswith(b"\n") or not marker[:-1].isdigit():
+            return False
+        timestamp = int(marker[:-1])
+        if not self.last_timestamp < timestamp <= time.monotonic_ns():
+            return False
+        self.last_timestamp = timestamp
+        return True
+
+    def close(self):
+        os.close(self.fd)
+        os.close(self.directory_fd)
+
+
+def run(ui, gestures=None):
     if not os.isatty(0) or not os.isatty(1) or os.environ.get("TERM") in (None, "", "dumb"):
         raise ValueError("an interactive ANSI terminal is required")
     terminal = Terminal()
@@ -611,13 +712,18 @@ def run(ui):
     try:
         termios.tcsetattr(0, termios.TCSAFLUSH, mode)
         terminal.write(("" if terminal.linux else "\x1b[?1049h") + "\x1b[?25l")
-        last_activity = last_session_activity = time.monotonic()
+        last_activity = last_session_activity = lock_visible_since = time.monotonic()
+        readers = (0, read_signal) if gestures is None else (0, read_signal, gestures.fd)
 
         def interact(action):
-            nonlocal last_session_activity
-            if ui.screen != "lock" and action not in ("other", "tab"):
+            nonlocal last_session_activity, lock_visible_since
+            unlocked = ui.screen != "lock"
+            if unlocked and action not in ("other", "tab"):
                 last_session_activity = time.monotonic()
-            return ui.move(action, ui.size[0])
+            result = ui.move(action, ui.size[0])
+            if unlocked and ui.screen == "lock":
+                lock_visible_since = time.monotonic()
+            return result
 
         while not stopping:
             now = time.monotonic()
@@ -627,7 +733,10 @@ def run(ui):
                 return SIGNOUT_EXIT
             timeout = None if signout_due is None else signout_due - now
             if not ui.asleep:
-                idle_due = last_activity + ui.idle_seconds if ui.idle_seconds else None
+                if ui.screen == "lock":
+                    idle_due = lock_visible_since + ui.lock_seconds if ui.lock_seconds else None
+                else:
+                    idle_due = last_activity + ui.idle_seconds if ui.idle_seconds else None
                 if idle_due is not None and now >= idle_due:
                     ui.lock()
                     ui.asleep = True
@@ -653,13 +762,20 @@ def run(ui):
                     if delays:
                         timeout = max(0, min(delays))
 
-            readable, _, _ = select.select((0, read_signal), (), (), timeout)
+            readable, _, _ = select.select(readers, (), (), timeout)
             if read_signal in readable:
                 os.read(read_signal, 4096)
             if stopping:
                 break
             if signout_due is not None and time.monotonic() >= signout_due:
                 return SIGNOUT_EXIT
+            if (gestures is not None and gestures.fd in readable and gestures.ready()
+                    and not ui.asleep and ui.screen != "lock"):
+                ui.lock()
+                lock_visible_since = time.monotonic()
+                keys.reset()
+                termios.tcflush(0, termios.TCIFLUSH)
+                continue
             if not ui.asleep:
                 expired = keys.expire()
                 if expired is not None:
@@ -674,6 +790,7 @@ def run(ui):
                 if not ui.signout_seconds and b"\x03" in chunk:
                     return 130
                 ui.asleep = False
+                lock_visible_since = last_activity
                 continue
             for action in keys.actions(chunk):
                 was_locked = ui.screen == "lock"
@@ -714,9 +831,7 @@ def command_options():
     return args.config, args.demo, args.fixture
 
 
-def managed_console():
-    if os.environ.get("CARDPUTER_UI_TTY1_SESSION") != "1":
-        return False
+def on_console():
     try:
         return os.ttyname(0) == MANAGED_TTY and os.ttyname(1) == MANAGED_TTY
     except OSError:
@@ -745,8 +860,15 @@ def main():
                     apps.append(name)
         state_root = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
         state_dir = None if demo else os.path.join(state_root, "cardputer-zero-ui")
-        return run(Interface(config, bool(demo), apps, state_dir, config_arg is not None,
-                             managed=not demo and managed_console()))
+        console = not demo and on_console()
+        managed = console and os.environ.get("CARDPUTER_UI_TTY1_SESSION") == "1"
+        ui = Interface(config, bool(demo), apps, state_dir, config_arg is not None, managed)
+        gestures = GestureWatch.open() if console else None
+        try:
+            return run(ui, gestures)
+        finally:
+            if gestures is not None:
+                gestures.close()
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError) as exc:

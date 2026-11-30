@@ -66,7 +66,7 @@ class Screen:
 
 
 class Session:
-    def __init__(self, cols, lines, args, term, config_home, state_home, managed_fixture):
+    def __init__(self, cols, lines, args, term, config_home, state_home, managed_fixture, gesture_fixture):
         self.master, self.slave = pty.openpty()
         self.original = termios.tcgetattr(self.slave)
         self.output = bytearray()
@@ -81,6 +81,10 @@ class Session:
             entry = managed_fixture
             source = ENTRY.read_text().replace('MANAGED_TTY = "/dev/tty1"',
                                                f"MANAGED_TTY = {os.ttyname(self.slave)!r}")
+            if gesture_fixture is not None:
+                source = source.replace('GESTURE_DIRECTORY = "/run/cardputer-gestures"',
+                                        f"GESTURE_DIRECTORY = {str(gesture_fixture)!r}")
+                source = source.replace("GESTURE_OWNER = 0", f"GESTURE_OWNER = {os.geteuid()}")
             entry.write_text(source, encoding="utf-8")
             entry.chmod(0o700)
         self.process = subprocess.Popen([str(entry), *args], stdin=self.slave, stdout=self.slave,
@@ -141,8 +145,8 @@ class Session:
 
 @contextmanager
 def terminal(cols, lines, *args, term="xterm", config_home=None, state_home=None,
-             managed_fixture=None):
-    session = Session(cols, lines, args, term, config_home, state_home, managed_fixture)
+             managed_fixture=None, gesture_fixture=None):
+    session = Session(cols, lines, args, term, config_home, state_home, managed_fixture, gesture_fixture)
     try:
         yield session
     finally:
@@ -291,7 +295,7 @@ def test_timeout():
 
                 p.send(b"\t\rq")
                 p.expect("[LIST]", selected=True)
-                p.send(b"bw\rw")
+                p.send(b"bw\rww")
                 p.expect("Screen timeout", selected=True)
                 p.expect("1 s", selected=True)
                 p.send(b"a")
@@ -305,7 +309,7 @@ def test_timeout():
             with terminal(cols, lines, **settings) as p:
                 p.expect("Apps", selected=True)
                 assert p.read(1.2) == 0
-                p.send(b"w\rw")
+                p.send(b"w\rww")
                 p.expect("Off", selected=True)
                 p.send(b"d")
                 p.expect("15 s", selected=True)
@@ -314,7 +318,7 @@ def test_timeout():
 
             with terminal(cols, lines, "--config", str(config), **settings) as p:
                 p.expect("Apps", selected=True)
-                p.send(b"w\rw")
+                p.send(b"w\rww")
                 p.expect("1 s (config)", selected=True)
                 p.send(b"d")
                 wait_blank(p)
@@ -322,6 +326,81 @@ def test_timeout():
                 assert p.process.wait(timeout=3) == 0
                 p.check_restored()
             assert state.read_text(encoding="ascii") == "15\n"
+
+
+def test_gestures():
+    for cols, lines, term in ((64, 21, "xterm"), (63, 20, "linux")):
+        with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+            root = Path(temp)
+            cfg = root / "cardputer-zero-ui" / "config.ini"
+            cfg.parent.mkdir()
+            cfg.write_text("[display]\ntimeout_seconds=0\nlock_timeout_seconds=1\n"
+                           "[navigation]\nstart_screen=apps\n")
+            gesture = root / "gestures"
+            marker = gesture / "tab-hold"
+            options = dict(term=term, config_home=root, state_home=root / "state",
+                           managed_fixture=root / "managed-ui", gesture_fixture=gesture)
+
+            def publish(contents=None, mode=0o600):
+                stage = gesture / ".incoming"
+                stage.write_bytes(contents if contents is not None else f"{time.monotonic_ns()}\n".encode())
+                stage.chmod(mode)
+                stage.replace(marker)
+
+            with terminal(cols, lines, **options) as p:
+                p.expect("[GRID]", selected=True)
+                gesture.mkdir()
+                publish()
+                assert p.read(0.12) == 0
+                p.send(b"l")
+                p.expect("Tab then Enter")
+                p.send(b"\t\r")
+                p.expect("[GRID]", selected=True)
+                p.exit_with(b"q")
+
+            with terminal(cols, lines, **options) as p:
+                p.expect("[GRID]", selected=True)
+                p.send(b"\t" * 32)
+                assert p.read(0.12) == 0
+                publish(b"bad\n")
+                assert p.read(0.12) == 0
+                publish(mode=0o666)
+                assert p.read(0.12) == 0
+                stage = gesture / ".symlink"
+                stage.symlink_to(marker)
+                stage.replace(marker)
+                assert p.read(0.12) == 0
+                publish(f"{time.monotonic_ns() + 60_000_000_000}\n".encode())
+                assert p.read(0.12) == 0
+                publish()
+                p.expect("Tab then Enter")
+                wait_blank(p)
+                publish()
+                assert p.read(0.15) == 0
+                p.send(b"\t")
+                p.expect("Tab then Enter")
+                wait_blank(p)
+                p.send(b"\r")
+                p.expect("Tab then Enter")
+                p.send(b"\t\r")
+                p.expect("[GRID]", selected=True)
+                p.send(b"bw\rww")
+                p.expect("Lock timeout", selected=True)
+                p.expect("1 s", selected=True)
+                p.send(b"a")
+                p.expect("Off", selected=True)
+                p.exit_with(b"q")
+
+            lock_pref = root / "state/cardputer-zero-ui/lock-timeout"
+            assert lock_pref.read_text() == "0\n"
+            with terminal(cols, lines, **options) as p:
+                p.expect("[GRID]", selected=True)
+                p.send(b"l")
+                p.expect("Tab then Enter")
+                assert p.read(1.2) == 0
+                p.send(b"\t\r")
+                p.expect("[GRID]", selected=True)
+                p.exit_with(b"q")
 
 
 def test_signout():
@@ -444,5 +523,6 @@ if __name__ == "__main__":
         test_apps()
         test_config()
         test_timeout()
+        test_gestures()
         test_signout()
         print("PTY tests passed")
