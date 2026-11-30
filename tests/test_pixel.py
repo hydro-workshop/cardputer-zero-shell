@@ -1,0 +1,510 @@
+#!/usr/bin/env python3
+"""Pixel and VT tests. All framebuffer writes target ordinary disposable files."""
+import errno
+import fcntl
+import mmap
+import os
+from pathlib import Path
+import pty
+import re
+import runpy
+import select
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+ENTRY = ROOT / "bin/cardputer-zero-ui"
+ui = runpy.run_path(str(ENTRY))
+pixel = ui["load_pixel"]("cz_pixel")
+fbdev = ui["load_pixel"]("cz_fbdev")
+NOW = time.gmtime(ui["SAMPLE_TIME"])
+
+
+def view(**values):
+    cfg = {**ui["DEFAULT_CONFIG"], **values}
+    interface = ui["Interface"](cfg, True, [])
+    interface.status = ui["collect_status"](True)
+    return interface
+
+
+def rasterize(native):
+    renderer = pixel.Renderer(native=native)
+    interface = view()
+    frame = renderer.draw(interface, NOW)
+    assert frame == [(0, 0, 320, 170)]
+    assert len(renderer.surface.data) == 108800
+    frames = [bytes(renderer.surface.data)]
+    assert renderer.draw(interface, NOW) == []
+    interface.move("down", 64)
+    frame = renderer.draw(interface, NOW)
+    assert frame == [(2, 3, 190, 32), (2, 40, 190, 32)]
+    assert bytes(renderer.surface.data) != frames[0]
+    frames.append(bytes(renderer.surface.data))
+    interface.status = ("10%", "Connected", "2h 14m")
+    assert renderer.draw(interface, NOW) == [(205, 3, 113, 45)]
+    frames.append(bytes(renderer.surface.data))
+    interface.screen = "apps"
+    assert renderer.draw(interface, NOW) == [(0, 0, 320, 170)]
+    interface.move("view", 64)
+    assert renderer.draw(interface, NOW) == [(2, 2, 316, 19)]
+    for screen in ("system", "settings", "lock"):
+        interface.screen = screen
+        assert renderer.draw(interface, NOW) == [(0, 0, 320, 170)]
+        assert renderer.draw(interface, NOW) == []
+        frames.append(bytes(renderer.surface.data))
+    interface.move("tab", 64)
+    assert renderer.draw(interface, NOW) == [(2, 152, 316, 16)]
+    frames.append(bytes(renderer.surface.data))
+    assert renderer.blank() == [(0, 0, 320, 170)]
+    assert not any(renderer.surface.data)
+    assert renderer.blank() == []
+    return frames
+
+
+def test_raster():
+    assert rasterize(True) == rasterize(False)
+    surf = pixel.Surface()
+    surf.clip = (-100, -100, 1000, 1000)
+    surf.rect(-2, -2, 3, 3, 0xf800)
+    surf.rect(319, 169, 3, 3, 0x07e0)
+    surf.finish()
+    pixels = memoryview(surf.data).cast("H")
+    assert pixels[0] == 0xf800 and pixels[-1] == 0x07e0
+    assert sum(bool(value) for value in pixels) == 2
+    assert all(char.upper() in pixel.GLYPHS for char in map(chr, range(32, 127)))
+
+
+def test_snapshot(folder):
+    png = folder / "home.png"
+    env = dict(os.environ, XDG_CONFIG_HOME=str(folder))
+    command = [ENTRY, "--demo", "home", "--snapshot", png]
+    subprocess.run(command, check=True, env=env)
+    data = png.read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    assert struct.unpack(">II", data[16:24]) == (320, 170)
+    subprocess.run(command, check=True, env=env)
+    assert png.read_bytes() == data
+    invalid = subprocess.run([ENTRY, "--snapshot", png], env=env, capture_output=True)
+    assert invalid.returncode == 2 and b"--snapshot requires --demo" in invalid.stderr
+    symlink = folder / "linked.png"
+    symlink.symlink_to(png)
+    invalid = subprocess.run([ENTRY, "--demo", "home", "--snapshot", symlink],
+                             env=env, capture_output=True)
+    assert invalid.returncode == 1 and b"regular file" in invalid.stderr
+    assert png.read_bytes() == data
+
+
+def modes(bpp=16, padding=0, offset=0, swapped=False):
+    fixed, var = fbdev.Fixed(), fbdev.Variable()
+    fixed.visual = 2
+    fixed.line_length = (320 + offset) * (bpp // 8) + padding
+    fixed.smem_len = fixed.line_length * (170 + offset)
+    var.xres, var.yres = 320, 170
+    var.xres_virtual, var.yres_virtual = 320 + offset, 170 + offset
+    var.xoffset = var.yoffset = offset
+    var.bits_per_pixel = bpp
+    if bpp == 16:
+        var.red = fbdev.Bitfield(0 if swapped else 11, 5, 0)
+        var.green = fbdev.Bitfield(5, 6, 0)
+        var.blue = fbdev.Bitfield(11 if swapped else 0, 5, 0)
+    else:
+        var.red, var.green = fbdev.Bitfield(16, 8, 0), fbdev.Bitfield(8, 8, 0)
+        var.blue, var.transp = fbdev.Bitfield(0, 8, 0), fbdev.Bitfield(24, 8, 0)
+    return fixed, var
+
+
+def rejects(call, detail):
+    try:
+        call()
+    except OSError as exc:
+        assert detail in str(exc), exc
+    else:
+        raise AssertionError(f"Accepted unsafe {detail}")
+
+
+def test_formats(folder):
+    assert struct.calcsize("@16sLIIIIHHHILIIHHH") <= fbdev.c.sizeof(fbdev.Fixed)
+    assert fbdev.c.sizeof(fbdev.Variable) == 160
+    for bpp, swapped, expected in ((16, False, b"\x00\xf8"), (16, True, b"\x1f\x00"),
+                                   (32, False, b"\x00\x00\xff\xff")):
+        fixed, var = modes(bpp, padding=8, offset=2, swapped=swapped)
+        mode = fbdev.Mode(fixed, var)
+        path = folder / "scanout"
+        path.write_bytes(b"\xa5" * fixed.smem_len)
+        fd = os.open(path, os.O_RDWR)
+        mapping = mmap.mmap(fd, mode.end)
+        framebuffer = fbdev.Framebuffer(fd, mode, mapping)
+        try:
+            surface = pixel.Surface()
+            surface.rect(8, 12, 2, 1, 0xf800)
+            surface.finish()
+            pos = mode.start + 12 * mode.stride + 8 * mode.bytes
+            assert framebuffer.present(surface, [(8, 12, 2, 1)]) == 2 * mode.bytes
+            assert mapping[pos - 1:pos + 2 * mode.bytes + 1] == b"\xa5" + expected * 2 + b"\xa5"
+            assert len(mapping) <= fixed.smem_len
+        finally:
+            framebuffer.close()
+
+    fixed, var = modes()
+    var.xres = 321
+    rejects(lambda: fbdev.Mode(fixed, var), "320x170")
+    fixed, var = modes()
+    fixed.line_length -= 2
+    rejects(lambda: fbdev.Mode(fixed, var), "stride")
+    fixed, var = modes()
+    fixed.smem_len = 4096
+    rejects(lambda: fbdev.Mode(fixed, var), "memory")
+    fixed, var = modes(32)
+    var.green.offset = var.red.offset
+    rejects(lambda: fbdev.Mode(fixed, var), "32-bit color")
+    fixed, var = modes()
+    var.red.msb_right = 1
+    rejects(lambda: fbdev.Mode(fixed, var), "reversed")
+    fixed, var = modes()
+    fixed.visual = 3
+    rejects(lambda: fbdev.Mode(fixed, var), "truecolor")
+
+
+class FakeKernel:
+    def __init__(self, tracked=1):
+        self.active = tracked
+        self.kd = fbdev.KD_TEXT
+        self.vt = (fbdev.VT_AUTO, 0, 0, 0, 0)
+        self.calls = []
+        self.pending = False
+        self.denied = None
+        self.fixed, self.var = modes()
+
+    def __call__(self, fd, request, arg):
+        payload = bytes(arg) if isinstance(arg, (bytes, bytearray)) else arg
+        self.calls.append((request, payload))
+        if self.denied == (request, payload):
+            raise PermissionError(errno.EPERM, "fixture ioctl denied")
+        if request == fbdev.VT_GETSTATE:
+            arg[:] = struct.pack("=HHH", self.active, 0, 3)
+        elif request == fbdev.VT_GETMODE:
+            arg[:] = struct.pack("=BBhhh", *self.vt)
+        elif request == fbdev.KDGETMODE:
+            arg[:] = struct.pack("=i", self.kd)
+        elif request == fbdev.VT_SETMODE:
+            self.vt = struct.unpack("=BBhhh", arg)
+        elif request == fbdev.KDSETMODE:
+            self.kd = arg
+        elif request == fbdev.VT_RELDISP:
+            if arg == 1 and not self.pending:
+                raise OSError(errno.EINVAL, "fixture no release pending")
+            self.pending = False
+            self.active = 2 if arg == 1 else 1
+        elif request == fbdev.FBIOGET_CON2FBMAP:
+            arg[:] = struct.pack("=II", 1, 4)
+        elif request == fbdev.FBIOGET_FSCREENINFO:
+            arg[:] = bytes(self.fixed)
+        elif request == fbdev.FBIOGET_VSCREENINFO:
+            arg[:] = bytes(self.var)
+        else:
+            raise AssertionError((fd, request, arg))
+
+
+def test_vt_and_probe(folder):
+    sysfs = folder / "graphics"
+    devices = folder / "devices"
+    devices.mkdir()
+    for name, compatible in (("fb0", b"hdmi"), ("fb4", fbdev.PANEL_COMPATIBLE)):
+        node = sysfs / name / "device/of_node"
+        node.mkdir(parents=True)
+        (node / "compatible").write_bytes(compatible + b"\0")
+        (sysfs / name / "dev").write_text(f"29:{name[-1]}\n")
+    fake = FakeKernel()
+    storage = devices / "fb4"
+    storage.write_bytes(b"\0" * fake.fixed.smem_len)
+    with patch.object(fbdev, "SYS_GRAPHICS", sysfs), patch.object(fbdev, "DEV_DIRECTORY", devices):
+        assert fbdev.panel_device()[1:] == (4, os.makedev(29, 4))
+        with patch.object(fbdev, "ioctl", fake), patch.object(fbdev.os, "tcgetpgrp", lambda fd: os.getpgrp()):
+            rejects(lambda: fbdev.Display.open(), "character device")
+            with patch.object(fbdev, "verify_fd", lambda fd, identity: None):
+                fake.active = 2
+                rejects(lambda: fbdev.Display.open(), "not the active")
+                fake.active = 1
+                rejects(lambda: fbdev.surface_mode(0, 0), "not mapped")
+                fake.denied = (fbdev.KDSETMODE, fbdev.KD_GRAPHICS)
+                rejects(lambda: fbdev.Display.open(), "fixture ioctl denied")
+                assert (fake.vt[0], fake.kd) == (fbdev.VT_AUTO, fbdev.KD_TEXT)
+                fake.denied = None
+                display = fbdev.Display.open()
+                try:
+                    assert display.active and fake.kd == fbdev.KD_GRAPHICS
+                    assert display.draw(view(), NOW) == 108800
+                    fake.pending = True
+                    display.signal(fbdev.RELEASE)
+                    assert (fake.active, fake.kd) == (2, fbdev.KD_TEXT)
+                    assert display.draw(view(), NOW) == 0
+                    display.signal(fbdev.ACQUIRE)
+                    assert display.draw(view(), NOW) == 108800
+                    fake.pending = True
+                    display.signal(fbdev.RELEASE)
+                    fake.var.xres = 319
+                    rejects(lambda: display.signal(fbdev.ACQUIRE), "320x170")
+                finally:
+                    display.close()
+                assert (fake.vt[0], fake.kd) == (fbdev.VT_AUTO, fbdev.KD_TEXT)
+
+                fake.var.xres = 320
+                display = fbdev.Display.open()
+                fake.pending = True
+                display.close()
+                assert (fake.active, fake.vt[0], fake.kd) == (2, fbdev.VT_AUTO, fbdev.KD_TEXT)
+                fake.active = 1
+                display = fbdev.Display.open()
+                fake.denied = (fbdev.KDSETMODE, fbdev.KD_TEXT)
+                rejects(display.close, "could not restore")
+                assert (fake.vt[0], fake.kd) == (fbdev.VT_PROCESS, fbdev.KD_GRAPHICS)
+
+        (sysfs / "fb0/device/of_node/compatible").write_bytes(fbdev.PANEL_COMPATIBLE)
+        rejects(fbdev.panel_device, "expected one ST7789V")
+
+
+def report(text):
+    print(text, flush=True)
+
+
+class TestDisplay(fbdev.Display):
+    def draw(self, interface, now):
+        copied = super().draw(interface, now)
+        if copied:
+            report(f"{interface.screen}:{copied}")
+        return copied
+
+    def blank(self):
+        copied = super().blank()
+        if copied:
+            report(f"blank:{copied}")
+        return copied
+
+    def signal(self, signo):
+        if signo == fbdev.RELEASE:
+            fbdev.ioctl.pending = True
+        super().signal(signo)
+        report("acquired" if self.active else "released")
+
+    def close(self):
+        super().close()
+        report("restored")
+
+
+def run_fixture(args):
+    backend, path, idle, locked, signout = args
+    interface = view(timeout=int(idle), lock_timeout=int(locked), signout=int(signout))
+    interface = ui["Interface"](interface.config, True, [], managed=True)
+    interface.status = ui["collect_status"](True)
+    fake = FakeKernel()
+
+    def open_display():
+        fd = os.open(path, os.O_RDWR)
+        mode = fbdev.surface_mode(fd, 4)
+        framebuffer = fbdev.Framebuffer(fd, mode, mmap.mmap(fd, mode.end))
+        vt = fbdev.VT(0)
+        vt.enter()
+        return TestDisplay(vt, framebuffer, 4)
+
+    fbdev.ioctl = fake
+    def broken_display():
+        display = open_display()
+        draw = display.draw
+
+        def fail_on_move(interface, now):
+            if interface.home == 1:
+                raise OSError("fixture scanout failure")
+            return draw(interface, now)
+
+        display.draw = fail_on_move
+        return display
+
+    opener = {"pixel": open_display, "pixel-failure": broken_display}.get(backend)
+    result = ui["run"](interface, open_display=opener)
+    return result
+
+
+class PixelSession:
+    def __init__(self, folder, idle=0, locked=0, signout=0, backend="pixel", columns=63, lines=20):
+        path = folder / "scheduler-fb"
+        path.write_bytes(b"\0" * 108800)
+        self.master, self.slave = pty.openpty()
+        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", lines, columns, 0, 0))
+        self.original = termios.tcgetattr(self.slave)
+        self.pending = bytearray()
+        env = dict(os.environ, TERM="linux")
+        command = [sys.executable, "-S", __file__, "--fixture", backend, str(path),
+                   str(idle), str(locked), str(signout)]
+        self.proc = subprocess.Popen(command, env=env, stdin=self.slave, stdout=self.slave,
+                                     stderr=self.slave, preexec_fn=self.control)
+
+    @staticmethod
+    def control():
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        os.close(self.master)
+        os.close(self.slave)
+
+    def read(self, timeout):
+        if select.select([self.master], [], [], timeout)[0]:
+            return os.read(self.master, 65536)
+        return b""
+
+    def expect(self, token):
+        end = time.monotonic() + 3
+        while token not in self.pending and time.monotonic() < end:
+            self.pending.extend(self.read(max(0, end - time.monotonic())))
+        assert token in self.pending, bytes(self.pending)
+        seen = self.pending.index(token) + len(token)
+        data = bytes(self.pending[:seen])
+        del self.pending[:seen]
+        return data
+
+    def send(self, keys):
+        os.write(self.master, keys)
+
+    def restored(self, status=0):
+        assert self.proc.wait(timeout=3) == status
+        assert termios.tcgetattr(self.slave) == self.original
+
+
+def test_scheduler(folder):
+    with PixelSession(folder) as p:
+        p.expect(b"home:108800\r\n")
+        p.send(b"s")
+        p.expect(b"home:24320\r\n")
+        p.proc.send_signal(fbdev.RELEASE)
+        p.expect(b"released\r\n")
+        p.send(b"l")
+        assert not p.read(0.12)
+        p.proc.send_signal(fbdev.ACQUIRE)
+        p.expect(b"acquired\r\n")
+        p.expect(b"home:108800\r\n")
+        p.send(b"l")
+        p.expect(b"lock:108800\r\n")
+        p.send(b"\r")
+        assert not p.read(0.12)
+        p.send(b"\t")
+        p.expect(b"lock:10112\r\n")
+        p.send(b"\r")
+        p.expect(b"home:108800\r\n")
+        p.send(b"q")
+        p.expect(b"restored")
+        p.restored()
+
+    with PixelSession(folder, backend="pixel-failure", columns=64, lines=21) as p:
+        p.expect(b"home:108800\r\n")
+        p.send(b"s")
+        p.expect(b"restored\r\n")
+        p.expect(b"pixel renderer unavailable; using ANSI: fixture scanout failure")
+        p.expect(b"Exit")
+        p.send(b"q")
+        p.restored()
+
+    with PixelSession(folder, idle=1, locked=1, signout=4, columns=64, lines=21) as p:
+        p.expect(b"home:108800")
+        p.expect(b"blank:108800\r\n")
+        p.send(b"\t")
+        p.expect(b"lock:108800\r\n")
+        p.send(b"\r")
+        p.expect(b"blank:108800\r\n")
+        p.proc.send_signal(fbdev.RELEASE)
+        p.expect(b"released\r\n")
+        p.proc.send_signal(fbdev.ACQUIRE)
+        p.expect(b"blank:108800\r\n")
+        p.expect(b"restored")
+        p.restored(75)
+
+
+def test_ansi_fallback():
+    from test_pty import terminal
+
+    with terminal(63, 20, "--renderer", "pixel") as p:
+        p.expect("Apps", selected=True)
+        assert b"pixel renderer unavailable; using ANSI" in p.output
+        p.exit_with(b"q")
+
+
+def proc_info(pid):
+    stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    status = Path(f"/proc/{pid}/status").read_text()
+    rss = int(re.search(r"^VmRSS:\s+(\d+)", status, re.M)[1])
+    return int(stat[11]) + int(stat[12]), rss
+
+
+def benchmark(folder):
+    for kind, prompt in (("ansi", b"Exit"), ("pixel", b"home:108800\r\n")):
+        with PixelSession(folder, backend=kind) as p:
+            p.expect(prompt)
+            while p.read(0):
+                pass
+            before, rss = proc_info(p.proc.pid)
+            idle = p.read(12)
+            after, _ = proc_info(p.proc.pid)
+            assert not idle
+            samples, sizes = [], []
+            for index in range(31):
+                step = time.perf_counter_ns()
+                p.send(b"s" if index % 2 == 0 else b"w")
+                if kind == "pixel":
+                    p.expect(b"home:24320\r\n")
+                    changed = 24320
+                else:
+                    changed = len(p.read(2))
+                    assert changed
+                samples.append((time.perf_counter_ns() - step) / 1e6)
+                sizes.append(changed)
+            print(f"{kind}: {rss} KiB RSS, {after - before} CPU ticks at "
+                  f"{os.sysconf('SC_CLK_TCK')} Hz in 12 s, 0 idle bytes, "
+                  f"{sorted(sizes)[15]} {'framebuffer' if kind == 'pixel' else 'PTY'} bytes per Home move, "
+                  f"{sorted(samples)[15]:.2f} ms median including PTY dispatch")
+            p.send(b"q")
+            p.restored()
+
+    for native in (False, True):
+        raster = pixel.Renderer(native=native)
+        interface = view()
+        raster.draw(interface, NOW)
+        samples = []
+        for index in range(501):
+            interface.move("down" if index % 2 == 0 else "up", 64)
+            start = time.process_time_ns()
+            raster.draw(interface, NOW)
+            samples.append((time.process_time_ns() - start) / 1e6)
+        print(f"native={raster.surface.native is not None}: "
+              f"{sorted(samples)[250]:.3f} ms median raster CPU time")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--fixture"]:
+        sys.exit(run_fixture(sys.argv[2:]))
+    with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+        folder = Path(directory)
+        if sys.argv[1:] == ["--measure"]:
+            benchmark(folder)
+        else:
+            test_raster()
+            test_snapshot(folder)
+            test_formats(folder)
+            test_vt_and_probe(folder)
+            test_scheduler(folder)
+            test_ansi_fallback()
+            print("Pixel rendering, fallback, fbdev and VT fixtures passed")

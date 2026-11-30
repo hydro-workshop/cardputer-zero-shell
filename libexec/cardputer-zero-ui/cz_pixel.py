@@ -2,7 +2,6 @@
 from array import array
 import os
 import sys
-import time
 
 WIDTH = 320
 HEIGHT = 170
@@ -362,6 +361,7 @@ class Renderer:
 
 def write_png(path, surface):
     """Write a native-size RGB PNG through the standard library."""
+    import stat
     import struct
     import zlib
 
@@ -383,7 +383,18 @@ def write_png(path, surface):
             line.extend(colors[pixel])
         parts.append(comp.compress(line))
     parts.append(comp.flush())
-    with open(path, "wb") as stream:
+    try:
+        info = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("snapshot output must be a regular file")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o644)
+    with os.fdopen(fd, "wb") as stream:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("snapshot output must be a regular file")
+        stream.truncate(0)
         stream.write(b"\x89PNG\r\n\x1a\n")
         chunk(stream, b"IHDR", struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 2, 0, 0, 0))
         chunk(stream, b"IDAT", b"".join(parts))

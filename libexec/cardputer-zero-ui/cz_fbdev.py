@@ -254,19 +254,19 @@ class VT:
 
     def close(self):
         try:
-            try:
-                self.text()
-            finally:
-                if self.saved is not None:
-                    try:
-                        # Honor a release queued just before normal shutdown.
-                        ioctl(self.tty, VT_RELDISP, 1)
-                    except OSError as exc:
-                        if exc.errno != errno.EINVAL:
-                            raise
-                    finally:
-                        ioctl(self.tty, VT_SETMODE, struct.pack("=BBhhh", *self.saved))
-                        self.saved = None
+            # If KD_TEXT fails, keep VT_PROCESS. On the next switch Linux
+            # can recover a dead owner; VT_AUTO + KD_GRAPHICS blocks it.
+            self.text()
+            if self.saved is not None:
+                try:
+                    # Honor a release queued just before normal shutdown.
+                    ioctl(self.tty, VT_RELDISP, 1)
+                except OSError as exc:
+                    if exc.errno != errno.EINVAL:
+                        raise
+                finally:
+                    ioctl(self.tty, VT_SETMODE, struct.pack("=BBhhh", *self.saved))
+                    self.saved = None
         except OSError as exc:
             raise VTRestoreError(f"could not restore the tty1 text VT: {exc}") from exc
 
