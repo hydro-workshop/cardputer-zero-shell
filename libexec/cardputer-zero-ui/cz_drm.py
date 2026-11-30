@@ -72,8 +72,9 @@ def checked(result, operation):
     return result
 
 
-def active_seat(tty=0):
-    """Check the actual process session and wait only during a VT acquisition."""
+@contextmanager
+def seat_watch(tty):
+    """Validate the actual process session before watching activation."""
     if (os.getuid() == 0 or os.geteuid() != os.getuid()
             or os.ttyname(tty) != "/dev/tty1" or os.ttyname(1) != "/dev/tty1"):
         raise OSError("DRM requires an unprivileged tty1 login")
@@ -100,23 +101,46 @@ def active_seat(tty=0):
         raise OSError("DRM requires a local seat0 session owned by the tty1 user")
 
     is_active = bind(library, "sd_session_is_active", c.c_int, c.c_char_p)
-    if checked(is_active(session), "check active login session"):
-        return
     monitor = c.c_void_p()
     checked(bind(library, "sd_login_monitor_new", c.c_int, c.c_char_p, c.POINTER(c.c_void_p))(
-        b"seat", c.byref(monitor)), "watch active seat")
+        None, c.byref(monitor)), "watch local session and seat")
     try:
         fd = checked(bind(library, "sd_login_monitor_get_fd", c.c_int, c.c_void_p)(monitor),
                      "get active-seat event fd")
         flush = bind(library, "sd_login_monitor_flush", c.c_int, c.c_void_p)
-        end = time.monotonic() + 1.5
-        while not checked(is_active(session), "check active login session"):
-            remaining = end - time.monotonic()
-            if remaining <= 0 or not select.select((fd,), (), (), remaining)[0]:
-                raise OSError("DRM requires the active local login session")
-            checked(flush(monitor), "read active-seat event")
+        yield (lambda: checked(is_active(session), "check active login session"),
+               fd, lambda: checked(flush(monitor), "read active-seat event"))
     finally:
         bind(library, "sd_login_monitor_unref", c.c_void_p, c.c_void_p)(monitor)
+
+
+def acquire_scanout(tty):
+    """Allow bounded activation, ACL and DRM-master settling at a VT handoff."""
+    deadline = time.monotonic() + 2.5
+    backoff = 0.025
+    transient = {errno.EACCES, errno.EPERM, errno.EAGAIN, errno.EBUSY}
+    with seat_watch(tty) as (active, fd, flush):
+        while True:
+            failure = None
+            if active():
+                try:
+                    return Scanout.open()
+                except OSError as exc:
+                    if exc.errno not in transient:
+                        raise
+                    failure = exc
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                if failure is not None:
+                    raise failure
+                raise OSError("DRM requires the active local login session")
+            # logind wakes us for activation; ACL and master changes may not
+            # publish a seat event, so also schedule a short, backed-off retry.
+            wait = min(remaining, backoff) if failure is not None else remaining
+            if select.select((fd,), (), (), wait)[0]:
+                flush()
+            if failure is not None:
+                backoff = min(backoff * 2, 0.4)
 
 
 class DRM:
@@ -303,9 +327,8 @@ class Display:
             raise OSError("DRM requires a 64-bit little-endian Linux host")
         display = cls(VT(tty))
         display.vt.foreground()
-        active_seat(tty)
         try:
-            display.scanout = Scanout.open()
+            display.scanout = acquire_scanout(tty)
             display.vt.enter()
             display.scanout.start()
             return display
@@ -328,8 +351,7 @@ class Display:
                     raise VTRestoreError(f"could not release the tty1 graphics VT: {exc}") from exc
         elif signo == ACQUIRE:
             self.vt.acknowledge()
-            active_seat(self.vt.tty)
-            self.scanout = Scanout.open()
+            self.scanout = acquire_scanout(self.vt.tty)
             self.vt.take_graphics()
             self.scanout.start()
             self.renderer.invalidate()

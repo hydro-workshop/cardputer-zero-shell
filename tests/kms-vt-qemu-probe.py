@@ -213,14 +213,21 @@ def main():
     assert receive(app) == "released"
     expected(initial)
     print("PASS VT2 console scanout restored while independent fd held; inactive draw/blank skipped", flush=True)
-    seat_state(True)
+    os.chown(CARD, 0, 0)
+    mode = os.stat(CARD).st_mode & 0o777
+    os.chmod(CARD, 0o600)
     activate(1)
+    assert not select.select((app,), (), (), 0.15)[0], "returned before session became active"
+    seat_state(True)
+    assert not select.select((app,), (), (), 0.15)[0], "returned before device access returned"
+    os.chown(CARD, UID, UID)
+    os.chmod(CARD, mode)
     refreshed = receive(app)
     assert refreshed.startswith("redrawn "), refreshed
     own_fb = int(refreshed.split()[1])
     assert own_fb != initial
     expected(own_fb)
-    print("PASS VT1 reacquired; complete pixel redraw committed", flush=True)
+    print("PASS VT1 reacquired after delayed active session and device access; complete pixel redraw committed", flush=True)
     send(app, "quit")
     assert receive(app) == "closed"
     expected(initial)
