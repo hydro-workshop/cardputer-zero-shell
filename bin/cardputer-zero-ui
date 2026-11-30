@@ -29,7 +29,7 @@ DEFAULT_CONFIG = {
     "keys": DEFAULT_KEYS, "labels": DEFAULT_LABELS, "refresh": 30,
     "fg": "green", "bg": "black", "bright": True, "status": True,
     "clock": "24h", "view": "grid", "screen": "home", "home": "apps",
-    "timeout": None, "signout": None, "lock_timeout": None,
+    "timeout": None, "signout": None, "lock_timeout": None, "renderer": "ansi",
 }
 
 
@@ -49,7 +49,7 @@ def read_config(path, required):
         return DEFAULT_CONFIG.copy()
 
     valid = {
-        "display": ("foreground", "background", "bright", "clock", "timeout_seconds", "lock_timeout_seconds"),
+        "display": ("foreground", "background", "bright", "clock", "timeout_seconds", "lock_timeout_seconds", "renderer"),
         "navigation": ("start_screen", "default_item", "apps_view"),
         "status": ("visible", "refresh_seconds"),
         "session": ("signout_seconds",),
@@ -99,6 +99,7 @@ def read_config(path, required):
         raise ValueError("session.signout_seconds must be between 0 and 3600")
     return {
         "timeout": idle, "lock_timeout": lock_idle, "signout": signout,
+        "renderer": choice("display", "renderer", DEFAULT_CONFIG["renderer"], ("ansi", "pixel")),
         "keys": keys, "labels": text_options("labels", DEFAULT_LABELS, 14),
         "refresh": seconds, "fg": fg, "bg": bg,
         "bright": ini.getboolean("display", "bright", fallback=DEFAULT_CONFIG["bright"]),
@@ -510,8 +511,7 @@ class Interface:
                 c.line(2 + body * (index + 1) // 3 - 1)
         c.footer((("Esc", "Back"),))
 
-    def draw_settings(self, c, now):
-        c.header(self.config["labels"]["settings"])
+    def setting_values(self):
         timeout = f"{self.idle_seconds} s" if self.idle_seconds else "Off"
         if self.fixed_timeout:
             timeout += " (config)"
@@ -528,6 +528,11 @@ class Interface:
             if self.fixed_signout:
                 signout += " (config)"
             values += (("Sign-out timeout", signout),)
+        return values
+
+    def draw_settings(self, c, now):
+        c.header(self.config["labels"]["settings"])
+        values = self.setting_values()
         body = c.height - 4 - bool(self.notice)
         for index, (name, value) in enumerate(values):
             top = 2 + body * index // len(values)
@@ -544,12 +549,19 @@ class Interface:
         key = self.config["keys"]
         c.footer(((f"{key['up']}/{key['down']}", "Move"), ("Enter", "Change"), ("Esc", "Back")))
 
+    def lock_time(self, now):
+        clock = time.strftime("%H:%M" if self.config["clock"] == "24h" else "%I:%M", now)
+        date = time.strftime("%a  %d %b %Y", now)
+        if self.config["clock"] == "12h":
+            date += time.strftime("  %p", now)
+        return clock, date
+
     def draw_lock(self, c, now):
         c.put(0, 0, "[ LOCKED ]", style=INVERSE)
         if self.config["status"]:
             battery, wifi, _ = self.status
             c.right(0, f"BAT {battery}  WI-FI {wifi}", style=SECONDARY)
-        clock = time.strftime("%H:%M" if self.config["clock"] == "24h" else "%I:%M", now)
+        clock, date = self.lock_time(now)
         glyph_width = 3 if c.width >= 54 else 2
         start = 3 if c.height >= 17 else 2
         rows = (0, 1, 1, 2, 3, 3, 4) if c.height >= 17 else range(5)
@@ -563,9 +575,6 @@ class Interface:
                         c.put(x, y, " " * glyph_width, style=INVERSE)
                     x += glyph_width
                 x += 2
-        date = time.strftime("%a  %d %b %Y", now)
-        if self.config["clock"] == "12h":
-            date += time.strftime("  %p", now)
         c.center(start + len(rows) + 1, date)
         c.center(c.height - 4, "Screen lock only", style=SECONDARY)
         c.line(c.height - 2)
@@ -771,10 +780,30 @@ class GestureWatch:
         os.close(self.directory_fd)
 
 
-def run(ui, gestures=None):
+class RestoreError(OSError):
+    """Returning to the text VT failed; do not draw over unknown ownership."""
+
+
+def run(ui, gestures=None, open_display=None):
     if not os.isatty(0) or not os.isatty(1) or os.environ.get("TERM") in (None, "", "dumb"):
         raise ValueError("an interactive ANSI terminal is required")
     terminal = Terminal()
+    display = None
+    ansi_started = False
+    vt_signals = (signal.SIGUSR1, signal.SIGUSR2) if open_display else ()
+
+    def start_ansi(reason=None):
+        nonlocal display, ansi_started
+        if isinstance(reason, RestoreError):
+            raise reason
+        if display is not None:
+            previous, display = display, None
+            previous.close()
+        if reason is not None:
+            print(f"cardputer-zero-ui: pixel renderer unavailable; using ANSI: {reason}", file=sys.stderr)
+        ansi_started = True
+        terminal.write(("" if terminal.linux else "\x1b[?1049h") + "\x1b[?25l")
+
     keys = Input(ui.config["keys"])
     original = termios.tcgetattr(0)
     mode = termios.tcgetattr(0)
@@ -792,14 +821,22 @@ def run(ui, gestures=None):
 
     def handle(signum, _frame):
         nonlocal stopping
-        if signum != signal.SIGWINCH:
+        if signum != signal.SIGWINCH and signum not in vt_signals:
             stopping = True
 
     signals = (signal.SIGWINCH, signal.SIGTERM, signal.SIGHUP)
+    if open_display:
+        signals += (signal.SIGQUIT, signal.SIGTSTP, *vt_signals)
     old_handlers = {number: signal.signal(number, handle) for number in signals}
     try:
         termios.tcsetattr(0, termios.TCSAFLUSH, mode)
-        terminal.write(("" if terminal.linux else "\x1b[?1049h") + "\x1b[?25l")
+        if open_display:
+            try:
+                display = open_display()
+            except (ImportError, OSError, ValueError) as exc:
+                start_ansi(exc)
+        else:
+            start_ansi()
         last_activity = last_session_activity = lock_visible_since = time.monotonic()
         readers = (0, read_signal) if gestures is None else (0, read_signal, gestures.fd)
 
@@ -819,46 +856,77 @@ def run(ui, gestures=None):
                            if ui.signout_seconds else None)
             if signout_due is not None and now >= signout_due:
                 return SIGNOUT_EXIT
-            timeout = None if signout_due is None else signout_due - now
-            if not ui.asleep:
-                if ui.screen == "lock":
-                    idle_due = lock_visible_since + ui.lock_seconds if ui.lock_seconds else None
-                else:
-                    idle_due = last_activity + ui.idle_seconds if ui.idle_seconds else None
-                if idle_due is not None and now >= idle_due:
-                    ui.lock()
-                    ui.asleep = True
-                    keys.reset()
+            active = display is None or display.active
+            deadlines = [signout_due] if signout_due is not None else []
+            try:
+                if not ui.asleep:
+                    if ui.screen == "lock":
+                        idle_due = lock_visible_since + ui.lock_seconds if ui.lock_seconds else None
+                    else:
+                        idle_due = last_activity + ui.idle_seconds if ui.idle_seconds else None
+                    if idle_due is not None and now >= idle_due:
+                        ui.lock()
+                        ui.asleep = True
+                        keys.reset()
+                        (display or terminal).blank()
+                    else:
+                        if idle_due is not None:
+                            deadlines.append(idle_due)
+                        if active:
+                            size = os.get_terminal_size(1) if display is None else display.size
+                            changed_size = size != ui.size
+                            ui.size = size
+                            ui.refresh()
+                            instant = SAMPLE_TIME if ui.demo else time.time()
+                            clock = time.gmtime(instant) if ui.demo else time.localtime(instant)
+                            if display is None:
+                                terminal.draw(ui.render(*size, clock), ui.config, changed_size)
+                            else:
+                                display.draw(ui, clock)
+                            status_delay = ui.timeout()
+                            if status_delay is not None:
+                                deadlines.append(time.monotonic() + status_delay)
+                            if not ui.demo and ui.screen == "lock" and size.columns >= 40 and size.lines >= 14:
+                                next_minute = instant - instant % 60 + 60
+                                deadlines.append(time.monotonic() + next_minute - time.time())
+                            if keys.deadline is not None:
+                                deadlines.append(keys.deadline)
+            except (OSError, ValueError, BufferError) as exc:
+                if display is None:
+                    raise
+                start_ansi(exc)
+                if ui.asleep:
                     terminal.blank()
-                else:
-                    size = os.get_terminal_size(1)
-                    changed_size = size != ui.size
-                    ui.size = size
-                    ui.refresh()
-                    instant = SAMPLE_TIME if ui.demo else time.time()
-                    clock = time.gmtime(instant) if ui.demo else time.localtime(instant)
-                    terminal.draw(ui.render(*size, clock), ui.config, changed_size)
-                    status_delay = ui.timeout()
-                    delays = [] if status_delay is None else [status_delay]
-                    if not ui.demo and ui.screen == "lock" and size.columns >= 40 and size.lines >= 14:
-                        delays.append(instant - instant % 60 + 60 - time.time())
-                    now = time.monotonic()
-                    delays.extend(deadline - now for deadline in (idle_due, keys.deadline)
-                                  if deadline is not None)
-                    if signout_due is not None:
-                        delays.append(signout_due - now)
-                    if delays:
-                        timeout = max(0, min(delays))
+                continue
 
-            readable, _, _ = select.select(readers, (), (), timeout)
-            if read_signal in readable:
-                os.read(read_signal, 4096)
+            timeout = max(0, min(deadlines) - time.monotonic()) if deadlines else None
+            readable, _, _ = select.select(readers if active else readers[1:], (), (), timeout)
+            notifications = os.read(read_signal, 4096) if read_signal in readable else b""
+            switched = False
+            if display is not None:
+                for signo in notifications:
+                    if signo in vt_signals:
+                        switched = True
+                        keys.reset()
+                        try:
+                            display.signal(signo)
+                            if display.active:
+                                termios.tcflush(0, termios.TCIFLUSH)
+                                if ui.asleep:
+                                    display.blank()
+                        except (OSError, ValueError, BufferError) as exc:
+                            start_ansi(exc)
+                            if ui.asleep:
+                                terminal.blank()
+                            break
             if stopping:
                 break
             if signout_due is not None and time.monotonic() >= signout_due:
                 return SIGNOUT_EXIT
+            if switched:
+                continue
             if (gestures is not None and gestures.fd in readable and gestures.ready()
-                    and not ui.asleep and ui.screen != "lock"):
+                    and active and not ui.asleep and ui.screen != "lock"):
                 ui.lock()
                 lock_visible_since = time.monotonic()
                 keys.reset()
@@ -895,8 +963,11 @@ def run(ui, gestures=None):
         except termios.error:
             pass
         try:
-            terminal.write("\x1b[0m" + ("\x1b[2J\x1b[H" if terminal.linux else "\x1b[?1049l") +
-                           "\x1b[?25h")
+            if display is not None:
+                display.close()
+            if ansi_started:
+                terminal.write("\x1b[0m" + ("\x1b[2J\x1b[H" if terminal.linux else "\x1b[?1049l") +
+                               "\x1b[?25h")
         finally:
             for number, old in old_handlers.items():
                 signal.signal(number, old)
@@ -907,7 +978,7 @@ def run(ui, gestures=None):
 
 def command_options():
     if len(sys.argv) == 1:
-        return None, None, None
+        return None, None, None, None, None
 
     import argparse
 
@@ -915,8 +986,12 @@ def command_options():
     parser.add_argument("--config", help="INI configuration file")
     parser.add_argument("--demo", choices=SCREENS, help="start with fixed demo status and time")
     parser.add_argument("--fixture", help="display-only app names, one ASCII name per line, demo only")
+    parser.add_argument("--renderer", choices=("ansi", "pixel"), help="override the display renderer")
+    parser.add_argument("--snapshot", metavar="PNG", help="write native 320x170 pixel output with --demo")
     args = parser.parse_args()
-    return args.config, args.demo, args.fixture
+    if args.snapshot and (not args.demo or args.renderer == "ansi"):
+        parser.error("--snapshot requires --demo and the pixel renderer")
+    return args.config, args.demo, args.fixture, args.renderer, args.snapshot
 
 
 def on_console():
@@ -926,8 +1001,28 @@ def on_console():
         return False
 
 
+def load_pixel(module):
+    root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    directory = os.path.join(root, "libexec", "cardputer-zero-ui")
+    sys.path.insert(0, directory)
+    try:
+        return __import__(module)
+    finally:
+        sys.path.pop(0)
+
+
+def pixel_display(managed):
+    if not managed or os.geteuid() == 0 or os.environ.get("TERM") != "linux":
+        raise OSError("requires the unprivileged authenticated tty1 login profile")
+    backend = load_pixel("cz_fbdev")
+    try:
+        return backend.Display.open()
+    except backend.VTRestoreError as exc:
+        raise RestoreError(str(exc)) from exc
+
+
 def main():
-    config_arg, demo, fixture = command_options()
+    config_arg, demo, fixture, renderer, snapshot = command_options()
     default_root = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
     config_path = config_arg if config_arg is not None else default_root + "/cardputer-zero-ui/config.ini"
     try:
@@ -951,15 +1046,24 @@ def main():
         console = not demo and on_console()
         managed = console and os.environ.get("CARDPUTER_UI_TTY1_SESSION") == "1"
         ui = Interface(config, bool(demo), apps, state_dir, config_arg is not None, managed)
+        if snapshot:
+            pixel = load_pixel("cz_pixel")
+            pixels = pixel.Renderer()
+            ui.status = collect_status(True)
+            pixels.draw(ui, time.gmtime(SAMPLE_TIME))
+            pixel.write_png(snapshot, pixels.surface)
+            return 0
+
+        selected = renderer if renderer is not None else config["renderer"]
         gestures = GestureWatch.open() if console else None
         try:
-            return run(ui, gestures)
+            return run(ui, gestures, (lambda: pixel_display(managed)) if selected == "pixel" else None)
         finally:
             if gestures is not None:
                 gestures.close()
     except KeyboardInterrupt:
         return 130
-    except (OSError, ValueError) as exc:
+    except (ImportError, OSError, ValueError) as exc:
         print(f"cardputer-zero-ui: {exc}", file=sys.stderr)
         return 1
     return 0
