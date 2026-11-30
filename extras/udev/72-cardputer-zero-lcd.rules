@@ -1,0 +1,5 @@
+# Optional logind ACL for the built-in Cardputer V5 framebuffer.
+# Run before the distribution's seat-late uaccess action.
+ACTION=="add|change", SUBSYSTEM=="graphics", KERNEL=="fb[0-9]*", ENV{MAJOR}=="29", \
+  PROGRAM=="/usr/bin/python3 -IS /usr/local/libexec/cardputer-zero-ui/cz_panel.py %k %M %m", \
+  RESULT=="cardputer-v5-lcd", TAG+="uaccess"

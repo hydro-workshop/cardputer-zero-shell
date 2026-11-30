@@ -23,6 +23,7 @@ ENTRY = ROOT / "bin/cardputer-zero-ui"
 ui = runpy.run_path(str(ENTRY))
 pixel = ui["load_pixel"]("cz_pixel")
 fbdev = ui["load_pixel"]("cz_fbdev")
+panel = ui["load_pixel"]("cz_panel")
 NOW = time.gmtime(ui["SAMPLE_TIME"])
 
 
@@ -211,19 +212,90 @@ class FakeKernel:
             raise AssertionError((fd, request, arg))
 
 
+def make_sysfs(folder):
+    graphics = folder / "graphics"
+    devices = folder / "sys-devices"
+    graphics.mkdir()
+    for number, compatible in (
+        (0, b"vendor,hdmi-output\0"),
+        (1, b"sitronix,st7789v\0"),
+        (2, b"panel-mipi-dbi-m5stack\0"),
+        (4, b"cardputerzero,st7789v_lcd\0panel-mipi-dbi-m5stack\0"),
+    ):
+        node = devices / f"controller{number}/spi0.0"
+        (node / "of_node").mkdir(parents=True)
+        (node / "of_node/compatible").write_bytes(compatible)
+        drm = node / f"drm/card{number}"
+        drm.mkdir(parents=True)
+        entry = graphics / f"fb{number}"
+        entry.mkdir()
+        (entry / "device").symlink_to(drm)
+        (entry / "dev").write_text(f"29:{number}\n")
+    return graphics, devices
+
+
+def test_access_rule(folder):
+    graphics, devices = make_sysfs(folder)
+    rule = ROOT / "extras/udev/72-cardputer-zero-lcd.rules"
+    subprocess.run(["/usr/bin/udevadm", "verify", str(rule)], check=True)
+    assert panel.find_panel(graphics, devices)[1:] == (4, os.makedev(29, 4))
+    good = ("fb4", "29", "4")
+    rejected = (
+        ("fb0", "29", "0"), ("fb1", "29", "1"), ("fb2", "29", "2"),
+        ("event4", "13", "4"), ("card4", "226", "4"),
+        ("fb4", "226", "4"), ("fb4", "29", "0"), ("fb04", "29", "04"),
+        ("fb4x", "29", "4x"), ("fb32", "29", "32"), ("fb9", "29", "9"),
+    )
+    for arguments in (good, *rejected):
+        assert panel.matches_event(*arguments, graphics, devices) == (arguments == good)
+
+    # Exercise the rule's actual command with disposable trusted-root fixtures.
+    script = folder / "rule-probe.py"
+    program = Path(panel.__file__).read_text()
+    program = program.replace('Path("/sys/class/graphics")', f"Path({str(graphics)!r})")
+    program = program.replace('Path("/sys/devices")', f"Path({str(devices)!r})")
+    script.write_text(program, encoding="utf-8")
+    command = ["/usr/bin/python3", "-IS", str(script)]
+    for arguments in (good, *rejected):
+        result = subprocess.run([*command, *arguments], capture_output=True, check=False)
+        assert result.returncode == (0 if arguments == good else 1), result
+        assert result.stdout == (b"cardputer-v5-lcd\n" if arguments == good else b""), result
+
+    lcd = devices / "controller4/spi0.0/of_node/compatible"
+    lcd.write_bytes(b"sitronix,st7789v\0")
+    rejects(lambda: panel.find_panel(graphics, devices), "built-in Cardputer V5")
+    assert not panel.matches_event(*good, graphics, devices)
+    lcd.write_bytes(b"cardputerzero,st7789v_lcd,other\0")
+    assert not panel.matches_event(*good, graphics, devices)
+    lcd.write_bytes(b"cardputerzero,st7789v_lcd\0panel-mipi-dbi-m5stack\0")
+    (graphics / "fb4/dev").write_text("29:5\n")
+    assert not panel.matches_event(*good, graphics, devices)
+    (graphics / "fb4/dev").write_text("29:4\n")
+    outside = folder / "outside"
+    (outside / "of_node").mkdir(parents=True)
+    (outside / "of_node/compatible").write_bytes(lcd.read_bytes())
+    link = graphics / "fb4/device"
+    original = link.readlink()
+    link.unlink()
+    link.symlink_to(outside)
+    assert not panel.matches_event(*good, graphics, devices)
+    link.unlink()
+    link.symlink_to(original)
+    other = devices / "controller0/spi0.0/of_node/compatible"
+    other.write_bytes(lcd.read_bytes())
+    rejects(lambda: panel.find_panel(graphics, devices), "built-in Cardputer V5")
+    assert not panel.matches_event(*good, graphics, devices)
+
+
 def test_vt_and_probe(folder):
-    sysfs = folder / "graphics"
+    sysfs, sys_devices = make_sysfs(folder)
     devices = folder / "devices"
     devices.mkdir()
-    for name, compatible in (("fb0", b"hdmi"), ("fb4", fbdev.PANEL_COMPATIBLE)):
-        node = sysfs / name / "device/of_node"
-        node.mkdir(parents=True)
-        (node / "compatible").write_bytes(compatible + b"\0")
-        (sysfs / name / "dev").write_text(f"29:{name[-1]}\n")
     fake = FakeKernel()
     storage = devices / "fb4"
     storage.write_bytes(b"\0" * fake.fixed.smem_len)
-    with patch.object(fbdev, "SYS_GRAPHICS", sysfs), patch.object(fbdev, "DEV_DIRECTORY", devices):
+    with (patch.object(fbdev, "SYS_GRAPHICS", sysfs),
+          patch.object(fbdev, "SYS_DEVICES", sys_devices), patch.object(fbdev, "DEV_DIRECTORY", devices)):
         assert fbdev.panel_device()[1:] == (4, os.makedev(29, 4))
         with patch.object(fbdev, "ioctl", fake), patch.object(fbdev.os, "tcgetpgrp", lambda fd: os.getpgrp()):
             rejects(lambda: fbdev.Display.open(), "character device")
@@ -264,10 +336,6 @@ def test_vt_and_probe(folder):
                 fake.denied = (fbdev.KDSETMODE, fbdev.KD_TEXT)
                 rejects(display.close, "could not restore")
                 assert (fake.vt[0], fake.kd) == (fbdev.VT_PROCESS, fbdev.KD_GRAPHICS)
-
-        (sysfs / "fb0/device/of_node/compatible").write_bytes(fbdev.PANEL_COMPATIBLE)
-        rejects(fbdev.panel_device, "expected one ST7789V")
-
 
 def report(text):
     print(text, flush=True)
@@ -504,6 +572,9 @@ if __name__ == "__main__":
             test_raster()
             test_snapshot(folder)
             test_formats(folder)
+            access = folder / "access"
+            access.mkdir()
+            test_access_rule(access)
             test_vt_and_probe(folder)
             test_scheduler(folder)
             test_ansi_fallback()

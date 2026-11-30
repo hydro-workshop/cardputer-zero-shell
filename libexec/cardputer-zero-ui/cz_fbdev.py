@@ -11,6 +11,7 @@ import stat
 import struct
 import sys
 
+from cz_panel import SYS_DEVICES, SYS_GRAPHICS, find_panel, panel_identity
 from cz_pixel import HEIGHT, STRIDE, WIDTH, Renderer, rgb888
 
 # Linux UAPI: include/uapi/linux/{fb,kd,vt}.h.
@@ -23,8 +24,6 @@ VT_GETMODE, VT_SETMODE, VT_GETSTATE, VT_RELDISP = 0x5601, 0x5602, 0x5603, 0x5605
 VT_AUTO, VT_PROCESS, VT_ACKACQ = 0, 1, 2
 RELEASE, ACQUIRE = signal.SIGUSR1, signal.SIGUSR2
 TTY_NUMBER = 1
-PANEL_COMPATIBLE = b"sitronix,st7789v"
-SYS_GRAPHICS = Path("/sys/class/graphics")
 DEV_DIRECTORY = Path("/dev")
 ioctl = fcntl.ioctl
 
@@ -114,29 +113,8 @@ class Mode:
         return self.colors[value]
 
 
-def panel_identity(directory):
-    try:
-        with (directory / "device/of_node/compatible").open("rb") as stream:
-            compatible = stream.read(4097)
-        if len(compatible) <= 4096 and PANEL_COMPATIBLE in compatible.split(b"\0"):
-            major, minor = (int(number) for number in (directory / "dev").read_text().split(":"))
-            return os.makedev(major, minor)
-    except (OSError, ValueError, OverflowError):
-        pass
-    return None
-
-
 def panel_device():
-    candidates = []
-    for entry in SYS_GRAPHICS.glob("fb*"):
-        number = entry.name[2:]
-        if number.isascii() and number.isdecimal() and 0 <= int(number) < 32:
-            identity = panel_identity(entry)
-            if identity is not None:
-                candidates.append((entry, int(number), identity))
-    if len(candidates) != 1:
-        raise OSError("expected one ST7789V fbdev with a verified device-tree compatible")
-    return candidates[0]
+    return find_panel(SYS_GRAPHICS, SYS_DEVICES)
 
 
 def verify_fd(fd, identity):
@@ -164,7 +142,7 @@ class Framebuffer:
         fd = os.open(DEV_DIRECTORY / entry.name, os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
         try:
             verify_fd(fd, identity)
-            if panel_identity(entry) != identity:
+            if panel_identity(entry, SYS_DEVICES) != identity:
                 raise OSError("panel identity changed during open")
             mode = surface_mode(fd, number)
             return cls(fd, mode, mmap.mmap(fd, mode.end, access=mmap.ACCESS_WRITE))

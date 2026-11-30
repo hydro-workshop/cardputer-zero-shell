@@ -88,12 +88,17 @@ Use the verified target root and the same admin maintenance shell described in [
 | **bin/cardputer-zero-ui** | **/usr/local/bin/cardputer-zero-ui** | 0755 |
 | **libexec/cardputer-zero-ui/cz_pixel.py** | **/usr/local/libexec/cardputer-zero-ui/cz_pixel.py** | 0644 |
 | **libexec/cardputer-zero-ui/cz_fbdev.py** | **/usr/local/libexec/cardputer-zero-ui/cz_fbdev.py** | 0644 |
+| **libexec/cardputer-zero-ui/cz_panel.py** | **/usr/local/libexec/cardputer-zero-ui/cz_panel.py** | 0644 |
+| **extras/udev/72-cardputer-zero-lcd.rules**, optional active-seat access | **/etc/udev/rules.d/72-cardputer-zero-lcd.rules** | 0644 |
 | **libexec/cardputer-zero-ui/pixel-native.so**, optional build output | **/usr/local/libexec/cardputer-zero-ui/pixel-native.so** | 0644 |
 
 ~~~sh
 install -D -o 0 -g 0 -m 0755 bin/cardputer-zero-ui "$TARGET/usr/local/bin/cardputer-zero-ui"
 install -D -o 0 -g 0 -m 0644 libexec/cardputer-zero-ui/cz_pixel.py "$TARGET/usr/local/libexec/cardputer-zero-ui/cz_pixel.py"
 install -D -o 0 -g 0 -m 0644 libexec/cardputer-zero-ui/cz_fbdev.py "$TARGET/usr/local/libexec/cardputer-zero-ui/cz_fbdev.py"
+install -D -o 0 -g 0 -m 0644 libexec/cardputer-zero-ui/cz_panel.py "$TARGET/usr/local/libexec/cardputer-zero-ui/cz_panel.py"
+# Optional for logind active-seat access to the verified V5 panel:
+install -D -o 0 -g 0 -m 0644 extras/udev/72-cardputer-zero-lcd.rules "$TARGET/etc/udev/rules.d/72-cardputer-zero-lcd.rules"
 # If the AArch64 helper was built:
 install -D -o 0 -g 0 -m 0644 libexec/cardputer-zero-ui/pixel-native.so "$TARGET/usr/local/libexec/cardputer-zero-ui/pixel-native.so"
 ~~~
@@ -109,9 +114,11 @@ renderer = pixel
 
 ### Framebuffer eligibility and recovery
 
-Pixel output starts only as a non-root user through the authenticated tty1 profile, in the foreground process group on the active Linux VT. The backend needs a single framebuffer with the exact **sitronix,st7789v** device-tree compatible, a character device matching sysfs, and a kernel mapping from tty1 to that framebuffer. It checks 320×170 geometry, virtual offsets, memory bounds, scanline stride, and standard packed truecolor bitfields. RGB565 and BGR565 are supported, as are 32-bit layouts with eight bits per colour channel and optional eight-bit alpha.
+Pixel output starts only as a non-root user through the authenticated tty1 profile, in the foreground process group on the active Linux VT. The backend needs a single framebuffer with **cardputerzero,st7789v_lcd** on its resolved sysfs device or an ancestor. The V5 overlay lists **panel-mipi-dbi-m5stack** as its second compatible. The generic strings alone are outside the allowlist. The character device must match sysfs and the kernel must map tty1 to that framebuffer. It checks 320×170 geometry, virtual offsets, memory bounds, scanline stride, and standard packed truecolor bitfields. RGB565 and BGR565 are supported, as are 32-bit layouts with eight bits per colour channel and optional eight-bit alpha.
 
-The trial leaves device permissions unchanged. An unwritable panel, missing compatible, unknown mode, another VT owner, or a denied ioctl falls back to the existing ANSI display. There is no generic framebuffer override or raw input access. The deployed account needs an existing, narrowly scoped panel access policy to use the physical backend. The headless command remains available independently of that policy.
+The optional **72-cardputer-zero-lcd.rules** rule gives logind a **uaccess** tag on an add or change event for the unique, verified V5 framebuffer. It requires the graphics subsystem, a canonical framebuffer name and matching major/minor numbers, and the Cardputer device-tree ancestor. The rule leaves groups and device modes unchanged and has no input, DRM card, or generic framebuffer match. It runs before the distribution's seat-late uaccess action. Linux applies the ACL for the active seat through the existing login session.
+
+If the rule is omitted, the physical topology differs, logind does not grant access, or the panel or mode probe fails, the executable falls back to ANSI. The headless snapshot is independent of these permissions. Validate the rule offline with **udevadm verify extras/udev/72-cardputer-zero-lcd.rules**. On the target, inspect the verified framebuffer's udev properties and its active-user ACL before relying on pixel mode. To disable the optional access, remove **/etc/udev/rules.d/72-cardputer-zero-lcd.rules** from the target and reboot. No service restart or udev event trigger is needed during offline installation.
 
 The app starts with the VT in text mode, stops writing on release, and restores text mode before acknowledging the switch. On acquire it checks the framebuffer mode again and refreshes the visible screen or restores black when asleep. Normal exit and handled signals release the framebuffer and restore the prior VT mode and terminal attributes. A failed restore ends the UI with an error. Use the plain recovery VT for a failed restore or forced termination. Real-panel permission, colour order, scanout, VT switches, and backlight and power behaviour require a test on the Cardputer.
 
