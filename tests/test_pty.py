@@ -66,12 +66,14 @@ class Screen:
 
 
 class Session:
-    def __init__(self, cols, lines, args, term):
+    def __init__(self, cols, lines, args, term, config_home, state_home):
         self.master, self.slave = pty.openpty()
         self.original = termios.tcgetattr(self.slave)
         self.output = bytearray()
         self.resize(cols, lines, notify=False)
-        env = dict(os.environ, TERM=term, XDG_CONFIG_HOME=str(ROOT / ".test-no-default-config"))
+        env = dict(os.environ, TERM=term,
+                   XDG_CONFIG_HOME=str(config_home or ROOT / ".test-no-default-config"),
+                   XDG_STATE_HOME=str(state_home or ROOT / ".test-no-default-state"))
         self.process = subprocess.Popen([str(ENTRY), *args], stdin=self.slave, stdout=self.slave,
                                         stderr=self.slave, env=env, preexec_fn=self.controlling_tty)
 
@@ -129,8 +131,8 @@ class Session:
 
 
 @contextmanager
-def terminal(cols, lines, *args, term="xterm"):
-    session = Session(cols, lines, args, term)
+def terminal(cols, lines, *args, term="xterm", config_home=None, state_home=None):
+    session = Session(cols, lines, args, term, config_home, state_home)
     try:
         yield session
     finally:
@@ -161,6 +163,8 @@ def test_home():
             p.expect("Screen lock only")
             p.expect("2025")
             p.send(b"q\x1b\r")
+            p.expect("Tab then Enter")
+            p.send(b"\t\r")
             p.expect("Settings", selected=True)
             p.exit_with(b"q")
             assert (b"\x1b[?1049h" in p.output) == (term != "linux")
@@ -176,7 +180,7 @@ def test_apps():
         p.expect("[LIST]", selected=True)
         p.send(b"l")
         p.expect("Screen lock only")
-        p.send(b"\r")
+        p.send(b"\t\r")
         p.expect("[LIST]", selected=True)
         p.exit_with(b"q")
 
@@ -233,6 +237,83 @@ def test_config():
         assert result.returncode == 1 and "distinct lowercase" in result.stderr
 
 
+def wait_blank(p):
+    sequence = b"\x1b[0;30;40m\x1b[2J\x1b[H"
+    start = len(p.output)
+    deadline = time.monotonic() + 3
+    while sequence not in p.output[start:] and time.monotonic() < deadline:
+        p.read(max(0, deadline - time.monotonic()))
+    assert sequence in p.output[start:], p.output[-200:]
+    assert not p.screen.text().strip(), p.screen.text()
+
+
+def test_timeout():
+    for cols, lines, term in ((64, 21, "xterm"), (63, 20, "linux")):
+        with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+            root = Path(temp)
+            config = root / "cardputer-zero-ui" / "config.ini"
+            config.parent.mkdir()
+            state_home = root / "state"
+            settings = dict(term=term, config_home=root, state_home=state_home)
+            original = "[display]\ntimeout_seconds=1\nbackground=blue\n[status]\nrefresh_seconds=5\n"
+            config.write_text(original, encoding="ascii")
+            with terminal(cols, lines, **settings) as p:
+                p.expect("Apps", selected=True)
+                p.send(b"\rv")
+                p.expect("[LIST]", selected=True)
+                wait_blank(p)
+                assert p.read(0.15) == 0
+                p.process.send_signal(signal.SIGWINCH)
+                assert p.read(0.15) == 0
+
+                p.send(b"\t")
+                p.expect("Tab then Enter")
+                p.send(b"\r")
+                assert p.read(0.1) == 0
+                p.send(b"\t")
+                p.expect("Enter to resume")
+                p.send(b"x")
+                p.expect("Tab then Enter")
+                p.send(b"\r\t")
+                p.expect("Enter to resume")
+                p.send(b"\t")
+                p.expect("Tab then Enter")
+
+                p.send(b"\t\rq")
+                p.expect("[LIST]", selected=True)
+                p.send(b"bw\rw")
+                p.expect("Screen timeout", selected=True)
+                p.expect("1 s", selected=True)
+                p.send(b"a")
+                p.expect("Off", selected=True)
+                assert p.read(1.2) == 0
+                p.exit_with(b"q")
+            assert config.read_text(encoding="ascii") == original
+            state = state_home / "cardputer-zero-ui" / "screen-timeout"
+            assert state.read_text(encoding="ascii") == "0\n"
+            assert state.stat().st_mode & 0o777 == 0o600
+            with terminal(cols, lines, **settings) as p:
+                p.expect("Apps", selected=True)
+                assert p.read(1.2) == 0
+                p.send(b"w\rw")
+                p.expect("Off", selected=True)
+                p.send(b"d")
+                p.expect("15 s", selected=True)
+                p.exit_with(b"q")
+            assert state.read_text(encoding="ascii") == "15\n"
+
+            with terminal(cols, lines, "--config", str(config), **settings) as p:
+                p.expect("Apps", selected=True)
+                p.send(b"w\rw")
+                p.expect("1 s (config)", selected=True)
+                p.send(b"d")
+                wait_blank(p)
+                p.process.terminate()
+                assert p.process.wait(timeout=3) == 0
+                p.check_restored()
+            assert state.read_text(encoding="ascii") == "15\n"
+
+
 def proc_usage(pid):
     stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
     status = Path(f"/proc/{pid}/status").read_text().splitlines()
@@ -275,4 +356,5 @@ if __name__ == "__main__":
         test_home()
         test_apps()
         test_config()
+        test_timeout()
         print("PTY tests passed")

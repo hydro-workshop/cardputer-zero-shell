@@ -13,10 +13,14 @@ DEFAULT_KEYS = dict(up="w", down="s", left="a", right="d", back="b",
                     view="v", lock="l", quit="q")
 DEFAULT_LABELS = dict(apps="Apps", files="Files", system="System", settings="Settings")
 SAMPLE_TIME = 1737425700
+TIMEOUT_CHOICES = (0, 15, 30, 60, 120, 300)
+DEFAULT_TIMEOUT = 60
+TIMEOUT_STATE = "screen-timeout"
 DEFAULT_CONFIG = {
     "keys": DEFAULT_KEYS, "labels": DEFAULT_LABELS, "refresh": 30,
     "fg": "green", "bg": "black", "bright": True, "status": True,
     "clock": "24h", "view": "grid", "screen": "home", "home": "apps",
+    "timeout": None,
 }
 
 
@@ -36,7 +40,7 @@ def read_config(path, required):
         return DEFAULT_CONFIG.copy()
 
     valid = {
-        "display": ("foreground", "background", "bright", "clock"),
+        "display": ("foreground", "background", "bright", "clock", "timeout_seconds"),
         "navigation": ("start_screen", "default_item", "apps_view"),
         "status": ("visible", "refresh_seconds"),
         "keys": DEFAULT_KEYS,
@@ -74,7 +78,11 @@ def read_config(path, required):
     bg = choice("display", "background", DEFAULT_CONFIG["bg"], COLORS)
     if fg == bg:
         raise ValueError("display.foreground and background must differ")
+    idle = ini.getint("display", "timeout_seconds", fallback=None)
+    if idle is not None and not 0 <= idle <= 3600:
+        raise ValueError("display.timeout_seconds must be between 0 and 3600")
     return {
+        "timeout": idle,
         "keys": keys, "labels": text_options("labels", DEFAULT_LABELS, 14),
         "refresh": seconds, "fg": fg, "bg": bg,
         "bright": ini.getboolean("display", "bright", fallback=DEFAULT_CONFIG["bright"]),
@@ -92,6 +100,30 @@ def read_value(path):
             return source.read(4096).strip()
     except (OSError, UnicodeError):
         return ""
+
+
+def read_timeout(directory):
+    value = read_value(os.path.join(directory, TIMEOUT_STATE))
+    return int(value) if value in {str(seconds) for seconds in TIMEOUT_CHOICES} else None
+
+
+def save_timeout(directory, seconds):
+    from tempfile import NamedTemporaryFile
+
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    with NamedTemporaryFile(mode="w", encoding="ascii", dir=directory, delete=False) as target:
+        staged = target.name
+        try:
+            target.write(f"{seconds}\n")
+            target.flush()
+            os.fsync(target.fileno())
+            target.close()
+            os.replace(staged, os.path.join(directory, TIMEOUT_STATE))
+        finally:
+            try:
+                os.unlink(staged)
+            except FileNotFoundError:
+                pass
 
 
 def collect_status(demo):
@@ -192,12 +224,19 @@ DIGITS = {
 
 
 class Interface:
-    def __init__(self, config, demo, apps):
+    def __init__(self, config, demo, apps, state_dir=None, fixed_timeout=False):
         self.config = config
         self.demo = demo
         self.apps = apps
         self.screen = config["screen"]
         self.return_to = "home"
+        self.armed = False
+        self.asleep = False
+        self.state_dir = state_dir
+        self.fixed_timeout = fixed_timeout
+        saved = read_timeout(state_dir) if state_dir is not None and not fixed_timeout else None
+        default = DEFAULT_TIMEOUT if config["timeout"] is None else config["timeout"]
+        self.idle_seconds = default if saved is None else saved
         self.home = list(DEFAULT_LABELS).index(config["home"])
         self.setting = self.app = 0
         self.view = config["view"]
@@ -225,16 +264,36 @@ class Interface:
             delays.append(self.status_deadline - time.monotonic())
         return max(0, min(delays)) if delays else None
 
+    def lock(self):
+        if self.screen != "lock":
+            self.return_to, self.screen = self.screen, "lock"
+        self.armed = False
+
+    def change_timeout(self, direction):
+        if self.fixed_timeout:
+            return
+        choices = sorted({self.idle_seconds, *TIMEOUT_CHOICES})
+        current = choices.index(self.idle_seconds)
+        seconds = choices[(current + direction) % len(choices)]
+        if self.state_dir is not None:
+            try:
+                save_timeout(self.state_dir, seconds)
+            except OSError:
+                self.notice = "Could not save screen timeout"
+                return
+        self.idle_seconds = seconds
+
     def move(self, action, width):
         key = self.config["keys"]
         if action == "quit" and self.screen != "lock":
             return False
         if self.screen == "lock":
-            if action == "enter":
+            if self.armed and action == "enter":
                 self.screen = self.return_to
+            self.armed = not self.armed and action == "tab"
             return True
         if action == "lock":
-            self.return_to, self.screen = self.screen, "lock"
+            self.lock()
             return True
         self.notice = ""
         if action == "back":
@@ -259,7 +318,7 @@ class Interface:
                     delta += int(action == "right") - int(action == "left")
                 self.app = max(0, min(len(self.apps) - 1, self.app + delta))
         elif self.screen == "settings":
-            self.setting = (self.setting + delta) % 4
+            self.setting = (self.setting + delta) % 5
             if action in ("enter", "left", "right"):
                 if self.setting == 0:
                     self.toggle_view()
@@ -267,8 +326,10 @@ class Interface:
                     self.config["clock"] = "12h" if self.config["clock"] == "24h" else "24h"
                 elif self.setting == 2:
                     self.config["status"] = not self.config["status"]
-                else:
+                elif self.setting == 3:
                     self.config["bright"] = not self.config["bright"]
+                else:
+                    self.change_timeout(-1 if action == "left" else 1)
         return True
 
     def toggle_view(self):
@@ -282,7 +343,7 @@ class Interface:
         c = Canvas(columns, lines)
         if columns < 40 or lines < 14:
             c.put(0, 0, f"Need 40x14  [{self.config['keys']['quit']}] Exit"
-                  if self.screen != "lock" else "Need 40x14  [Enter] Resume")
+                  if self.screen != "lock" else self.unlock_prompt())
         else:
             getattr(self, "draw_" + self.screen)(c, now)
         return c
@@ -343,13 +404,19 @@ class Interface:
 
     def draw_settings(self, c, now):
         c.put(2, 1, self.config["labels"]["settings"])
-        c.put(c.width - 9, 1, "SESSION")
         c.line(2)
+        timeout = f"{self.idle_seconds} s" if self.idle_seconds else "Off"
+        if self.fixed_timeout:
+            timeout += " (config)"
         values = (("Apps view", self.view.title()), ("Clock", self.config["clock"]),
                   ("Home / lock status", "On" if self.config["status"] else "Off"),
-                  ("Bright text", "On" if self.config["bright"] else "Off"))
+                  ("Bright text", "On" if self.config["bright"] else "Off"),
+                  ("Screen timeout", timeout))
+        step = 2 if c.height >= 17 else 1
         for index, (name, value) in enumerate(values):
-            c.put(2, 4 + index * 2, f" {name:<21} {value}", c.width - 4, index == self.setting)
+            c.put(2, 4 + index * step, f" {name:<21} {value}", c.width - 4, index == self.setting)
+        if self.notice:
+            c.put(2, c.height - 4, self.notice)
         key = self.config["keys"]
         c.footer(f"{key['up']}/{key['down']} Move   Enter Change   Esc Back")
 
@@ -377,7 +444,10 @@ class Interface:
             date += time.strftime("  %p", now)
         c.center(start + 6, date)
         c.line(c.height - 3)
-        c.center(c.height - 2, "Enter Resume   /   Screen lock only")
+        c.center(c.height - 2, self.unlock_prompt() + "   /   Screen lock only")
+
+    def unlock_prompt(self):
+        return "Enter to resume" if self.armed else "Tab then Enter"
 
 
 ARROWS = {ord("A"): "up", ord("B"): "down", ord("C"): "right", ord("D"): "left"}
@@ -397,8 +467,10 @@ class Input:
                 del self.pending[0]
                 if first in (10, 13):
                     yield "enter"
-                elif first in self.keys:
-                    yield self.keys[first]
+                elif first == 9:
+                    yield "tab"
+                else:
+                    yield self.keys.get(first, "other")
                 continue
             if len(self.pending) == 1:
                 break
@@ -409,22 +481,25 @@ class Input:
             for end, byte in enumerate(self.pending[2:32], 2):
                 if 64 <= byte <= 126:
                     del self.pending[:end + 1]
-                    if byte in ARROWS:
-                        yield ARROWS[byte]
+                    yield ARROWS.get(byte, "other")
                     break
             else:
                 if len(self.pending) < 32:
                     break
                 del self.pending[:32]
+                yield "other"
         self.deadline = time.monotonic() + 0.04 if self.pending else None
 
     def expire(self):
         if self.deadline is None or time.monotonic() < self.deadline:
             return None
-        action = "back" if len(self.pending) == 1 else None
+        action = "back" if len(self.pending) == 1 else "other"
+        self.reset()
+        return action
+
+    def reset(self):
         self.pending.clear()
         self.deadline = None
-        return action
 
 
 class Terminal:
@@ -437,6 +512,10 @@ class Terminal:
     def write(message):
         sys.stdout.write(message)
         sys.stdout.flush()
+
+    def blank(self):
+        self.write("\x1b[0;30;40m\x1b[2J\x1b[H")
+        self.previous = self.palette = None
 
     def draw(self, canvas, config, clear=False):
         fg = COLORS.index(config["fg"])
@@ -474,6 +553,7 @@ def run(ui):
     keys = Input(ui.config["keys"])
     original = termios.tcgetattr(0)
     mode = termios.tcgetattr(0)
+    mode[0] &= ~termios.IXON
     mode[3] &= ~(termios.ICANON | termios.ECHO | termios.IEXTEN)
     mode[6][termios.VMIN] = 1
     mode[6][termios.VTIME] = 0
@@ -492,36 +572,60 @@ def run(ui):
     try:
         termios.tcsetattr(0, termios.TCSAFLUSH, mode)
         terminal.write(("" if terminal.linux else "\x1b[?1049h") + "\x1b[?25l")
+        last_activity = time.monotonic()
         while not stopping:
-            size = os.get_terminal_size(1)
-            changed_size = size != ui.size
-            ui.size = size
-            ui.refresh()
-            instant = SAMPLE_TIME if ui.demo else time.time()
-            now = time.gmtime(instant) if ui.demo else time.localtime(instant)
-            terminal.draw(ui.render(*size, now), ui.config, changed_size)
-            timeout = ui.timeout()
-            if not ui.demo and ui.screen == "lock" and size.columns >= 40 and size.lines >= 14:
-                until_minute = max(0, instant - instant % 60 + 60 - time.time())
-                timeout = until_minute if timeout is None else min(until_minute, timeout)
-            if keys.deadline is not None:
-                until_key = max(0, keys.deadline - time.monotonic())
-                timeout = until_key if timeout is None else min(until_key, timeout)
+            timeout = None
+            if not ui.asleep:
+                now = time.monotonic()
+                idle_due = last_activity + ui.idle_seconds if ui.idle_seconds else None
+                if idle_due is not None and now >= idle_due:
+                    ui.lock()
+                    ui.asleep = True
+                    keys.reset()
+                    terminal.blank()
+                else:
+                    size = os.get_terminal_size(1)
+                    changed_size = size != ui.size
+                    ui.size = size
+                    ui.refresh()
+                    instant = SAMPLE_TIME if ui.demo else time.time()
+                    clock = time.gmtime(instant) if ui.demo else time.localtime(instant)
+                    terminal.draw(ui.render(*size, clock), ui.config, changed_size)
+                    status_delay = ui.timeout()
+                    delays = [] if status_delay is None else [status_delay]
+                    if not ui.demo and ui.screen == "lock" and size.columns >= 40 and size.lines >= 14:
+                        delays.append(instant - instant % 60 + 60 - time.time())
+                    now = time.monotonic()
+                    delays.extend(deadline - now for deadline in (idle_due, keys.deadline)
+                                  if deadline is not None)
+                    if delays:
+                        timeout = max(0, min(delays))
+
             readable, _, _ = select.select((0, read_signal), (), (), timeout)
             if read_signal in readable:
                 os.read(read_signal, 4096)
             if stopping:
                 break
-            action = keys.expire()
-            if action is not None:
-                ui.move(action, size.columns)
-            if 0 in readable:
-                chunk = os.read(0, 128)
-                if not chunk:
+            if not ui.asleep:
+                expired = keys.expire()
+                if expired is not None:
+                    ui.move(expired, ui.size[0])
+            if 0 not in readable:
+                continue
+            chunk = os.read(0, 128)
+            if not chunk:
+                break
+            last_activity = time.monotonic()
+            if ui.asleep:
+                ui.asleep = False
+                continue
+            for action in keys.actions(chunk):
+                was_locked = ui.screen == "lock"
+                if not ui.move(action, ui.size[0]):
+                    return
+                if was_locked and ui.screen != "lock":
+                    keys.reset()
                     break
-                for action in keys.actions(chunk):
-                    if not ui.move(action, size.columns):
-                        return
     finally:
         try:
             termios.tcsetattr(0, termios.TCSAFLUSH, original)
@@ -572,7 +676,10 @@ def main():
                     if len(name) > 32 or not all(32 <= ord(c) <= 126 for c in name):
                         raise ValueError("fixture names must be at most 32 printable ASCII characters")
                     apps.append(name)
-        run(Interface(config, bool(demo), apps))
+        fixed_timeout = config_arg is not None and config["timeout"] is not None
+        state_root = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+        state_dir = None if demo else os.path.join(state_root, "cardputer-zero-ui")
+        run(Interface(config, bool(demo), apps, state_dir, fixed_timeout))
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError) as exc:
