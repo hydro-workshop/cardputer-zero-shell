@@ -4,7 +4,7 @@ A local terminal UI for Fedora Ground Zero on the Cardputer Zero. It uses the ex
 
 ![Home, lock, settings and empty apps grid, rendered from the demo](extras/preview.png)
 
-The preview is generated from the demo's character cells with a substitute monospace font. It shows the layout at 2× scale.
+The preview renders the UI's character cells at 2× using a substitute monospace font and simulated console colours. It includes both 63×20 and 64×21. The layout uses the outer console cells for selection, status and key hints.
 
 ## Run
 
@@ -126,3 +126,5 @@ The following launch measurements are from milestone 1 on aarch64 pi4 with Pytho
 | Configured, 5 s | 1 | 16,100 → 16,132 KiB | 81 |
 
 The default window ended before a timed status refresh. The 5-second run covered two scheduled samples. These measurements describe the pi4 process only. Device power draw and battery life require physical measurements.
+
+After the layout and timer updates, the same default 12-second Home sample recorded zero CPU ticks, zero display bytes, and 15,556 KiB RSS on pi4.

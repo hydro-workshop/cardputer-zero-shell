@@ -159,6 +159,11 @@ def test_home():
             p.expect("Apps", selected=True)
             p.expect("78%")
             p.expect("2h 14m")
+            p.expect("q Exit")
+            assert p.screen.rows[0][-1][0] == "%"
+            assert p.screen.rows[0][0][1]
+            assert p.screen.rows[lines - 2][0][0] == "-"
+            assert p.screen.rows[lines - 1][0][0] == "w"
             p.send(b"\x1b[B\r")
             p.expect("Files unavailable")
             p.send(b"s\r")
@@ -168,6 +173,9 @@ def test_home():
             p.expect("System", selected=True)
             p.send(b"s\r")
             p.expect("Home / lock status")
+            p.expect("Esc Back")
+            assert p.screen.rows[0][0][0] == ">"
+            assert any(row[-1] == ("]", True) for row in p.screen.rows)
             p.send(b"ss\r")
             p.expect("Off")
             p.send(b"b")
@@ -176,6 +184,8 @@ def test_home():
             p.send(b"l")
             p.expect("Screen lock only")
             p.expect("2025")
+            p.expect("Tab then Enter")
+            assert "Tab then Enter" in p.screen.text().splitlines()[-1]
             p.send(b"q\x1b\r")
             p.expect("Tab then Enter")
             p.send(b"\t\r")
