@@ -32,7 +32,7 @@ Letter shortcuts use lowercase. Arrow and Escape sequences work when the existin
 
 By default the UI blanks after 60 seconds of inactivity. Press any key that the terminal delivers to wake to the clock and lock screen. The wake key is discarded. Press Tab followed by Enter to resume where you left off. An intervening or reversed key press cannot unlock it. Press **L** to open the same lock screen immediately.
 
-This is a password-free privacy screen inside an already authenticated session. To secure the console, exit the UI and log out of the shell so Linux requires account credentials again. Ctrl+C still exits to the shell. While blanked, the app displays black, hides the cursor, and stops refreshing status and the clock. The console driver controls the physical backlight. Backlight behavior and battery savings require hardware measurement.
+This is a password-free privacy screen inside an already authenticated session. To secure the console, exit the UI and log out of the shell so Linux requires account credentials again. Ctrl+C still exits to the shell when sign-out is Off. While blanked, the app displays black, hides the cursor, and stops refreshing status and the clock. The console driver controls the physical backlight. Backlight behavior and battery savings require hardware measurement.
 
 ## Configure
 
@@ -45,6 +45,14 @@ Set the ANSI palette and brightness, clock format, status visibility and samplin
 An optional **[display] timeout_seconds** value in the default INI, from 0 to 3600, seeds the setting before a user choice exists. Zero disables blanking. If the INI is supplied with **--config** and specifies that value, it takes precedence and the timeout row is marked **(config)**. In that launch, edit the INI to change the fixed value. Explicit files without a timeout still use the normal per-user preference. Demo mode keeps settings in memory.
 
 The settings affect the interface. Linux Wi-Fi, console brightness and device power are controlled outside the UI. System always shows the available diagnostics. Battery percentage and charging come from Linux power-supply data, Wi-Fi comes from detected wireless interfaces with carrier, and uptime comes from Linux. Missing status values appear as **--**. Wi-Fi carrier indicates a link to an access point.
+
+## Optional sign-out timeout
+
+**Settings → Sign-out timeout** is available when Fedora's interactive non-root Bash login on tty1 starts the UI through the installed system-wide profile. The default is **Off**. Choose 2, 5, 10, 15, or 30 minutes to have the profile end that login after inactivity. The tty1 getty then returns to the Fedora sign-in prompt.
+
+A recognized action in the unlocked UI restarts the sign-out interval. Blanking, waking, lock input, and Tab→Enter by itself leave that deadline in place. The screen timeout and Tab→Enter still provide the fast privacy lock before sign-out. With sign-out enabled, Ctrl+C from the locked or blanked UI is treated as lock input. Q and Ctrl+C from the unlocked UI still return to the current shell, ending the UI's timer. Use the shell's logout to end the session when already at the shell.
+
+The user preference is stored in **$XDG_STATE_HOME/cardputer-zero-ui/signout-timeout**, with **~/.local/state** as the default. An optional **[session] signout_seconds** value from 0 to 3600 seeds the preference. Use 0 for Off. An explicit **--config** containing that value fixes it for the launch. Standalone, development, recovery, and personal-launcher sessions cannot trigger tty1 sign-out.
 
 ## Boot flow and offline install
 
@@ -95,11 +103,11 @@ python3 tests/test_pty.py --measure-fast-refresh
 python3 extras/render-preview.py  # optional, requires ImageMagick and Noto Sans Mono
 ~~~
 
-The PTY tests exercise the executable at both target sizes, 40×14, and a larger terminal. They cover navigation, empty apps and fixture paging, configuration, timeout and wake, lock key order, persisted preferences, resize and terminal restoration.
+The PTY tests exercise the executable at both target sizes, 40×14, and a larger terminal. They cover navigation, empty apps and fixture paging, configuration, timeout and wake, lock key order, sign-out while blanked or receiving lock input, persisted preferences, resize and terminal restoration.
 
 On systemd-based Fedora, run the getty test as an unprivileged user. It verifies a temporary copy of the unit and its drop-in, then runs the installed **agetty** in PTYs with a fake login executable. It covers initial enrollment ordering, success and cancellation, another boot with enrollment complete, the plain recovery and missing-banner paths, and the username argv and terminal mode at handoff. It also checks that the profile launches once on the chosen interactive login terminal and leaves other or noninteractive sessions alone. It exercises no real account or PAM login. On physical hardware, verify the font and brightness in reflective light, the Tab and Enter keyboard layers, battery and Wi-Fi reporting, pre-login boot and account enrollment, password and session startup, and recovery or rollback through the plain VT.
 
-The runtime waits on terminal input and only the next applicable deadline. Home and System sample status at the configured interval when visible. Lock also wakes at the next minute boundary. A blanked display has no refresh deadlines. The renderer batches changes and only emits changed rows during normal operation.
+The runtime waits on terminal input and only the next applicable deadline. Home and System sample status at the configured interval when visible. Lock also wakes at the next minute boundary. A blanked display has no periodic refresh deadlines. Managed tty1 can still wake once for the configured sign-out deadline. The renderer batches changes and only emits changed rows during normal operation.
 
 ### Pi4 measurements
 

@@ -16,11 +16,15 @@ SAMPLE_TIME = 1737425700
 TIMEOUT_CHOICES = (0, 15, 30, 60, 120, 300)
 DEFAULT_TIMEOUT = 60
 TIMEOUT_STATE = "screen-timeout"
+SIGNOUT_STATE = "signout-timeout"
+SIGNOUT_CHOICES = (0, 120, 300, 600, 900, 1800)
+SIGNOUT_EXIT = 75
+MANAGED_TTY = "/dev/tty1"
 DEFAULT_CONFIG = {
     "keys": DEFAULT_KEYS, "labels": DEFAULT_LABELS, "refresh": 30,
     "fg": "green", "bg": "black", "bright": True, "status": True,
     "clock": "24h", "view": "grid", "screen": "home", "home": "apps",
-    "timeout": None,
+    "timeout": None, "signout": None,
 }
 
 
@@ -43,6 +47,7 @@ def read_config(path, required):
         "display": ("foreground", "background", "bright", "clock", "timeout_seconds"),
         "navigation": ("start_screen", "default_item", "apps_view"),
         "status": ("visible", "refresh_seconds"),
+        "session": ("signout_seconds",),
         "keys": DEFAULT_KEYS,
         "labels": DEFAULT_LABELS,
     }
@@ -81,8 +86,11 @@ def read_config(path, required):
     idle = ini.getint("display", "timeout_seconds", fallback=None)
     if idle is not None and not 0 <= idle <= 3600:
         raise ValueError("display.timeout_seconds must be between 0 and 3600")
+    signout = ini.getint("session", "signout_seconds", fallback=None)
+    if signout is not None and not 0 <= signout <= 3600:
+        raise ValueError("session.signout_seconds must be between 0 and 3600")
     return {
-        "timeout": idle,
+        "timeout": idle, "signout": signout,
         "keys": keys, "labels": text_options("labels", DEFAULT_LABELS, 14),
         "refresh": seconds, "fg": fg, "bg": bg,
         "bright": ini.getboolean("display", "bright", fallback=DEFAULT_CONFIG["bright"]),
@@ -102,12 +110,12 @@ def read_value(path):
         return ""
 
 
-def read_timeout(directory):
-    value = read_value(os.path.join(directory, TIMEOUT_STATE))
-    return int(value) if value in {str(seconds) for seconds in TIMEOUT_CHOICES} else None
+def read_timeout(directory, filename, choices):
+    value = read_value(os.path.join(directory, filename))
+    return int(value) if value in {str(seconds) for seconds in choices} else None
 
 
-def save_timeout(directory, seconds):
+def save_timeout(directory, filename, seconds):
     from tempfile import NamedTemporaryFile
 
     os.makedirs(directory, mode=0o700, exist_ok=True)
@@ -118,7 +126,7 @@ def save_timeout(directory, seconds):
             target.flush()
             os.fsync(target.fileno())
             target.close()
-            os.replace(staged, os.path.join(directory, TIMEOUT_STATE))
+            os.replace(staged, os.path.join(directory, filename))
         finally:
             try:
                 os.unlink(staged)
@@ -224,7 +232,8 @@ DIGITS = {
 
 
 class Interface:
-    def __init__(self, config, demo, apps, state_dir=None, fixed_timeout=False):
+    def __init__(self, config, demo, apps, state_dir=None, explicit_config=False,
+                 managed=False):
         self.config = config
         self.demo = demo
         self.apps = apps
@@ -233,10 +242,13 @@ class Interface:
         self.armed = False
         self.asleep = False
         self.state_dir = state_dir
-        self.fixed_timeout = fixed_timeout
-        saved = read_timeout(state_dir) if state_dir is not None and not fixed_timeout else None
-        default = DEFAULT_TIMEOUT if config["timeout"] is None else config["timeout"]
-        self.idle_seconds = default if saved is None else saved
+        self.managed = managed
+        self.fixed_timeout = explicit_config and config["timeout"] is not None
+        self.fixed_signout = explicit_config and config["signout"] is not None
+        self.idle_seconds = self.timeout_preference("timeout", TIMEOUT_STATE, TIMEOUT_CHOICES,
+                                                    DEFAULT_TIMEOUT, self.fixed_timeout)
+        self.signout_seconds = (self.timeout_preference("signout", SIGNOUT_STATE, SIGNOUT_CHOICES,
+                                                        0, self.fixed_signout) if managed else 0)
         self.home = list(DEFAULT_LABELS).index(config["home"])
         self.setting = self.app = 0
         self.view = config["view"]
@@ -269,19 +281,35 @@ class Interface:
             self.return_to, self.screen = self.screen, "lock"
         self.armed = False
 
-    def change_timeout(self, direction):
-        if self.fixed_timeout:
+    def timeout_preference(self, option, filename, choices, default, fixed):
+        if self.state_dir is not None and not fixed:
+            saved = read_timeout(self.state_dir, filename, choices)
+            if saved is not None:
+                return saved
+        configured = self.config[option]
+        return default if configured is None else configured
+
+    def change_timeout(self, direction, *, signout):
+        if signout:
+            current, fixed = self.signout_seconds, self.fixed_signout
+            choices, filename = SIGNOUT_CHOICES, SIGNOUT_STATE
+        else:
+            current, fixed = self.idle_seconds, self.fixed_timeout
+            choices, filename = TIMEOUT_CHOICES, TIMEOUT_STATE
+        if fixed:
             return
-        choices = sorted({self.idle_seconds, *TIMEOUT_CHOICES})
-        current = choices.index(self.idle_seconds)
-        seconds = choices[(current + direction) % len(choices)]
+        choices = sorted({current, *choices})
+        seconds = choices[(choices.index(current) + direction) % len(choices)]
         if self.state_dir is not None:
             try:
-                save_timeout(self.state_dir, seconds)
+                save_timeout(self.state_dir, filename, seconds)
             except OSError:
-                self.notice = "Could not save screen timeout"
+                self.notice = "Could not save sign-out timeout" if signout else "Could not save screen timeout"
                 return
-        self.idle_seconds = seconds
+        if signout:
+            self.signout_seconds = seconds
+        else:
+            self.idle_seconds = seconds
 
     def move(self, action, width):
         key = self.config["keys"]
@@ -318,7 +346,7 @@ class Interface:
                     delta += int(action == "right") - int(action == "left")
                 self.app = max(0, min(len(self.apps) - 1, self.app + delta))
         elif self.screen == "settings":
-            self.setting = (self.setting + delta) % 5
+            self.setting = (self.setting + delta) % (6 if self.managed else 5)
             if action in ("enter", "left", "right"):
                 if self.setting == 0:
                     self.toggle_view()
@@ -329,7 +357,7 @@ class Interface:
                 elif self.setting == 3:
                     self.config["bright"] = not self.config["bright"]
                 else:
-                    self.change_timeout(-1 if action == "left" else 1)
+                    self.change_timeout(-1 if action == "left" else 1, signout=self.setting == 5)
         return True
 
     def toggle_view(self):
@@ -412,7 +440,13 @@ class Interface:
                   ("Home / lock status", "On" if self.config["status"] else "Off"),
                   ("Bright text", "On" if self.config["bright"] else "Off"),
                   ("Screen timeout", timeout))
-        step = 2 if c.height >= 17 else 1
+        if self.managed:
+            seconds = self.signout_seconds
+            signout = "Off" if not seconds else f"{seconds // 60} min" if seconds % 60 == 0 else f"{seconds} s"
+            if self.fixed_signout:
+                signout += " (config)"
+            values += (("Sign-out timeout", signout),)
+        step = 2 if c.height >= 2 * len(values) + 7 else 1
         for index, (name, value) in enumerate(values):
             c.put(2, 4 + index * step, f" {name:<21} {value}", c.width - 4, index == self.setting)
         if self.notice:
@@ -469,6 +503,8 @@ class Input:
                     yield "enter"
                 elif first == 9:
                     yield "tab"
+                elif first == 3:
+                    yield "interrupt"
                 else:
                     yield self.keys.get(first, "other")
                 continue
@@ -555,6 +591,9 @@ def run(ui):
     mode = termios.tcgetattr(0)
     mode[0] &= ~termios.IXON
     mode[3] &= ~(termios.ICANON | termios.ECHO | termios.IEXTEN)
+    if ui.managed:
+        # Line-discipline Ctrl+C/Ctrl+backslash must not escape the lock to the shell.
+        mode[3] &= ~termios.ISIG
     mode[6][termios.VMIN] = 1
     mode[6][termios.VTIME] = 0
     mode[6][termios.VSUSP] = b"\0"
@@ -572,11 +611,22 @@ def run(ui):
     try:
         termios.tcsetattr(0, termios.TCSAFLUSH, mode)
         terminal.write(("" if terminal.linux else "\x1b[?1049h") + "\x1b[?25l")
-        last_activity = time.monotonic()
+        last_activity = last_session_activity = time.monotonic()
+
+        def interact(action):
+            nonlocal last_session_activity
+            if ui.screen != "lock" and action not in ("other", "tab"):
+                last_session_activity = time.monotonic()
+            return ui.move(action, ui.size[0])
+
         while not stopping:
-            timeout = None
+            now = time.monotonic()
+            signout_due = (last_session_activity + ui.signout_seconds
+                           if ui.signout_seconds else None)
+            if signout_due is not None and now >= signout_due:
+                return SIGNOUT_EXIT
+            timeout = None if signout_due is None else signout_due - now
             if not ui.asleep:
-                now = time.monotonic()
                 idle_due = last_activity + ui.idle_seconds if ui.idle_seconds else None
                 if idle_due is not None and now >= idle_due:
                     ui.lock()
@@ -598,6 +648,8 @@ def run(ui):
                     now = time.monotonic()
                     delays.extend(deadline - now for deadline in (idle_due, keys.deadline)
                                   if deadline is not None)
+                    if signout_due is not None:
+                        delays.append(signout_due - now)
                     if delays:
                         timeout = max(0, min(delays))
 
@@ -606,10 +658,12 @@ def run(ui):
                 os.read(read_signal, 4096)
             if stopping:
                 break
+            if signout_due is not None and time.monotonic() >= signout_due:
+                return SIGNOUT_EXIT
             if not ui.asleep:
                 expired = keys.expire()
                 if expired is not None:
-                    ui.move(expired, ui.size[0])
+                    interact(expired)
             if 0 not in readable:
                 continue
             chunk = os.read(0, 128)
@@ -617,12 +671,16 @@ def run(ui):
                 break
             last_activity = time.monotonic()
             if ui.asleep:
+                if not ui.signout_seconds and b"\x03" in chunk:
+                    return 130
                 ui.asleep = False
                 continue
             for action in keys.actions(chunk):
                 was_locked = ui.screen == "lock"
-                if not ui.move(action, ui.size[0]):
-                    return
+                if action == "interrupt" and (not was_locked or not ui.signout_seconds):
+                    return 130
+                if not interact(action):
+                    return 0
                 if was_locked and ui.screen != "lock":
                     keys.reset()
                     break
@@ -656,6 +714,15 @@ def command_options():
     return args.config, args.demo, args.fixture
 
 
+def managed_console():
+    if os.environ.get("CARDPUTER_UI_TTY1_SESSION") != "1":
+        return False
+    try:
+        return os.ttyname(0) == MANAGED_TTY and os.ttyname(1) == MANAGED_TTY
+    except OSError:
+        return False
+
+
 def main():
     config_arg, demo, fixture = command_options()
     default_root = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
@@ -676,10 +743,10 @@ def main():
                     if len(name) > 32 or not all(32 <= ord(c) <= 126 for c in name):
                         raise ValueError("fixture names must be at most 32 printable ASCII characters")
                     apps.append(name)
-        fixed_timeout = config_arg is not None and config["timeout"] is not None
         state_root = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
         state_dir = None if demo else os.path.join(state_root, "cardputer-zero-ui")
-        run(Interface(config, bool(demo), apps, state_dir, fixed_timeout))
+        return run(Interface(config, bool(demo), apps, state_dir, config_arg is not None,
+                             managed=not demo and managed_console()))
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError) as exc:

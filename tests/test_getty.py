@@ -103,24 +103,41 @@ def exercise_getty(argv, fake, branded, enrollment=None, response=None):
 
 def test_profile(folder):
     launcher = folder / "profile-launch"
-    launcher.write_text("#!/usr/bin/sh\nprintf 'PROFILE_UI_STARTED\\n'\n", encoding="ascii")
+    launcher.write_text("""#!/usr/bin/sh
+printf 'PROFILE_UI_STARTED=%s\\n' "${CARDPUTER_UI_TTY1_SESSION-}"
+exit "$FIXTURE_UI_EXIT"
+""", encoding="ascii")
     launcher.chmod(0o700)
     profile = folder / "profile.sh"
     master, slave = pty.openpty()
     try:
         source = PROFILE.read_text().replace("/usr/local/bin/cardputer-zero-ui", str(launcher))
-        expected = ((os.ttyname(slave), "-ic", ""), ("/dev/tty1", "-ic", ""),
-                    (os.ttyname(slave), "-c", ""), (os.ttyname(slave), "-ic", "fixture SSH"))
-        for index, (tty, flags, ssh) in enumerate(expected):
-            profile.write_text(source.replace("/dev/tty1", tty), encoding="ascii")
-            env = {"TERM": "linux", "SSH_CONNECTION": ssh, "PATH": "/usr/bin"}
+        tty = os.ttyname(slave)
+        cases = (
+            # Target tty, Bash flags, argv0, SSH flag, UI status, expected marker, shell returns.
+            (tty, "-lic", "-bash", "", "0", b"PROFILE_UI_STARTED=1", True),
+            (tty, "-lic", "-bash", "", "75", b"PROFILE_UI_STARTED=1", False),
+            (tty, "-ic", "fixture", "", "75", b"PROFILE_UI_STARTED=\r\n", True),
+            (tty, "-lic", "fixture", "", "75", b"PROFILE_UI_STARTED=\r\n", True),
+            ("/dev/tty1", "-lic", "-bash", "", "75", None, True),
+            (tty, "-lc", "-bash", "", "75", None, True),
+            (tty, "-lic", "-bash", "fixture SSH", "75", None, True),
+        )
+        for terminal, flags, argv0, ssh, status, marker, returns in cases:
+            profile.write_text(source.replace("/dev/tty1", terminal), encoding="ascii")
+            env = {"TERM": "linux", "SSH_CONNECTION": ssh, "PATH": "/usr/bin",
+                   "FIXTURE_UI_EXIT": status}
             cmd = ["/usr/bin/bash", "--noprofile", "--norc", flags,
-                   '. "$1"; . "$1"; printf "SHELL_RETURNED\\n"', "fixture", str(profile)]
+                   '. "$1"; . "$1"; printf "SHELL_RETURNED\\n"', argv0, str(profile)]
             with subprocess.Popen(cmd, env=env, stdin=slave, stdout=slave, stderr=slave,
                                   preexec_fn=Session.controlling_tty) as proc:
-                output = read_until(master, b"SHELL_RETURNED")
-                assert output.count(b"PROFILE_UI_STARTED") == (1 if index == 0 else 0), output
+                output = read_until(master, b"SHELL_RETURNED" if returns else marker)
                 assert proc.wait(timeout=3) == 0
+                while select.select([master], [], [], 0)[0]:
+                    output += os.read(master, 4096)
+                assert output.count(b"PROFILE_UI_STARTED") == (1 if marker else 0), (terminal, flags, argv0, status, output)
+                assert marker is None or marker in output, output
+                assert (b"SHELL_RETURNED" in output) == returns, output
     finally:
         os.close(slave)
         os.close(master)

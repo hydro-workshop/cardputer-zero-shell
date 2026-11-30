@@ -66,7 +66,7 @@ class Screen:
 
 
 class Session:
-    def __init__(self, cols, lines, args, term, config_home, state_home):
+    def __init__(self, cols, lines, args, term, config_home, state_home, managed_fixture):
         self.master, self.slave = pty.openpty()
         self.original = termios.tcgetattr(self.slave)
         self.output = bytearray()
@@ -74,7 +74,16 @@ class Session:
         env = dict(os.environ, TERM=term,
                    XDG_CONFIG_HOME=str(config_home or ROOT / ".test-no-default-config"),
                    XDG_STATE_HOME=str(state_home or ROOT / ".test-no-default-state"))
-        self.process = subprocess.Popen([str(ENTRY), *args], stdin=self.slave, stdout=self.slave,
+        env["CARDPUTER_UI_TTY1_SESSION"] = "1"
+        entry = ENTRY
+        if managed_fixture is not None:
+            # Exercise the executable with only the device path changed to the test PTY.
+            entry = managed_fixture
+            source = ENTRY.read_text().replace('MANAGED_TTY = "/dev/tty1"',
+                                               f"MANAGED_TTY = {os.ttyname(self.slave)!r}")
+            entry.write_text(source, encoding="utf-8")
+            entry.chmod(0o700)
+        self.process = subprocess.Popen([str(entry), *args], stdin=self.slave, stdout=self.slave,
                                         stderr=self.slave, env=env, preexec_fn=self.controlling_tty)
 
     @staticmethod
@@ -131,8 +140,9 @@ class Session:
 
 
 @contextmanager
-def terminal(cols, lines, *args, term="xterm", config_home=None, state_home=None):
-    session = Session(cols, lines, args, term, config_home, state_home)
+def terminal(cols, lines, *args, term="xterm", config_home=None, state_home=None,
+             managed_fixture=None):
+    session = Session(cols, lines, args, term, config_home, state_home, managed_fixture)
     try:
         yield session
     finally:
@@ -314,6 +324,83 @@ def test_timeout():
             assert state.read_text(encoding="ascii") == "15\n"
 
 
+def test_signout():
+    for cols, lines, term in ((64, 21, "xterm"), (63, 20, "linux")):
+        with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+            root = Path(temp)
+            config = root / "cardputer-zero-ui" / "config.ini"
+            config.parent.mkdir()
+            state_home = root / "state"
+            common = dict(term=term, config_home=root, state_home=state_home)
+            managed = dict(common, managed_fixture=root / "managed-ui")
+
+            config.write_text("[display]\ntimeout_seconds=0\n[navigation]\nstart_screen=settings\n")
+            with terminal(cols, lines, **managed) as p:
+                p.expect("Sign-out timeout")
+                p.send(b"w")
+                p.expect("Off", selected=True)
+                p.send(b"l\t\r")
+                p.expect("Sign-out timeout", selected=True)
+                p.send(b"d")
+                p.expect("2 min", selected=True)
+                p.exit_with(b"q")
+            signout_path = state_home / "cardputer-zero-ui" / "signout-timeout"
+            assert signout_path.read_text() == "120\n"
+            with terminal(cols, lines, **managed) as p:
+                p.expect("Sign-out timeout")
+                p.send(b"w")
+                p.expect("2 min", selected=True)
+                p.exit_with(b"q")
+
+            config.write_text("[display]\ntimeout_seconds=0\n[session]\nsignout_seconds=1\n")
+            with terminal(cols, lines, **common) as p:
+                p.expect("Apps", selected=True)
+                p.send(b"l")
+                p.expect("Tab then Enter")
+                assert p.read(1.2) == 0
+                p.send(b"\t\r")
+                p.expect("Apps", selected=True)
+                p.exit_with(b"q")
+
+            config.write_text("[display]\ntimeout_seconds=1\n[session]\nsignout_seconds=3\n")
+            with terminal(cols, lines, "--config", str(config), **managed) as p:
+                p.expect("Apps", selected=True)
+                wait_blank(p)
+                assert p.process.wait(timeout=3) == 75
+                p.check_restored()
+
+            with terminal(cols, lines, "--config", str(config), **managed) as p:
+                p.expect("Apps", selected=True)
+                deadline = time.monotonic() + 3.65
+                wait_blank(p)
+                p.send(b"\t")
+                p.expect("Tab then Enter")
+                p.send(b"\t")
+                p.expect("Enter to resume")
+                p.send(b"\x03")
+                p.expect("Tab then Enter")
+                p.read(0.45)
+                p.send(b"\rq")
+                assert p.process.wait(timeout=max(0, deadline - time.monotonic())) == 75
+                p.check_restored()
+
+            config.write_text("[display]\ntimeout_seconds=0\n[session]\nsignout_seconds=3\n")
+            with terminal(cols, lines, "--config", str(config), **managed) as p:
+                p.expect("Apps", selected=True)
+                p.send(b"\rl")
+                p.expect("Tab then Enter")
+                p.read(1.6)
+                p.send(b"\t\r")
+                p.expect("[GRID]", selected=True)
+                p.send(b"v")
+                p.expect("[LIST]", selected=True)
+                assert p.read(1.5) == 0
+                assert p.process.poll() is None
+                p.exit_with(b"q")
+
+            assert signout_path.read_text() == "120\n"
+
+
 def proc_usage(pid):
     stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
     status = Path(f"/proc/{pid}/status").read_text().splitlines()
@@ -357,4 +444,5 @@ if __name__ == "__main__":
         test_apps()
         test_config()
         test_timeout()
+        test_signout()
         print("PTY tests passed")
