@@ -1,0 +1,542 @@
+#!/usr/bin/env python3
+"""Cardputer Zero's character-cell interface."""
+import argparse
+import os
+import select
+import signal
+import sys
+import termios
+import time
+
+SCREENS = ("home", "apps", "system", "settings", "lock")
+COLORS = ("black", "red", "green", "yellow", "blue", "magenta", "cyan", "white")
+DEFAULT_KEYS = dict(up="w", down="s", left="a", right="d", back="b",
+                    view="v", lock="l", quit="q")
+DEFAULT_LABELS = dict(apps="Apps", files="Files", system="System", settings="Settings")
+SAMPLE_TIME = 1737425700
+
+
+def read_config(path, required):
+    from configparser import ConfigParser
+
+    ini = ConfigParser(interpolation=None, delimiters=("=",))
+    try:
+        with open(path, encoding="utf-8") as source:
+            ini.read_file(source)
+    except FileNotFoundError:
+        if required:
+            raise
+
+    def choice(section, name, default, options):
+        value = ini.get(section, name, fallback=default)
+        if value not in options:
+            raise ValueError(f"{section}.{name} must be one of {', '.join(options)}")
+        return value
+
+    def text_options(section, defaults, maximum):
+        values = {name: ini.get(section, name, fallback=value) for name, value in defaults.items()}
+        for name, value in values.items():
+            if not 1 <= len(value) <= maximum or any(not 32 <= ord(c) <= 126 for c in value):
+                raise ValueError(f"{section}.{name} must be 1–{maximum} printable ASCII characters")
+        return values
+
+    keys = text_options("keys", DEFAULT_KEYS, 1)
+    if len(set(keys.values())) != len(keys) or any(not ("a" <= k <= "z") for k in keys.values()):
+        raise ValueError("keys must be distinct lowercase ASCII letters")
+    seconds = ini.getint("status", "refresh_seconds", fallback=30)
+    if not 5 <= seconds <= 3600:
+        raise ValueError("status.refresh_seconds must be between 5 and 3600")
+    fg = choice("display", "foreground", "green", COLORS)
+    bg = choice("display", "background", "black", COLORS)
+    if fg == bg:
+        raise ValueError("display.foreground and background must differ")
+    return {
+        "keys": keys, "labels": text_options("labels", DEFAULT_LABELS, 14),
+        "refresh": seconds, "fg": fg, "bg": bg,
+        "bright": ini.getboolean("display", "bright", fallback=True),
+        "status": ini.getboolean("status", "visible", fallback=True),
+        "clock": choice("display", "clock", "24h", ("12h", "24h")),
+        "view": choice("navigation", "apps_view", "grid", ("grid", "list")),
+        "screen": choice("navigation", "start_screen", "home", SCREENS),
+        "home": choice("navigation", "default_item", "apps", DEFAULT_LABELS),
+    }
+
+
+def read_value(path):
+    try:
+        with open(path, encoding="ascii") as source:
+            return source.read(4096).strip()
+    except (OSError, UnicodeError):
+        return ""
+
+
+def collect_status(demo):
+    if demo:
+        return ("78%", "Connected", "2h 14m")
+
+    battery = "--"
+    try:
+        for name in sorted(os.listdir("/sys/class/power_supply")):
+            path = f"/sys/class/power_supply/{name}"
+            if read_value(path + "/type") != "Battery":
+                continue
+            capacity = read_value(path + "/capacity")
+            if capacity.isdecimal() and 0 <= int(capacity) <= 100:
+                battery = capacity + "%"
+                if read_value(path + "/status") == "Charging":
+                    battery += " +"
+                break
+    except OSError:
+        pass
+
+    wifi = "--"
+    for entry in read_value("/proc/net/wireless").splitlines()[2:]:
+        interface, sep, _ = entry.partition(":")
+        interface = interface.strip()
+        if not sep or not interface or "/" in interface or interface in (".", ".."):
+            continue
+        if read_value(f"/sys/class/net/{interface}/carrier") == "1":
+            wifi = "Connected"
+            break
+        wifi = "Offline"
+
+    raw_uptime = read_value("/proc/uptime").split(maxsplit=1)
+    if not raw_uptime:
+        return battery, wifi, "--"
+    minutes = int(float(raw_uptime[0])) // 60
+    hours, minutes = divmod(minutes, 60)
+    days, hours = divmod(hours, 24)
+    uptime = f"{days}d {hours}h {minutes:02d}m" if days else f"{hours}h {minutes:02d}m"
+    return battery, wifi, uptime
+
+
+class Canvas:
+    def __init__(self, columns, lines):
+        self.width = min(columns, 64)
+        self.height = min(lines, 21)
+        self.x = (columns - self.width) // 2
+        self.y = (lines - self.height) // 2
+        self.rows = [([" "] * self.width, [False] * self.width) for _ in range(self.height)]
+
+    def put(self, x, y, value, width=None, inverse=False):
+        if x < 0 or y < 0 or y >= self.height:
+            return
+        available = min(self.width - x, width if width is not None else len(value))
+        if available <= 0:
+            return
+        value = value[:available].ljust(available)
+        chars, styles = self.rows[y]
+        chars[x:x + available] = value
+        styles[x:x + available] = [inverse] * available
+
+    def center(self, y, message):
+        self.put(max(0, (self.width - len(message)) // 2), y, message)
+
+    def line(self, y):
+        self.put(2, y, "-" * (self.width - 4))
+
+    def footer(self, message):
+        self.line(self.height - 3)
+        self.put(2, self.height - 2, message)
+
+
+DIGITS = {
+    "0": ("111", "101", "101", "101", "111"),
+    "1": ("010", "110", "010", "010", "111"),
+    "2": ("111", "001", "111", "100", "111"),
+    "3": ("111", "001", "111", "001", "111"),
+    "4": ("101", "101", "111", "001", "001"),
+    "5": ("111", "100", "111", "001", "111"),
+    "6": ("111", "100", "111", "101", "111"),
+    "7": ("111", "001", "001", "001", "001"),
+    "8": ("111", "101", "111", "101", "111"),
+    "9": ("111", "101", "111", "001", "111"),
+    ":": ("0", "1", "0", "1", "0"),
+}
+
+
+class Interface:
+    def __init__(self, config, demo, apps):
+        self.config = config
+        self.demo = demo
+        self.apps = apps
+        self.screen = config["screen"]
+        self.return_to = "home"
+        self.home = list(DEFAULT_LABELS).index(config["home"])
+        self.setting = self.app = 0
+        self.view = config["view"]
+        self.notice = ""
+        self.size = (0, 0)
+        self.status = ("--", "--", "--")
+        self.status_deadline = 0
+
+    def show_status(self):
+        return (self.size[0] >= 40 and self.size[1] >= 14 and
+                (self.screen == "system" or
+                 self.config["status"] and self.screen in ("home", "lock")))
+
+    def refresh(self):
+        now = time.monotonic()
+        if self.show_status() and now >= self.status_deadline:
+            self.status = collect_status(self.demo)
+            self.status_deadline = now + self.config["refresh"]
+
+    def timeout(self):
+        if self.demo or self.size[0] < 40 or self.size[1] < 14:
+            return None
+        delays = []
+        if self.show_status():
+            delays.append(self.status_deadline - time.monotonic())
+        return max(0, min(delays)) if delays else None
+
+    def move(self, action, width):
+        key = self.config["keys"]
+        if action == "quit" and self.screen != "lock":
+            return False
+        if self.screen == "lock":
+            if action == "enter":
+                self.screen = self.return_to
+            return True
+        if action == "lock":
+            self.return_to, self.screen = self.screen, "lock"
+            return True
+        self.notice = ""
+        if action == "back":
+            self.screen = "home"
+            return True
+        delta = int(action == "down") - int(action == "up")
+        if self.screen == "home":
+            labels = list(DEFAULT_LABELS)
+            self.home = (self.home + delta) % len(labels)
+            if action == "enter":
+                destination = labels[self.home]
+                if destination == "files":
+                    self.notice = f"Files unavailable   [{key['quit']}] Exit"
+                else:
+                    self.screen = destination
+        elif self.screen == "apps":
+            if action == "view":
+                self.toggle_view()
+            elif self.apps:
+                if self.view == "grid":
+                    delta = delta * self.grid_columns(width)
+                    delta += int(action == "right") - int(action == "left")
+                self.app = max(0, min(len(self.apps) - 1, self.app + delta))
+        elif self.screen == "settings":
+            self.setting = (self.setting + delta) % 4
+            if action in ("enter", "left", "right"):
+                if self.setting == 0:
+                    self.toggle_view()
+                elif self.setting == 1:
+                    self.config["clock"] = "12h" if self.config["clock"] == "24h" else "24h"
+                elif self.setting == 2:
+                    self.config["status"] = not self.config["status"]
+                else:
+                    self.config["bright"] = not self.config["bright"]
+        return True
+
+    def toggle_view(self):
+        self.view = "list" if self.view == "grid" else "grid"
+
+    @staticmethod
+    def grid_columns(width):
+        return 3 if width >= 54 else 2
+
+    def render(self, columns, lines, now):
+        c = Canvas(columns, lines)
+        if columns < 40 or lines < 14:
+            c.put(0, 0, f"Need 40x14  [{self.config['keys']['quit']}] Exit"
+                  if self.screen != "lock" else "Need 40x14  [Enter] Resume")
+        else:
+            getattr(self, "draw_" + self.screen)(c, now)
+        return c
+
+    def draw_home(self, c, now):
+        split = c.width * 2 // 3 - 2 if self.config["status"] else c.width - 1
+        start = 2 if c.height >= 17 else 1
+        step = 3 if c.height >= 17 else 2
+        labels = self.config["labels"]
+        for index, (name, icon) in enumerate(zip(labels, (">_", "[]", "()", "::"))):
+            availability = "  --" if name == "files" else ""
+            c.put(2, start + index * step, f" {icon}  {labels[name]}{availability}",
+                  split - 4, index == self.home)
+        if self.config["status"]:
+            for y in range(1, c.height - 4):
+                c.put(split, y, "|")
+            for index, (label, value) in enumerate(zip(("BAT", "WI-FI", "UP"), self.status)):
+                y = start + index * step
+                x = split + 3
+                if c.width >= 54:
+                    c.put(x, y, f"{label:<5} {value}")
+                else:
+                    c.put(x, y, label)
+                    c.put(x, y + 1, value)
+        key = self.config["keys"]
+        footer = f"{key['up']}/{key['down']} Move  Enter Open  {key['lock']} Lock  {key['quit']} Exit"
+        c.footer(self.notice or footer)
+
+    def draw_apps(self, c, now):
+        c.put(2, 1, self.config["labels"]["apps"])
+        mode = f"[{self.view.upper()}]"
+        c.put(c.width - 2 - len(mode), 1, mode, inverse=True)
+        c.line(2)
+        if not self.apps:
+            c.center(c.height // 2 - 1, "No apps installed")
+            c.center(c.height // 2 + 1, "Grid and list share this library")
+        elif self.view == "list":
+            limit = c.height - 7
+            start = self.app // limit * limit
+            for index, name in enumerate(self.apps[start:start + limit], start):
+                c.put(3, 4 + index - start, "  " + name, c.width - 6, index == self.app)
+        else:
+            cols = self.grid_columns(c.width)
+            cell = (c.width - 4) // cols
+            limit = cols * ((c.height - 7) // 2)
+            start = self.app // limit * limit
+            for index, name in enumerate(self.apps[start:start + limit], start):
+                row, col = divmod(index - start, cols)
+                c.put(2 + cell * col, 4 + row * 2, " " + name, cell - 1, index == self.app)
+        c.footer(f"{self.config['keys']['view']} View   Esc Back")
+
+    def draw_system(self, c, now):
+        c.put(2, 1, self.config["labels"]["system"])
+        c.line(2)
+        for index, (label, value) in enumerate(zip(("Battery", "Wi-Fi", "Uptime"), self.status)):
+            c.put(3, 4 + index * 2, f"{label:<12} {value}")
+        c.footer("Esc Back")
+
+    def draw_settings(self, c, now):
+        c.put(2, 1, self.config["labels"]["settings"])
+        c.put(c.width - 9, 1, "SESSION")
+        c.line(2)
+        values = (("Apps view", self.view.title()), ("Clock", self.config["clock"]),
+                  ("Home / lock status", "On" if self.config["status"] else "Off"),
+                  ("Bright text", "On" if self.config["bright"] else "Off"))
+        for index, (name, value) in enumerate(values):
+            c.put(2, 4 + index * 2, f" {name:<21} {value}", c.width - 4, index == self.setting)
+        key = self.config["keys"]
+        c.footer(f"{key['up']}/{key['down']} Move   Enter Change   Esc Back")
+
+    def draw_lock(self, c, now):
+        if self.config["status"]:
+            battery, wifi, _ = self.status
+            c.put(2, 1, f"BAT {battery}")
+            label = f"WI-FI {wifi}"
+            c.put(c.width - 2 - len(label), 1, label)
+        clock = time.strftime("%H:%M" if self.config["clock"] == "24h" else "%I:%M", now)
+        glyph_width = 2 if c.width >= 52 else 1
+        start = 4 if c.height >= 17 else 3
+        glyphs = [DIGITS[d] for d in clock]
+        width = sum(len(glyph[0]) * glyph_width for glyph in glyphs) + 2 * (len(glyphs) - 1)
+        for row in range(5):
+            x = (c.width - width) // 2
+            for glyph in glyphs:
+                for pixel in glyph[row]:
+                    if pixel == "1":
+                        c.put(x, start + row, " " * glyph_width, inverse=True)
+                    x += glyph_width
+                x += 2
+        date = time.strftime("%a  %d %b %Y", now)
+        if self.config["clock"] == "12h":
+            date += time.strftime("  %p", now)
+        c.center(start + 6, date)
+        c.line(c.height - 3)
+        c.center(c.height - 2, "Enter Resume   /   Screen lock only")
+
+
+ARROWS = {ord("A"): "up", ord("B"): "down", ord("C"): "right", ord("D"): "left"}
+
+
+class Input:
+    def __init__(self, keys):
+        self.keys = {ord(letter): action for action, letter in keys.items()}
+        self.pending = bytearray()
+        self.deadline = None
+
+    def actions(self, data):
+        self.pending.extend(data)
+        while self.pending:
+            first = self.pending[0]
+            if first != 27:
+                del self.pending[0]
+                if first in (10, 13):
+                    yield "enter"
+                elif first in self.keys:
+                    yield self.keys[first]
+                continue
+            if len(self.pending) == 1:
+                break
+            if self.pending[1] not in (ord("["), ord("O")):
+                del self.pending[0]
+                yield "back"
+                continue
+            for end, byte in enumerate(self.pending[2:32], 2):
+                if 64 <= byte <= 126:
+                    del self.pending[:end + 1]
+                    if byte in ARROWS:
+                        yield ARROWS[byte]
+                    break
+            else:
+                if len(self.pending) < 32:
+                    break
+                del self.pending[:32]
+        self.deadline = time.monotonic() + 0.04 if self.pending else None
+
+    def expire(self):
+        if self.deadline is None or time.monotonic() < self.deadline:
+            return None
+        action = "back" if len(self.pending) == 1 else None
+        self.pending.clear()
+        self.deadline = None
+        return action
+
+
+class Terminal:
+    def __init__(self):
+        self.linux = os.environ.get("TERM") == "linux"
+        self.previous = None
+        self.palette = None
+
+    @staticmethod
+    def write(message):
+        sys.stdout.write(message)
+        sys.stdout.flush()
+
+    def draw(self, canvas, config, clear=False):
+        fg = COLORS.index(config["fg"])
+        bg = COLORS.index(config["bg"])
+        bright = config["bright"]
+        palette = (fg, bg, bright)
+        base = f"\x1b[0;{30 + fg};{40 + bg};{1 if bright else 22}m"
+        selected_bg = 40 + fg + (60 if bright and not self.linux else 0)
+        inverse = f"\x1b[0;{30 + bg};{selected_bg}m"
+        output = []
+        if clear or palette != self.palette:
+            output.extend((base, "\x1b[2J"))
+            self.previous = None
+            self.palette = palette
+        for index, (chars, styles) in enumerate(canvas.rows):
+            if self.previous is not None and (chars, styles) == self.previous[index]:
+                continue
+            output.append(f"\x1b[{canvas.y + index + 1};{canvas.x + 1}H")
+            start = 0
+            while start < len(chars):
+                end = start + 1
+                while end < len(chars) and styles[end] == styles[start]:
+                    end += 1
+                output.extend((inverse if styles[start] else base, "".join(chars[start:end])))
+                start = end
+        self.previous = canvas.rows
+        if output:
+            self.write("".join(output))
+
+
+def run(ui):
+    if not os.isatty(0) or not os.isatty(1) or os.environ.get("TERM") in (None, "", "dumb"):
+        raise ValueError("an interactive ANSI terminal is required")
+    terminal = Terminal()
+    keys = Input(ui.config["keys"])
+    original = termios.tcgetattr(0)
+    mode = termios.tcgetattr(0)
+    mode[3] &= ~(termios.ICANON | termios.ECHO | termios.IEXTEN)
+    mode[6][termios.VMIN] = 1
+    mode[6][termios.VTIME] = 0
+    mode[6][termios.VSUSP] = b"\0"
+    read_signal, write_signal = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+    old_fd = signal.set_wakeup_fd(write_signal)
+    stopping = False
+
+    def handle(signum, _frame):
+        nonlocal stopping
+        if signum != signal.SIGWINCH:
+            stopping = True
+
+    signals = (signal.SIGWINCH, signal.SIGTERM, signal.SIGHUP)
+    old_handlers = {number: signal.signal(number, handle) for number in signals}
+    try:
+        termios.tcsetattr(0, termios.TCSAFLUSH, mode)
+        terminal.write(("" if terminal.linux else "\x1b[?1049h") + "\x1b[?25l")
+        while not stopping:
+            size = os.get_terminal_size(1)
+            changed_size = size != ui.size
+            ui.size = size
+            ui.refresh()
+            instant = SAMPLE_TIME if ui.demo else time.time()
+            now = time.gmtime(instant) if ui.demo else time.localtime(instant)
+            terminal.draw(ui.render(*size, now), ui.config, changed_size)
+            timeout = ui.timeout()
+            if not ui.demo and ui.screen == "lock" and size.columns >= 40 and size.lines >= 14:
+                until_minute = max(0, instant - instant % 60 + 60 - time.time())
+                timeout = until_minute if timeout is None else min(until_minute, timeout)
+            if keys.deadline is not None:
+                until_key = max(0, keys.deadline - time.monotonic())
+                timeout = until_key if timeout is None else min(until_key, timeout)
+            readable, _, _ = select.select((0, read_signal), (), (), timeout)
+            if read_signal in readable:
+                os.read(read_signal, 4096)
+            if stopping:
+                break
+            action = keys.expire()
+            if action is not None:
+                ui.move(action, size.columns)
+            if 0 in readable:
+                chunk = os.read(0, 128)
+                if not chunk:
+                    break
+                for action in keys.actions(chunk):
+                    if not ui.move(action, size.columns):
+                        return
+    finally:
+        try:
+            termios.tcsetattr(0, termios.TCSAFLUSH, original)
+        except termios.error:
+            pass
+        try:
+            terminal.write("\x1b[0m" + ("\x1b[2J\x1b[H" if terminal.linux else "\x1b[?1049l") +
+                           "\x1b[?25h")
+        finally:
+            for number, old in old_handlers.items():
+                signal.signal(number, old)
+            signal.set_wakeup_fd(old_fd)
+            os.close(read_signal)
+            os.close(write_signal)
+
+
+def main():
+    from configparser import Error as ConfigError
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", help="INI configuration file")
+    parser.add_argument("--demo", choices=SCREENS, help="start with fixed demo status and time")
+    parser.add_argument("--fixture", help="display-only app names, one ASCII name per line, demo only")
+    args = parser.parse_args()
+    default_root = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    config_path = args.config if args.config is not None else default_root + "/cardputer-zero-ui/config.ini"
+    try:
+        config = read_config(config_path, args.config is not None)
+        if args.demo:
+            config["screen"] = args.demo
+        apps = []
+        if args.fixture:
+            if not args.demo:
+                raise ValueError("--fixture requires --demo")
+            with open(args.fixture, encoding="ascii") as source:
+                for raw in source:
+                    name = raw.strip()
+                    if not name or name.startswith("#"):
+                        continue
+                    if len(name) > 32 or not all(32 <= ord(c) <= 126 for c in name):
+                        raise ValueError("fixture names must be at most 32 printable ASCII characters")
+                    apps.append(name)
+        run(Interface(config, bool(args.demo), apps))
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, ValueError, ConfigError) as exc:
+        print(f"cardputer-zero-ui: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
