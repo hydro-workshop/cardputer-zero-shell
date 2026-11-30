@@ -61,6 +61,62 @@ A recognized action in the unlocked UI restarts the sign-out interval. Blanking,
 
 The user preference is stored in **$XDG_STATE_HOME/cardputer-zero-ui/signout-timeout**, with **~/.local/state** as the default. An optional **[session] signout_seconds** value from 0 to 3600 seeds the preference. Use 0 for Off. An explicit **--config** containing that value fixes it for the launch. Standalone, development, recovery, and personal-launcher sessions cannot trigger tty1 sign-out.
 
+## Opt-in pixel display
+
+ANSI remains the default. The pixel renderer uses a 320×170 RGB565 surface, hand-set bitmap glyphs and icons, and the same keyboard, settings, lock and sign-out state as ANSI. It tracks changed regions and leaves the framebuffer untouched on a visually unchanged update. The bright-text setting changes the foreground intensity. The renderer does not alter the backlight level.
+
+Run this from the checkout for a quick test on any Linux host:
+
+~~~sh
+./bin/cardputer-zero-ui --demo home --snapshot ./home.png
+~~~
+
+Use **lock**, **settings**, **apps** or **system** for a different screen. The [pixel preview](extras/pixel-preview.png) is made from four such snapshots at native resolution. The snapshot needs Python only. An optional AArch64 native raster helper uses the same commands and output. Build it with GNU assembler and linker, without installing it on the build host:
+
+~~~sh
+./extras/build-pixel.sh
+~~~
+
+The helper is loaded when present. The portable rasterizer handles a missing or incompatible helper. There are no desktop, SDL, or browser dependencies.
+
+### Install on an offline target
+
+Use the verified target root and the same admin maintenance shell described in [Boot flow and offline install](#boot-flow-and-offline-install). For a newly flashed image, install the four existing boot files in that section as well. The existing tty1 enrollment hook and PAM sign-in run before the pixel renderer is eligible. Install the new files **in addition to** the existing tty1 banner, getty drop-in and login profile. All installed files are root-owned.
+
+| Repository source | Installed path | Mode |
+| --- | --- | --- |
+| **bin/cardputer-zero-ui** | **/usr/local/bin/cardputer-zero-ui** | 0755 |
+| **libexec/cardputer-zero-ui/cz_pixel.py** | **/usr/local/libexec/cardputer-zero-ui/cz_pixel.py** | 0644 |
+| **libexec/cardputer-zero-ui/cz_fbdev.py** | **/usr/local/libexec/cardputer-zero-ui/cz_fbdev.py** | 0644 |
+| **libexec/cardputer-zero-ui/pixel-native.so**, optional build output | **/usr/local/libexec/cardputer-zero-ui/pixel-native.so** | 0644 |
+
+~~~sh
+install -D -o 0 -g 0 -m 0755 bin/cardputer-zero-ui "$TARGET/usr/local/bin/cardputer-zero-ui"
+install -D -o 0 -g 0 -m 0644 libexec/cardputer-zero-ui/cz_pixel.py "$TARGET/usr/local/libexec/cardputer-zero-ui/cz_pixel.py"
+install -D -o 0 -g 0 -m 0644 libexec/cardputer-zero-ui/cz_fbdev.py "$TARGET/usr/local/libexec/cardputer-zero-ui/cz_fbdev.py"
+# If the AArch64 helper was built:
+install -D -o 0 -g 0 -m 0644 libexec/cardputer-zero-ui/pixel-native.so "$TARGET/usr/local/libexec/cardputer-zero-ui/pixel-native.so"
+~~~
+
+On the Cardputer, complete enrollment and sign in on tty1. Press **Q** for the shell and set **renderer = pixel** in the existing **[display]** section of the per-user config. By default the config path is **~/.config/cardputer-zero-ui/config.ini**. Create it with the following contents if it is absent. Log out and sign in again on tty1 to run through the installed profile.
+
+~~~ini
+[display]
+renderer = pixel
+~~~
+
+**--renderer pixel** or **--renderer ansi** overrides the INI when supplied to the executable. For normal use with the stock profile, edit the INI. Use **renderer = ansi** or remove the renderer line to return to ANSI. Recovery tty stays available. While testing pixel mode, verify a round trip to the recovery VT and a normal **Q** return to the shell before relying on it.
+
+### Framebuffer eligibility and recovery
+
+Pixel output starts only as a non-root user through the authenticated tty1 profile, in the foreground process group on the active Linux VT. The backend needs a single framebuffer with the exact **sitronix,st7789v** device-tree compatible, a character device matching sysfs, and a kernel mapping from tty1 to that framebuffer. It checks 320×170 geometry, virtual offsets, memory bounds, scanline stride, and standard packed truecolor bitfields. RGB565 and BGR565 are supported, as are 32-bit layouts with eight bits per colour channel and optional eight-bit alpha.
+
+The trial leaves device permissions unchanged. An unwritable panel, missing compatible, unknown mode, another VT owner, or a denied ioctl falls back to the existing ANSI display. There is no generic framebuffer override or raw input access. The deployed account needs an existing, narrowly scoped panel access policy to use the physical backend. The headless command remains available independently of that policy.
+
+The app starts with the VT in text mode, stops writing on release, and restores text mode before acknowledging the switch. On acquire it checks the framebuffer mode again and refreshes the visible screen or restores black when asleep. Normal exit and handled signals release the framebuffer and restore the prior VT mode and terminal attributes. A failed restore ends the UI with an error. Use the plain recovery VT for a failed restore or forced termination. Real-panel permission, colour order, scanout, VT switches, and backlight and power behaviour require a test on the Cardputer.
+
+See the [Linux framebuffer API](https://docs.kernel.org/fb/api.html) for the kernel format contract.
+
 ## Boot flow and offline install
 
 On an unconfigured Ground Zero image, tty1 runs the existing first-boot account setup first. Its **90-local-admin.conf** drop-in runs **/usr/local/libexec/cardputer-enroll-user** as **ExecStartPre**. The UI drop-in **95-cardputer-welcome.conf** changes only **ExecStart**. After setup succeeds, the same tty1 getty displays the welcome panel and sign-in prompt on that boot. If setup fails or is interrupted, the welcome prompt waits until the existing setup succeeds. On later boots, Ground Zero skips completed setup and goes straight to sign-in.
@@ -105,6 +161,8 @@ For a systemd-managed launch, set **CARDPUTER_UI_USER_SERVICE=1** in that profil
 ~~~sh
 python3 tests/test_pty.py
 python3 tests/test_getty.py
+python3 tests/test_pixel.py
+python3 tests/test_pixel.py --measure
 python3 tests/test_pty.py --measure
 python3 tests/test_pty.py --measure-fast-refresh
 python3 extras/render-preview.py  # optional, requires ImageMagick and Noto Sans Mono
@@ -128,3 +186,16 @@ The following launch measurements are from milestone 1 on aarch64 pi4 with Pytho
 The default window ended before a timed status refresh. The 5-second run covered two scheduled samples. These measurements describe the pi4 process only. Device power draw and battery life require physical measurements.
 
 After the layout and timer updates, the same default 12-second Home sample recorded zero CPU ticks, zero display bytes, and 15,556 KiB RSS on pi4.
+
+### Pixel measurement on pi4
+
+The AArch64 helper built to 66,184 bytes with 116 bytes of machine code and no dynamic library dependencies. The working surface is 108,800 bytes (106.25 KiB). The 32-bit backend converts one scanline at a time.
+
+The same unprivileged PTY harness ran each renderer with a frozen demo clock. It includes test Python modules in both RSS figures and uses a disposable mmap file in place of a panel.
+
+| Renderer | RSS | CPU ticks at 100 Hz over 12 s idle | Idle display bytes | Median Home move, 31 inputs |
+| --- | ---: | ---: | ---: | --- |
+| ANSI | 30,192 KiB | 0 | 0 | 1.12 ms and 778 PTY bytes |
+| Pixel with native helper | 31,988 KiB | 0 | 0 | 2.30 ms and 24,320 framebuffer bytes |
+
+A Home move repainted about 22% of the RGB565 surface. Rendering the movement alone took a median 0.477 ms of process CPU time with the native helper versus 0.776 ms with the portable helper over 501 moves. The harness timings include PTY dispatch. Framebuffer bytes describe memory damage and may differ from SPI transfer size and physical latency.
