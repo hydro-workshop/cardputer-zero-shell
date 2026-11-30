@@ -20,16 +20,19 @@ Use Linux with Python 3.9 or later, GNU env and an interactive ANSI terminal. No
 | Key | Action |
 | --- | --- |
 | Arrow keys or **W A S D** | Move. Left and right also change a setting. |
-| **Enter** | Open a screen, change a setting, or resume from the screen lock. |
+| **Enter** | Open a screen or change a setting. On the lock screen, press it after Tab. |
+| **Tab**, then **Enter** | Resume the current view from the screen lock. |
 | **Esc** or **B** | Return home. |
 | **V** | Toggle the apps screen between grid and list. |
-| **L** | Open the screen lock. |
+| **L** | Lock the current view immediately. |
 | **Q** | Exit to the shell from an unlocked UI screen. |
 | **Ctrl+C** | Exit and restore terminal settings. |
 
 Letter shortcuts use lowercase. Arrow and Escape sequences work when the existing keyboard layer emits them. The letter shortcuts keep navigation usable without switching layers. Files shows its availability in Home. System displays status read from Linux. Apps ships empty in both views. The test fixture is display-only and available through demo mode.
 
-The screen lock hides the current view and shows a large clock and date. Enter resumes the current view. It is a visual privacy screen inside an already authenticated session. To secure the console, exit the UI and log out of the shell so Linux requires the account credentials again.
+By default the UI blanks after 60 seconds of inactivity. Press any key that the terminal delivers to wake to the clock and lock screen. The wake key is discarded. Press Tab followed by Enter to resume where you left off. An intervening or reversed key press cannot unlock it. Press **L** to open the same lock screen immediately.
+
+This is a password-free privacy screen inside an already authenticated session. To secure the console, exit the UI and log out of the shell so Linux requires account credentials again. Ctrl+C still exits to the shell. While blanked, the app displays black, hides the cursor, and stops refreshing status and the clock. The console driver controls the physical backlight. Backlight behavior and battery savings require hardware measurement.
 
 ## Configure
 
@@ -37,11 +40,42 @@ To change the defaults, copy [config.example.ini](config.example.ini) to **$XDG_
 
 Set the ANSI palette and brightness, clock format, status visibility and sampling interval, home selection, startup screen, apps view, labels and letter bindings. Colour names are the eight standard ANSI colours. Labels support up to 14 printable ASCII characters. Bindings use distinct lowercase ASCII letters, alongside the fixed arrows, Enter and Esc.
 
-Changes made from Settings last for the current process. The settings affect the interface. Linux Wi-Fi, console brightness and device power are controlled outside the UI. System always shows the available diagnostics. Battery percentage and charging come from Linux power-supply data, Wi-Fi comes from detected wireless interfaces with carrier, and uptime comes from Linux. Missing status values appear as **--**. Wi-Fi carrier indicates a link to an access point.
+**Settings → Screen timeout** offers Off, 15 s, 30 s, 60 s, 120 s and 300 s. Use Left or Right to cycle, or Enter for the next value. The UI saves this setting to **$XDG_STATE_HOME/cardputer-zero-ui/screen-timeout**, with **~/.local/state** as the default. It replaces just that state file atomically and leaves the INI intact. Other in-app changes last for the current process.
 
-## Start after console login
+An optional **[display] timeout_seconds** value in the default INI, from 0 to 3600, seeds the setting before a user choice exists. Zero disables blanking. If the INI is supplied with **--config** and specifies that value, it takes precedence and the timeout row is marked **(config)**. In that launch, edit the INI to change the fixed value. Explicit files without a timeout still use the normal per-user preference. Demo mode keeps settings in memory.
 
-Use the normal Linux getty/login/PAM flow on boot. To opt in to launching the UI after authentication, review [extras/console-login.sh](extras/console-login.sh), adjust the executable path and console device, then source it from your account's interactive login profile. For Bash, add the following to the startup file Bash already reads for your login shell.
+The settings affect the interface. Linux Wi-Fi, console brightness and device power are controlled outside the UI. System always shows the available diagnostics. Battery percentage and charging come from Linux power-supply data, Wi-Fi comes from detected wireless interfaces with carrier, and uptime comes from Linux. Missing status values appear as **--**. Wi-Fi carrier indicates a link to an access point.
+
+## Boot flow and offline install
+
+On an unconfigured Ground Zero image, tty1 runs the existing first-boot account setup first. Its **90-local-admin.conf** drop-in runs **/usr/local/libexec/cardputer-enroll-user** as **ExecStartPre**. The UI drop-in **95-cardputer-welcome.conf** changes only **ExecStart**. After setup succeeds, the same tty1 getty displays the welcome panel and sign-in prompt on that boot. If setup fails or is interrupted, the welcome prompt waits until the existing setup succeeds. On later boots, Ground Zero skips completed setup and goes straight to sign-in.
+
+Stock **agetty** displays the green welcome panel and reads the username there. Stock **login** and Fedora PAM handle the console password prompt, authentication, and session setup. After successful sign-in, the optional profile hook opens Home in the user's shell. The username prompt below the banner is the sign-in step, so there is one login after enrollment. Ground Zero may still say “Sign in at the text login prompt” when setup finishes. That refers to the prompt under **Sign In**. The enrollment file and any existing account remain unchanged.
+
+From an administrator's maintenance shell, with the intended target root already available and verified, set **TARGET** to its absolute path. For an offline spare, this is the spare's target root. Keep **90-local-admin.conf**, the enrollment helper, and the existing tty1 getty enablement in place. Confirm the underlying getty command is the target's stock **-/usr/sbin/agetty --noreset --noclear - ${TERM}** apart from the enrollment hook. Leave any different local **ExecStart** in place until it can be reviewed.
+
+~~~sh
+TARGET=/path/to/verified/target-root
+install -D -o 0 -g 0 -m 0755 bin/cardputer-zero-ui "$TARGET/usr/local/bin/cardputer-zero-ui"
+install -D -o 0 -g 0 -m 0644 extras/tty1.issue "$TARGET/usr/local/share/cardputer-zero-ui/tty1.issue"
+install -D -o 0 -g 0 -m 0644 extras/systemd/getty@tty1.service.d/95-cardputer-welcome.conf "$TARGET/etc/systemd/system/getty@tty1.service.d/95-cardputer-welcome.conf"
+install -D -o 0 -g 0 -m 0644 extras/profile.d/cardputer-zero-ui.sh "$TARGET/etc/profile.d/cardputer-zero-ui.sh"
+~~~
+
+The installed profile runs for an interactive, non-root tty1 login shell with terminal input and output. It leaves SSH, noninteractive shells, and other VTs alone. It launches the UI once per login and returns to the shell when the UI exits or fails. This works for existing and newly enrolled accounts using Fedora's standard shell profile. The files become active on the target's next boot or login as applicable. Offline installation needs neither a running systemd manager nor new unit enablement. If the banner file is missing, agetty still displays a username prompt. Keep another VT, typically tty2, usable for standard login and recovery.
+
+To roll back offline, remove only the two new integration files below. The next boot uses the original getty and login profile. Keep **90-local-admin.conf** in place. The installed executable and banner can be left for manual use or removed too. This does not remove the user's timeout preference.
+
+~~~sh
+rm -- "$TARGET/etc/systemd/system/getty@tty1.service.d/95-cardputer-welcome.conf" \
+      "$TARGET/etc/profile.d/cardputer-zero-ui.sh"
+~~~
+
+For rollback on a running target, remove the same integration files from the target root, then run **systemctl daemon-reload** on that target. Reboot or restart **getty@tty1.service** from the recovery VT. A restart ends any active tty1 session. If you previously opted in via a personal profile as described below, remove that source line too to disable that separate launcher.
+
+## Personal post-login launcher
+
+To opt in to launching the UI after authentication, review [extras/console-login.sh](extras/console-login.sh), adjust the executable path and console device, then source it from your account's interactive login profile. For Bash, add the following to the startup file Bash already reads for your login shell.
 
 ~~~sh
 . "$HOME/Projects/cardputer-zero-ui/extras/console-login.sh"
@@ -55,18 +89,21 @@ For a systemd-managed launch, set **CARDPUTER_UI_USER_SERVICE=1** in that profil
 
 ~~~sh
 python3 tests/test_pty.py
+python3 tests/test_getty.py
 python3 tests/test_pty.py --measure
 python3 tests/test_pty.py --measure-fast-refresh
 python3 extras/render-preview.py  # optional, requires ImageMagick and Noto Sans Mono
 ~~~
 
-The PTY tests exercise the executable at both target sizes, 40×14, and a larger terminal. They cover navigation, empty apps and fixture paging, colour and key configuration, lock/resume, resize and terminal restoration. Test the final font and brightness in reflective light on the Cardputer, the physical keyboard layers, battery and Wi-Fi reporting, and the login/recovery VT flow before enabling launch there.
+The PTY tests exercise the executable at both target sizes, 40×14, and a larger terminal. They cover navigation, empty apps and fixture paging, configuration, timeout and wake, lock key order, persisted preferences, resize and terminal restoration.
 
-The runtime blocks on the terminal. Apps and Settings have no periodic refresh. Home and System sample status at the configured interval when visible. Lock also wakes at the next minute boundary. The renderer batches changes and only emits changed rows during normal operation.
+On systemd-based Fedora, run the getty test as an unprivileged user. It verifies a temporary copy of the unit and its drop-in, then runs the installed **agetty** in PTYs with a fake login executable. It covers initial enrollment ordering, success and cancellation, another boot with enrollment complete, the plain recovery and missing-banner paths, and the username argv and terminal mode at handoff. It also checks that the profile launches once on the chosen interactive login terminal and leaves other or noninteractive sessions alone. It exercises no real account or PAM login. On physical hardware, verify the font and brightness in reflective light, the Tab and Enter keyboard layers, battery and Wi-Fi reporting, pre-login boot and account enrollment, password and session startup, and recovery or rollback through the plain VT.
+
+The runtime waits on terminal input and only the next applicable deadline. Home and System sample status at the configured interval when visible. Lock also wakes at the next minute boundary. A blanked display has no refresh deadlines. The renderer batches changes and only emits changed rows during normal operation.
 
 ### Pi4 measurements
 
-On aarch64 pi4 with Python 3.15.2, the launcher was about 23.4 kB of source. Two 12-second samples started after the initial Home frame in a 63×20 PTY, using the live Linux status path.
+The following launch measurements are from milestone 1 on aarch64 pi4 with Python 3.15.2. Two 12-second samples started after the initial Home frame in a 63×20 PTY, using the live Linux status path.
 
 | Status interval | CPU ticks at 100 Hz | RSS, start → end | Display bytes after initial frame |
 | --- | ---: | ---: | ---: |
