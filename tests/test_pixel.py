@@ -16,6 +16,7 @@ import sys
 import tempfile
 import termios
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -332,6 +333,57 @@ def test_access_rule(folder):
     assert not panel.matches_event(*good, graphics, devices)
 
 
+def test_drm_rule(folder):
+    graphics, devices = make_sysfs(folder)
+    drm, module = folder / "drm", folder / "panel_mipi_dbi_m"
+    drm.mkdir()
+    module.mkdir()
+    spi = devices / "controller4/spi0.0"
+    paths = dict(drm=drm, devices=devices, spi=spi, module=module)
+    for number in (0, 1, 2, 4):
+        device = devices / f"controller{number}/spi0.0"
+        card = device / f"drm/card{number}"
+        (device / "driver").mkdir()
+        (device / "driver/module").symlink_to(module)
+        (card / "device").symlink_to(device)
+        (card / "dev").write_text(f"226:{number}\n")
+        (drm / card.name).symlink_to(card)
+    card = drm / "card4"
+    spi_connector = card / "card4-SPI-1"
+    spi_connector.mkdir()
+    connector = drm / spi_connector.name
+    connector.symlink_to(spi_connector)
+    (connector / "status").write_text("connected\n")
+    assert panel.find_drm_panel(**paths) == (card, os.makedev(226, 4))
+    assert panel.connected_drm_panel(card)
+    rule = ROOT / "extras/udev/73-cardputer-zero-drm.rules"
+    subprocess.run(["/usr/bin/udevadm", "verify", str(rule)], check=True)
+    script = folder / "drm-rule-probe.py"
+    program = Path(panel.__file__).read_text()
+    for source, target in (("/sys/class/drm", drm), ("/sys/devices", devices),
+                           ("/sys/bus/spi/devices/spi0.0", spi),
+                           ("/sys/module/panel_mipi_dbi_m", module)):
+        program = program.replace(f'Path("{source}")', f"Path({str(target)!r})")
+    script.write_text(program, encoding="utf-8")
+    command = ["/usr/bin/python3", "-IS", str(script), "drm"]
+    good = ("card4", "226", "4")
+    rejected = (("card0", "226", "0"), ("card2", "226", "2"), ("card4", "29", "4"),
+                ("renderD128", "226", "128"), ("card04", "226", "04"))
+    for args in (good, *rejected):
+        result = subprocess.run([*command, *args], capture_output=True, check=False)
+        assert result.returncode == (0 if args == good else 1), result
+        assert result.stdout == (b"cardputer-v5-drm\n" if args == good else b""), result
+    hdmi = drm / "card4-HDMI-A-1"
+    hdmi.symlink_to(spi_connector)
+    assert not panel.connected_drm_panel(card)
+    hdmi.unlink()
+    (connector / "status").write_text("disconnected\n")
+    assert not panel.connected_drm_panel(card)
+    (spi / "driver/module").unlink()
+    (spi / "driver/module").symlink_to(graphics)
+    assert not panel.matches_drm_event(*good, **paths)
+
+
 def test_vt_and_probe(folder):
     sysfs, sys_devices = make_sysfs(folder)
     devices = folder / "devices"
@@ -547,6 +599,45 @@ def test_scheduler(folder):
         p.restored(75)
 
 
+def test_backend_preference():
+    stack = []
+    drm_error = None
+
+    def start_drm():
+        stack.append("drm")
+        if drm_error is not None:
+            raise drm_error
+        return "KMS"
+
+    def start_fbdev():
+        stack.append("fbdev")
+        return "fbdev"
+
+    backends = {
+        "cz_drm": SimpleNamespace(Display=SimpleNamespace(open=start_drm),
+                                  VTRestoreError=fbdev.VTRestoreError),
+        "cz_fbdev": SimpleNamespace(Display=SimpleNamespace(open=start_fbdev),
+                                    VTRestoreError=fbdev.VTRestoreError),
+    }
+    choose = ui["pixel_display"]
+    with patch.dict(choose.__globals__, {"load_pixel": backends.__getitem__}), \
+            patch.dict(os.environ, {"TERM": "linux"}), patch.object(os, "geteuid", return_value=1000):
+        assert choose(True) == "KMS"
+        assert stack == ["drm"]
+        stack.clear()
+        drm_error = PermissionError("no active-seat device ACL")
+        assert choose(True) == "fbdev"
+        assert stack == ["drm", "fbdev"]
+        stack.clear()
+        drm_error = fbdev.VTRestoreError("could not restore saved scanout")
+        try:
+            choose(True)
+        except ui["RestoreError"]:
+            assert stack == ["drm"]
+        else:
+            raise AssertionError("unsafe fallback after failed scanout restore")
+
+
 def test_ansi_fallback():
     from test_pty import terminal
 
@@ -621,7 +712,11 @@ if __name__ == "__main__":
             access = folder / "access"
             access.mkdir()
             test_access_rule(access)
+            drm = folder / "drm"
+            drm.mkdir()
+            test_drm_rule(drm)
             test_vt_and_probe(folder)
             test_scheduler(folder)
+            test_backend_preference()
             test_ansi_fallback()
-            print("Pixel rendering, fallback, fbdev and VT fixtures passed")
+            print("Pixel rendering, backend selection, fbdev, DRM allowlist and VT fixtures passed")

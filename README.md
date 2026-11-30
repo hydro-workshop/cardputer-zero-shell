@@ -63,7 +63,7 @@ The user preference is stored in **$XDG_STATE_HOME/cardputer-zero-ui/signout-tim
 
 ## Opt-in pixel display
 
-ANSI remains the default. The pixel renderer uses a 320×170 RGB565 surface, hand-set bitmap glyphs and icons, and the same keyboard, settings, lock and sign-out state as ANSI. It tracks changed regions and leaves the framebuffer untouched on a visually unchanged update. The bright-text setting changes the foreground intensity. The renderer does not alter the backlight level.
+ANSI remains the default. The pixel renderer uses a 320×170 RGB565 surface, hand-set bitmap glyphs and icons, and the same keyboard, settings, lock and sign-out state as ANSI. It tracks changed regions and leaves the display buffer untouched on a visually unchanged update. The bright-text setting changes the foreground intensity. The renderer does not alter the backlight level.
 
 Run this from the checkout for a quick test on any Linux host:
 
@@ -87,17 +87,22 @@ Use the verified target root and the same admin maintenance shell described in [
 | --- | --- | --- |
 | **bin/cardputer-zero-ui** | **/usr/local/bin/cardputer-zero-ui** | 0755 |
 | **libexec/cardputer-zero-ui/cz_pixel.py** | **/usr/local/libexec/cardputer-zero-ui/cz_pixel.py** | 0644 |
+| **libexec/cardputer-zero-ui/cz_drm.py** | **/usr/local/libexec/cardputer-zero-ui/cz_drm.py** | 0644 |
 | **libexec/cardputer-zero-ui/cz_fbdev.py** | **/usr/local/libexec/cardputer-zero-ui/cz_fbdev.py** | 0644 |
 | **libexec/cardputer-zero-ui/cz_panel.py** | **/usr/local/libexec/cardputer-zero-ui/cz_panel.py** | 0644 |
 | **extras/udev/72-cardputer-zero-lcd.rules**, optional active-seat access | **/etc/udev/rules.d/72-cardputer-zero-lcd.rules** | 0644 |
+| **extras/udev/73-cardputer-zero-drm.rules**, optional active-seat access | **/etc/udev/rules.d/73-cardputer-zero-drm.rules** | 0644 |
 | **libexec/cardputer-zero-ui/pixel-native.so**, optional build output | **/usr/local/libexec/cardputer-zero-ui/pixel-native.so** | 0644 |
 
 ~~~sh
 install -D -o 0 -g 0 -m 0755 bin/cardputer-zero-ui "$TARGET/usr/local/bin/cardputer-zero-ui"
 install -D -o 0 -g 0 -m 0644 libexec/cardputer-zero-ui/cz_pixel.py "$TARGET/usr/local/libexec/cardputer-zero-ui/cz_pixel.py"
+install -D -o 0 -g 0 -m 0644 libexec/cardputer-zero-ui/cz_drm.py "$TARGET/usr/local/libexec/cardputer-zero-ui/cz_drm.py"
 install -D -o 0 -g 0 -m 0644 libexec/cardputer-zero-ui/cz_fbdev.py "$TARGET/usr/local/libexec/cardputer-zero-ui/cz_fbdev.py"
 install -D -o 0 -g 0 -m 0644 libexec/cardputer-zero-ui/cz_panel.py "$TARGET/usr/local/libexec/cardputer-zero-ui/cz_panel.py"
-# Optional for logind active-seat access to the verified V5 panel:
+# Optional if a distribution needs an explicit uaccess tag for the V5 DRM card:
+install -D -o 0 -g 0 -m 0644 extras/udev/73-cardputer-zero-drm.rules "$TARGET/etc/udev/rules.d/73-cardputer-zero-drm.rules"
+# Optional for logind active-seat access on kernels with fbdev device nodes:
 install -D -o 0 -g 0 -m 0644 extras/udev/72-cardputer-zero-lcd.rules "$TARGET/etc/udev/rules.d/72-cardputer-zero-lcd.rules"
 # If the AArch64 helper was built:
 install -D -o 0 -g 0 -m 0644 libexec/cardputer-zero-ui/pixel-native.so "$TARGET/usr/local/libexec/cardputer-zero-ui/pixel-native.so"
@@ -112,17 +117,19 @@ renderer = pixel
 
 **--renderer pixel** or **--renderer ansi** overrides the INI when supplied to the executable. For normal use with the stock profile, edit the INI. Use **renderer = ansi** or remove the renderer line to return to ANSI. Recovery tty stays available. While testing pixel mode, verify a round trip to the recovery VT and a normal **Q** return to the shell before relying on it.
 
-### Framebuffer eligibility and recovery
+### Display eligibility and recovery
 
-Pixel output starts only as a non-root user through the authenticated tty1 profile, in the foreground process group on the active Linux VT. The backend needs a single framebuffer with **cardputerzero,st7789v_lcd** on its resolved sysfs device or an ancestor. The V5 overlay lists **panel-mipi-dbi-m5stack** as its second compatible. The generic strings alone are outside the allowlist. The character device must match sysfs and the kernel must map tty1 to that framebuffer. It checks 320×170 geometry, virtual offsets, memory bounds, scanline stride, and standard packed truecolor bitfields. RGB565 and BGR565 are supported, as are 32-bit layouts with eight bits per colour channel and optional eight-bit alpha.
+Pixel output requires the authenticated, unprivileged tty1 login profile and its active foreground VT. The app first tries direct DRM/KMS, then the existing fbdev backend, then ANSI. Fedora 45's stock 7.3.6-300.fc45 kernel can run the framebuffer console with DRM fbdev emulation and without the fbdev userspace device nodes.
 
-The optional **72-cardputer-zero-lcd.rules** rule gives logind a **uaccess** tag on an add or change event for the unique, verified V5 framebuffer. It requires the graphics subsystem, a canonical framebuffer name and matching major/minor numbers, and the Cardputer device-tree ancestor. The rule leaves groups and device modes unchanged and has no input, DRM card, or generic framebuffer match. It runs before the distribution's seat-late uaccess action. Linux applies the ACL for the active seat through the existing login session.
+The DRM backend needs the runtime libraries **libdrm.so.2** and **libsystemd.so.0**, an active local logind session on seat0, and read/write access to the V5 DRM primary node. It checks the exact **spi0.0** device, the bound **panel_mipi_dbi_m** module, and both V5 device-tree compatibles in order. It opens only the primary node that matches that device's major and minor and requires the single connected **SPI-1** connector, one CRTC and an existing 320×170 console scanout. The app submits pixel damage only while it owns the VT.
 
-If the rule is omitted, the physical topology differs, logind does not grant access, or the panel or mode probe fails, the executable falls back to ANSI. The headless snapshot is independent of these permissions. Validate the rule offline with **udevadm verify extras/udev/72-cardputer-zero-lcd.rules**. On the target, inspect the verified framebuffer's udev properties and its active-user ACL before relying on pixel mode. To disable the optional access, remove **/etc/udev/rules.d/72-cardputer-zero-lcd.rules** from the target and reboot. No service restart or udev event trigger is needed during offline installation.
+Fedora supplies a seat ACL for DRM primary devices through its existing udev rules. For distributions without that rule, the optional **73-cardputer-zero-drm.rules** tags only the verified V5 primary node with **uaccess**. The optional **72-cardputer-zero-lcd.rules** tags the verified V5 framebuffer on kernels that expose one. Both leave device modes, groups, and SELinux policy alone. Verify any rule you use with **udevadm verify** and let the target's normal login establish the ACL. When installing in an SELinux-enabled target, make sure the new root-owned files receive their default labels through that target's normal labeling tools.
 
-The app starts with the VT in text mode, stops writing on release, and restores text mode before acknowledging the switch. On acquire it checks the framebuffer mode again and refreshes the visible screen or restores black when asleep. Normal exit and handled signals release the framebuffer and restore the prior VT mode and terminal attributes. A failed restore ends the UI with an error. Use the plain recovery VT for a failed restore or forced termination. Real-panel permission, colour order, scanout, VT switches, and backlight and power behaviour require a test on the Cardputer.
+For fbdev, the kernel must map tty1 to the unique framebuffer identified by the **cardputerzero,st7789v_lcd** device-tree compatible. The backend checks native dimensions, offsets, stride, memory bounds, and supported packed truecolor. It supports RGB565, BGR565, and 32-bit layouts with eight bits per colour channel and optional eight-bit alpha.
 
-See the [Linux framebuffer API](https://docs.kernel.org/fb/api.html) for the kernel format contract.
+On release the DRM backend restores the saved console scanout and closes its device descriptor before acknowledging the switch. When tty1 returns it rechecks the session and display, and redraws the UI or restores black if asleep. The app returns the VT to text mode on normal exit or handled signals. A failed restore ends the UI with an error. Keep the plain recovery VT available. Check the on-panel colour and partial updates, the logind ACL under an enforcing target, a round trip through tty2, and **Q** back to the text shell during handheld validation.
+
+See the [Linux framebuffer API](https://docs.kernel.org/fb/api.html) for the fbdev format contract.
 
 ## Boot flow and offline install
 
@@ -174,6 +181,19 @@ python3 tests/test_pty.py --measure
 python3 tests/test_pty.py --measure-fast-refresh
 python3 extras/render-preview.py  # optional, requires ImageMagick and Noto Sans Mono
 ~~~
+
+The [QEMU KMS probe](tests/kms-vt-qemu-probe.py) exercises the running kernel's real KMS and VT ioctls. It requires the exact Fedora ARM64 kernel and a disposable QEMU virt DT with two built-in simpledrm framebuffers. The second one is 320×170 RGB565 at **0x60000000**, has a reserved memory region, and owns fbcon through **fbcon=map:1,nodefer**. The Ground Zero repository describes that topology in **ground-zero/fedora-kernel/console-recovery/README.md**.
+
+Put the probe at **/probe/probe.py**, the UI executable at **/probe/bin/cardputer-zero-ui**, and the Python modules at **/probe/libexec/cardputer-zero-ui/** in a disposable initramfs with ARM64 Python, libdrm, libsystemd and their runtime dependencies. In the initramfs **/init**, mount devtmpfs on **/dev**, proc on **/proc**, sysfs on **/sys**, and cgroup2 on **/sys/fs/cgroup**, then exec **/usr/bin/python3 -u -B -S /probe/probe.py**. Boot with no drives and no network.
+
+~~~sh
+qemu-system-aarch64 -M virt -cpu cortex-a53 -m 1024 -display none -monitor none \
+  -serial stdio -no-reboot -nic none -device virtio-rng-pci \
+  -dtb panel-model.dtb -kernel Image -initrd kms-probe-initramfs.gz \
+  -append 'console=ttyAMA0,115200 fbcon=map:1,nodefer video=HDMI-A-1:d rdinit=/init loglevel=5 panic=1'
+~~~
+
+Require **STOCK_FEDORA_DRM_VT_PROBE_PASS** on the serial console. The probe uses a simpledrm stand-in for the SPI connector and supplies test session metadata for the real libsystemd calls. It verifies the unprivileged backend selector, full and partial updates, an unchanged frame, VT away and back, and restoration while a second process keeps an independent DRM descriptor open. It also injects a failure after setting the mode. The handheld check covers real SPI transfer, display colours, PAM and logind seat ACLs under SELinux, and recovery after switching VTs.
 
 The PTY tests exercise the executable at both target sizes, 40×14, and a larger terminal. They cover navigation, empty apps and fixture paging, configuration, independent screen and lock timeouts, trusted gesture events, wake and lock key order, sign-out while blanked or receiving lock input, persisted preferences, resize and terminal restoration.
 

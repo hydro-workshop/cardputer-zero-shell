@@ -860,7 +860,7 @@ def run(ui, gestures=None, open_display=None):
 
     def start_ansi(reason=None):
         nonlocal display, ansi_started
-        if isinstance(reason, RestoreError):
+        if isinstance(reason, (RestoreError, getattr(display, "restore_error", RestoreError))):
             raise reason
         if display is not None:
             previous, display = display, None
@@ -1080,11 +1080,19 @@ def load_pixel(module):
 def pixel_display(managed):
     if not managed or os.geteuid() == 0 or os.environ.get("TERM") != "linux":
         raise OSError("requires the unprivileged authenticated tty1 login profile")
-    backend = load_pixel("cz_fbdev")
-    try:
-        return backend.Display.open()
-    except backend.VTRestoreError as exc:
-        raise RestoreError(str(exc)) from exc
+    errors = []
+    for module in ("cz_drm", "cz_fbdev"):
+        try:
+            backend = load_pixel(module)
+            try:
+                return backend.Display.open()
+            except backend.VTRestoreError as exc:
+                raise RestoreError(str(exc)) from exc
+        except RestoreError:
+            raise
+        except (ImportError, OSError, ValueError) as exc:
+            errors.append(f"{module.removeprefix('cz_')}: {exc}")
+    raise OSError("; ".join(errors))
 
 
 def main():
