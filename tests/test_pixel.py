@@ -76,6 +76,23 @@ def rasterize(native):
     return frames
 
 
+def test_pixel_theme():
+    r = pixel.Renderer()
+    interface = view(fg="red")
+    interface.screen, interface.setting = "settings", 4
+    r.draw(interface, NOW)
+    original = bytes(r.surface.data)
+    interface.move("right", 64)
+    assert interface.theme == "Amber"
+    assert r.draw(interface, NOW) == [(0, 0, 320, 170)]
+    assert bytes(r.surface.data) != original
+    assert r.draw(interface, NOW) == []
+    interface.move("left", 64)
+    r.draw(interface, NOW)
+    assert interface.config["fg"] == "red" and bytes(r.surface.data) == original
+    assert pixel.Surface.text_width("IIII", 1) == pixel.Surface.text_width("WWWW", 1) == 23
+
+
 def test_raster():
     assert rasterize(True) == rasterize(False)
     renderer = pixel.Renderer()
@@ -554,7 +571,7 @@ class PixelSession:
 def test_scheduler(folder):
     with PixelSession(folder) as p:
         p.expect(b"home:108800\r\n")
-        p.send(b"s")
+        p.send(b"x")
         p.expect(b"home:24320\r\n")
         p.proc.send_signal(fbdev.RELEASE)
         p.expect(b"released\r\n")
@@ -577,7 +594,7 @@ def test_scheduler(folder):
 
     with PixelSession(folder, backend="pixel-failure", columns=64, lines=21) as p:
         p.expect(b"home:108800\r\n")
-        p.send(b"s")
+        p.send(b"x")
         p.expect(b"restored\r\n")
         p.expect(b"pixel renderer unavailable; using ANSI: fixture scanout failure")
         p.expect(b"Exit")
@@ -667,7 +684,7 @@ def benchmark(folder):
             samples, sizes = [], []
             for index in range(31):
                 step = time.perf_counter_ns()
-                p.send(b"s" if index % 2 == 0 else b"w")
+                p.send(b"x" if index % 2 == 0 else b"f")
                 if kind == "pixel":
                     p.expect(b"home:24320\r\n")
                     changed = 24320
@@ -706,6 +723,7 @@ if __name__ == "__main__":
             benchmark(folder)
         else:
             test_raster()
+            test_pixel_theme()
             test_home_network()
             test_snapshot(folder)
             test_formats(folder)

@@ -9,7 +9,7 @@ import time
 
 SCREENS = ("home", "apps", "system", "settings", "lock")
 COLORS = ("black", "red", "green", "yellow", "blue", "magenta", "cyan", "white")
-DEFAULT_KEYS = dict(up="w", down="s", left="a", right="d", back="b",
+DEFAULT_KEYS = dict(up="f", down="x", left="z", right="c", back="b",
                     view="v", lock="l", quit="q")
 DEFAULT_LABELS = dict(apps="Apps", files="Files", system="System", settings="Settings")
 SAMPLE_TIME = 1737425700
@@ -25,6 +25,9 @@ GESTURE_OWNER = 0
 LOCK_TIMEOUT_STATE = "lock-timeout"
 LOCK_TIMEOUT_CHOICES = (0, 5, 10, 15, 30, 60, 120)
 DEFAULT_LOCK_TIMEOUT = 10
+THEME_STATE = "theme"
+THEMES = {"Default": None, "Amber": ("yellow", "black"),
+          "Ice": ("cyan", "black"), "High contrast": ("white", "black")}
 DEFAULT_CONFIG = {
     "keys": DEFAULT_KEYS, "labels": DEFAULT_LABELS, "refresh": 30,
     "fg": "green", "bg": "black", "bright": True, "status": True,
@@ -124,14 +127,14 @@ def read_timeout(directory, filename, choices):
     return int(value) if value in {str(seconds) for seconds in choices} else None
 
 
-def save_timeout(directory, filename, seconds):
+def save_preference(directory, filename, value):
     from tempfile import NamedTemporaryFile
 
     os.makedirs(directory, mode=0o700, exist_ok=True)
     with NamedTemporaryFile(mode="w", encoding="ascii", dir=directory, delete=False) as target:
         staged = target.name
         try:
-            target.write(f"{seconds}\n")
+            target.write(f"{value}\n")
             target.flush()
             os.fsync(target.fileno())
             target.close()
@@ -319,6 +322,9 @@ class Interface:
         self.armed = False
         self.asleep = False
         self.state_dir = state_dir
+        self.base_colors = (config["fg"], config["bg"])
+        theme = read_value(os.path.join(state_dir, THEME_STATE)) if state_dir is not None else ""
+        self.apply_theme(theme if theme in THEMES else "Default")
         self.managed = managed
         self.fixed_timeout = explicit_config and config["timeout"] is not None
         self.fixed_signout = explicit_config and config["signout"] is not None
@@ -370,13 +376,28 @@ class Interface:
         configured = self.config[option]
         return default if configured is None else configured
 
+    def apply_theme(self, theme):
+        self.theme = theme
+        self.config["fg"], self.config["bg"] = THEMES[theme] or self.base_colors
+
+    def change_theme(self, direction):
+        choices = tuple(THEMES)
+        theme = choices[(choices.index(self.theme) + direction) % len(choices)]
+        if self.state_dir is not None:
+            try:
+                save_preference(self.state_dir, THEME_STATE, theme)
+            except OSError:
+                self.notice = "Could not save theme"
+                return
+        self.apply_theme(theme)
+
     def change_timeout(self, direction):
         names = (
             ("idle_seconds", self.fixed_timeout, TIMEOUT_CHOICES, TIMEOUT_STATE, "screen"),
             ("lock_seconds", self.fixed_lock_timeout, LOCK_TIMEOUT_CHOICES, LOCK_TIMEOUT_STATE, "lock"),
             ("signout_seconds", self.fixed_signout, SIGNOUT_CHOICES, SIGNOUT_STATE, "sign-out"),
         )
-        attribute, fixed, choices, filename, label = names[self.setting - 4]
+        attribute, fixed, choices, filename, label = names[self.setting - 5]
         if fixed:
             return
         current = getattr(self, attribute)
@@ -384,7 +405,7 @@ class Interface:
         seconds = choices[(choices.index(current) + direction) % len(choices)]
         if self.state_dir is not None:
             try:
-                save_timeout(self.state_dir, filename, seconds)
+                save_preference(self.state_dir, filename, seconds)
             except OSError:
                 self.notice = f"Could not save {label} timeout"
                 return
@@ -425,7 +446,7 @@ class Interface:
                     delta += int(action == "right") - int(action == "left")
                 self.app = max(0, min(len(self.apps) - 1, self.app + delta))
         elif self.screen == "settings":
-            self.setting = (self.setting + delta) % (7 if self.managed else 6)
+            self.setting = (self.setting + delta) % (8 if self.managed else 7)
             if action in ("enter", "left", "right"):
                 if self.setting == 0:
                     self.toggle_view()
@@ -435,6 +456,8 @@ class Interface:
                     self.config["status"] = not self.config["status"]
                 elif self.setting == 3:
                     self.config["bright"] = not self.config["bright"]
+                elif self.setting == 4:
+                    self.change_theme(-1 if action == "left" else 1)
                 else:
                     self.change_timeout(-1 if action == "left" else 1)
         return True
@@ -569,7 +592,7 @@ class Interface:
             lock_timeout += " (config)"
         values = (("Apps view", self.view.title()), ("Clock", self.config["clock"]),
                   ("Home / lock status", "On" if self.config["status"] else "Off"),
-                  ("Bright text", "On" if self.config["bright"] else "Off"),
+                  ("Bright text", "On" if self.config["bright"] else "Off"), ("Theme", self.theme),
                   ("Screen timeout", timeout), ("Lock timeout", lock_timeout))
         if self.managed:
             seconds = self.signout_seconds

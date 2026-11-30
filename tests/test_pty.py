@@ -168,20 +168,20 @@ def test_home():
             assert p.screen.rows[0][-1][0] == "%"
             assert p.screen.rows[0][0][1]
             assert p.screen.rows[lines - 2][0][0] == "-"
-            assert p.screen.rows[lines - 1][0][0] == "w"
+            assert p.screen.rows[lines - 1][0][0] == "f"
             p.send(b"\x1b[B\r")
             p.expect("Files unavailable")
-            p.send(b"s\r")
+            p.send(b"x\r")
             p.expect("Battery")
             p.expect("Connected")
             p.send(b"\x1b")
             p.expect("System", selected=True)
-            p.send(b"s\r")
+            p.send(b"x\r")
             p.expect("Home / lock status")
             p.expect("Esc Back")
             assert p.screen.rows[0][0][0] == ">"
             assert any(row[-1] == ("]", True) for row in p.screen.rows)
-            p.send(b"ss\r")
+            p.send(b"xx\r")
             p.expect("Off")
             p.send(b"b")
             p.expect("Settings", selected=True)
@@ -215,11 +215,15 @@ def test_apps():
 
     with terminal(63, 20, "--demo", "apps", "--fixture", str(ROOT / "tests/apps.txt")) as p:
         p.expect("Alpha", selected=True)
+        p.send(b"c")
+        p.expect("Bravo", selected=True)
+        p.send(b"z")
+        p.expect("Alpha", selected=True)
         p.send(b"\x1b[C")
         p.expect("Bravo", selected=True)
-        p.send(b"ssssss")
+        p.send(b"xxxxxx")
         p.expect("Tango", selected=True)
-        p.send(b"vw")
+        p.send(b"vf")
         p.expect("Sierra", selected=True)
         p.expect("[LIST]", selected=True)
         p.send(b"\x1b")
@@ -229,6 +233,30 @@ def test_apps():
         p.resize(90, 30)
         p.expect("Apps", selected=True)
         p.exit_with(b"\x03", 130)
+
+
+def test_themes():
+    with tempfile.TemporaryDirectory(dir=ROOT) as temporary:
+        root = Path(temporary)
+        config = root / "cardputer-zero-ui/config.ini"
+        config.parent.mkdir()
+        config.write_text("[navigation]\nstart_screen=settings\n")
+        for columns, lines, term in ((63, 20, "linux"), (64, 21, "xterm")):
+            with terminal(columns, lines, term=term, config_home=root, state_home=root) as p:
+                p.expect("Theme")
+                p.expect("Default")
+                p.send(b"xxxxc")
+                p.expect("Amber")
+                assert b"\x1b[0;33;40;1m" in p.output
+                p.exit_with(b"q")
+            assert (root / "cardputer-zero-ui/theme").read_text() == "Amber\n"
+            with terminal(columns, lines, term=term, config_home=root, state_home=root) as p:
+                p.expect("Amber")
+                assert b"\x1b[0;33;40;1m" in p.output
+                p.send(b"xxxxz")
+                p.expect("Default")
+                assert b"\x1b[0;32;40;1m" in p.output
+                p.exit_with(b"q")
 
 
 def test_config():
@@ -245,7 +273,7 @@ def test_config():
         config = Path(temp) / "config.ini"
         config.write_text("[display]\nforeground=yellow\nclock=12h\n"
                           "[navigation]\napps_view=list\ndefault_item=files\n"
-                          "[keys]\nup=k\ndown=j\nview=x\nquit=z\n"
+                          "[keys]\nup=k\ndown=j\nleft=a\nview=x\nquit=z\n"
                           "[labels]\napps=Library\n", encoding="ascii")
         with terminal(63, 20, "--config", str(config), "--demo", "home") as p:
             p.expect("Files", selected=True)
@@ -261,7 +289,7 @@ def test_config():
             assert p.process.wait(timeout=3) == 0
             p.check_restored()
 
-        config.write_text("[keys]\nup=s\n", encoding="ascii")
+        config.write_text("[keys]\nup=x\n", encoding="ascii")
         result = subprocess.run([ENTRY, "--config", config], capture_output=True,
                                 text=True, check=False)
         assert result.returncode == 1 and "distinct lowercase" in result.stderr
@@ -311,10 +339,10 @@ def test_timeout():
 
                 p.send(b"\t\rq")
                 p.expect("[LIST]", selected=True)
-                p.send(b"bw\rww")
+                p.send(b"bf\rff")
                 p.expect("Screen timeout", selected=True)
                 p.expect("1 s", selected=True)
-                p.send(b"a")
+                p.send(b"z")
                 p.expect("Off", selected=True)
                 assert p.read(1.2) == 0
                 p.exit_with(b"q")
@@ -325,18 +353,19 @@ def test_timeout():
             with terminal(cols, lines, **settings) as p:
                 p.expect("Apps", selected=True)
                 assert p.read(1.2) == 0
-                p.send(b"w\rww")
+                p.send(b"f\rff")
+                p.expect("Screen timeout", selected=True)
                 p.expect("Off", selected=True)
-                p.send(b"d")
+                p.send(b"c")
                 p.expect("15 s", selected=True)
                 p.exit_with(b"q")
             assert state.read_text(encoding="ascii") == "15\n"
 
             with terminal(cols, lines, "--config", str(config), **settings) as p:
                 p.expect("Apps", selected=True)
-                p.send(b"w\rww")
+                p.send(b"f\rff")
                 p.expect("1 s (config)", selected=True)
-                p.send(b"d")
+                p.send(b"c")
                 wait_blank(p)
                 p.process.terminate()
                 assert p.process.wait(timeout=3) == 0
@@ -400,10 +429,10 @@ def test_gestures():
                 p.expect("Tab then Enter")
                 p.send(b"\t\r")
                 p.expect("[GRID]", selected=True)
-                p.send(b"bw\rww")
+                p.send(b"bf\rff")
                 p.expect("Lock timeout", selected=True)
                 p.expect("1 s", selected=True)
-                p.send(b"a")
+                p.send(b"z")
                 p.expect("Off", selected=True)
                 p.exit_with(b"q")
 
@@ -436,20 +465,20 @@ def test_signout():
             config.write_text("[display]\ntimeout_seconds=0\n[navigation]\nstart_screen=settings\n")
             with terminal(cols, lines, **managed) as p:
                 p.expect("Sign-out timeout")
-                p.send(b"w")
+                p.send(b"f")
                 p.expect("Off", selected=True)
                 p.send(b"l")
                 p.expect("Tab then Enter")
                 p.send(b"\t\r")
                 p.expect("Sign-out timeout", selected=True)
-                p.send(b"d")
+                p.send(b"c")
                 p.expect("2 min", selected=True)
                 p.exit_with(b"q")
             signout_path = state_home / "cardputer-zero-ui" / "signout-timeout"
             assert signout_path.read_text() == "120\n"
             with terminal(cols, lines, **managed) as p:
                 p.expect("Sign-out timeout")
-                p.send(b"w")
+                p.send(b"f")
                 p.expect("2 min", selected=True)
                 p.exit_with(b"q")
 
@@ -548,6 +577,7 @@ if __name__ == "__main__":
         test_home()
         test_apps()
         test_config()
+        test_themes()
         test_timeout()
         test_gestures()
         test_signout()
