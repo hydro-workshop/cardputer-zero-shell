@@ -1,5 +1,5 @@
 use crate::{Config, Key, Screen, files::Files, wifi::Wifi};
-use std::{fs::{self, DirBuilder, File, OpenOptions}, io::{self, Write}, os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+use std::{borrow::Cow, fs::{self, DirBuilder, File, OpenOptions}, io::{self, Write}, os::unix::fs::{DirBuilderExt, OpenOptionsExt},
           path::{Path, PathBuf}, time::Instant};
 
 pub const TIMEOUTS: [&[u64]; 3] = [&[0, 15, 30, 60, 120, 300], &[0, 5, 10, 15, 30, 60, 120],
@@ -12,6 +12,20 @@ const SETTINGS: [&str; 8] = ["Apps view", "Clock", "Home / lock status", "Bright
 fn delta(key: Key) -> isize { isize::from(key == Key::Down) - isize::from(key == Key::Up) }
 fn cycle(index: usize, shift: isize, len: usize) -> usize { (index as isize + shift).rem_euclid(len as isize) as usize }
 pub fn grid(width: usize) -> usize { if width >= 54 { 3 } else { 2 } }
+pub fn app_start(selected: usize, count: usize, columns: usize, visible: usize) -> usize {
+    (selected / columns).saturating_sub(visible / 2).min(count.div_ceil(columns).saturating_sub(visible)) * columns
+}
+
+pub fn app_label(name: &str, columns: usize) -> Cow<'_, str> {
+    let mut label = if name.bytes().all(|byte| (32..=126).contains(&byte)) { Cow::Borrowed(name) }
+        else { Cow::Owned(name.chars().map(|ch| if ch.is_ascii_graphic() || ch == ' ' { ch } else { '?' }).collect()) };
+    if label.len() > columns {
+        label.to_mut().truncate(columns.saturating_sub(3));
+        label.to_mut().push_str(&"..."[..columns.min(3)]);
+    }
+    label
+}
+
 fn on(value: bool) -> &'static str { if value { "On" } else { "Off" } }
 
 pub struct State {

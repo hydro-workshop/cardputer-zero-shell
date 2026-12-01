@@ -137,6 +137,107 @@ def bitmap_matches(frame, text, x, y, font, scale=1):
     return True
 
 
+def verify_apps(rust, fixture_binary, work):
+    font = json.loads((HERE / "assets/bitmap.json").read_text())["font"]
+    fixture = work / "apps.txt"
+    long_label = "abcdefghijklmnopqrstuvwxyz123456"
+    names = ["Files", "Terminal", "Notes", "Clock", "Monitor", long_label]
+    names += [f"App {n:02}" for n in range(7, 21)]
+    fixture.write_text("\n".join(names) + "\n")
+    config = work / "apps.ini"
+    config.write_text("[navigation]\nstart_screen=apps\n")
+    list_config = work / "list.ini"
+    list_config.write_text("[navigation]\napps_view=list\n")
+    args = ["--demo", "apps", "--fixture", str(fixture)]
+    png = work / "apps-live.png"
+    snapshots = {}
+    isolated = dict(os.environ, HOME=str(work), XDG_CONFIG_HOME=str(work), XDG_STATE_HOME=str(work))
+    for name, options in (("grid", []), ("list", ["--config", str(list_config)])):
+        path = work / f"apps-{name}.png"
+        subprocess.run([rust, *args, *options, "--snapshot", path], env=isolated, check=True)
+        snapshots[name] = png_rgb(path)
+
+    def capture(ui, keys=None):
+        if keys is not None:
+            ui.send(keys)
+        assert len(ui.receive()) == 8
+        return png_rgb(png)
+
+    def sample(frame, x, y):
+        at = (320 * y + x) * 3
+        return frame[at:at + 3]
+
+    def grid_label(frame, slot, label, scale):
+        x = 5 + (slot % 3) * 102 + (97 - (len(label) * 6 - 1) * scale) // 2
+        y = 63 + (slot // 3) * 59 + (7 * (2 - scale)) // 2
+        assert bitmap_matches(frame, label, x, y, font, scale), (slot, label)
+
+    with Pty(memory_argv(fixture_binary, True, args), work, pixels=True,
+             env_extra={"CZ_TEST_MEMORY_IMAGE": str(png)}) as ui:
+        top = capture(ui)
+        assert top == snapshots["grid"]
+        grid_label(top, 0, "Files", 2)
+        grid_label(top, 5, "abcdefghij...", 1)
+        accent = sample(top, 8, 30)
+        assert accent != sample(top, 12, 30)
+        right = capture(ui, b"c")
+        assert sample(right, 110, 30) == accent != sample(right, 8, 30)
+        bottom = capture(ui, b"x")
+        grid_label(bottom, 4, "Monitor", 1)
+        assert sample(bottom, 110, 89) == accent
+        scrolled = capture(ui, b"x")
+        grid_label(scrolled, 4, "App 08", 2)
+        assert sample(scrolled, 110, 89) == accent
+        assert sample(scrolled, 310, 26) != sample(top, 310, 26)
+        listing = capture(ui, b"v")
+        assert bitmap_matches(listing, long_label, 20, 34, font)
+        assert bitmap_matches(listing, "App 08", 20, 76, font, 2)
+        assert sample(listing, 8, 76) == accent
+        last = capture(ui, b"x" * 20)
+        assert bitmap_matches(last, "App 20", 20, 122, font, 2)
+        assert sample(last, 8, 122) == accent
+        ui.send(b"\r")
+        assert ui.drain() == b"", "Apps demo fixture must remain display-only"
+
+    with Pty(memory_argv(fixture_binary, True, [*args, "--config", str(list_config)]), work, pixels=True,
+             env_extra={"CZ_TEST_MEMORY_IMAGE": str(png)}) as ui:
+        assert capture(ui) == snapshots["list"]
+
+    with Pty([rust, *args, "--renderer", "ansi"], work, size=(40, 14)) as ui:
+        ui.until(b"Files")
+        ui.send(b"cxx")
+        ui.until(b"abcdefghij...")
+        ui.send(b"v")
+        ui.until(long_label.encode())
+
+    # Exercise the installed Files entry and persisted view through both presenters.
+    (work / "Documents").mkdir()
+    real = ["--config", str(config)]
+    with Pty([rust, *real, "--renderer", "ansi"], work) as ui:
+        ui.until(b"[GRID]")
+        ui.send(b"\r")
+        ui.until(b"Documents")
+        ui.send(b"\x1b")
+        ui.until(b"[GRID]")
+        ui.send(b"v")
+        ui.until(b"[LIST]")
+        ui.send(b"\r")
+        ui.until(b"Documents")
+        ui.send(b"\x1b")
+        ui.until(b"[LIST]")
+        ui.send(b"\x1b")
+        ui.until(b"Lock")
+    assert (work / "cardputer-zero-ui/view").read_bytes() == b"list\n"
+    with Pty(memory_argv(fixture_binary, True, real), work, pixels=True,
+             env_extra={"CZ_TEST_MEMORY_IMAGE": str(png)}) as ui:
+        listed = capture(ui)
+        assert bitmap_matches(listed, "Files", 20, 30, font, 2)
+        opened = capture(ui, b"\r")
+        assert any(bitmap_matches(opened, "[+] Documents", 3, 36 + 10 * row, font) for row in range(11))
+        assert capture(ui, b"\x1b") == listed
+        assert capture(ui, b"\x1b") != listed
+
+
 def verify_settings(rust, fixture_binary, work):
     snapshots = {}
     isolated = dict(os.environ, HOME=str(work), XDG_CONFIG_HOME=str(work), XDG_STATE_HOME=str(work))
@@ -327,7 +428,7 @@ def verify(baseline, rust, fixture_binary, work):
     config = work / "custom.ini"
     config.write_text("[display]\nforeground=cyan\nclock=12h\nbright=off\n"
                       "[navigation]\ndefault_item=files\n[labels]\napps=Applications\n")
-    rg = ["home", "apps", "system", "lock", "files"]
+    rg = ["home", "system", "lock", "files"]
     home = work / "fixture-home"
     home.mkdir()
     (home / "docs").mkdir()
@@ -341,10 +442,8 @@ def verify(baseline, rust, fixture_binary, work):
             subprocess.run([rust, "--demo", screen, *args, "--snapshot", native], check=True, env=env)
             assert png_rgb(native) == png_rgb(original), (screen, args)
 
-    fixture = HERE.parents[1] / "tests/apps.txt"
     for size in ((64, 21), (63, 20), (40, 14)):
-        for args in (["--demo", "home"], ["--demo", "apps", "--fixture", str(fixture)],
-                     ["--demo", "files"], ["--demo", "system"], ["--demo", "lock"]):
+        for args in (["--demo", "home"], ["--demo", "files"], ["--demo", "system"], ["--demo", "lock"]):
             frames = []
             for entry in (baseline, rust):
                 with Pty([entry, *args, "--renderer", "ansi"], work, size=size,
@@ -370,8 +469,8 @@ def verify(baseline, rust, fixture_binary, work):
             pty.send(b"?")
             assert pty.drain() == b""
 
-    # Compare unchanged screens against the historical baseline. The new
-    # Settings layout still has to render changes to selection and theme.
+    # Keep historical parity on unchanged screens, including when reached
+    # through the updated Apps screen.
     unchanged = (None, b"\r", b"v", b"\r", b"c", b"c", b"l", b"\t", b"\r", b"z", b"z", b"b", b"b", b"f")
     settings = (b"\r", b"xxxx", b"c")
 
@@ -390,7 +489,8 @@ def verify(baseline, rust, fixture_binary, work):
     before = transitions(baseline, False, unchanged)
     after = transitions(fixture_binary, True, unchanged + settings)
     for index, (left, right) in enumerate(zip(before, after[:len(unchanged)], strict=True)):
-        assert left == right, f"pixel or damage mismatch after transition {index}"
+        if index not in (1, 2, 11):  # Apps grid, list, and Back from Files.
+            assert left == right, f"pixel or damage mismatch after transition {index}"
     for i in range(len(unchanged), len(after)):
         assert after[i - 1][1] != after[i][1], f"Settings failed to redraw after transition {i}"
 
@@ -442,6 +542,9 @@ if __name__ == "__main__":
     baseline, rust, fixture_binary = (Path(arg).resolve() for arg in sys.argv[1:])
     with tempfile.TemporaryDirectory(dir=HERE) as scratch:
         work = Path(scratch)
+        apps_work = work / "apps"
+        apps_work.mkdir()
+        verify_apps(rust, fixture_binary, apps_work)
         settings_work = work / "settings"
         settings_work.mkdir()
         verify_settings(rust, fixture_binary, settings_work)
@@ -449,4 +552,4 @@ if __name__ == "__main__":
         wifi_work.mkdir()
         verify_wifi(rust, fixture_binary, wifi_work)
         verify(baseline, rust, fixture_binary, work)
-    print("Settings scrolling, Wi-Fi fixtures and isolation, pixel and ANSI parity on unchanged screens, fallback and preference round-trip passed")
+    print("Apps navigation, Settings scrolling, Wi-Fi fixtures and isolation, pixel and ANSI parity on unchanged screens, fallback and preference round-trip passed")

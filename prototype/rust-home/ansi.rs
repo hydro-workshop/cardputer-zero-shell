@@ -91,16 +91,21 @@ impl Canvas {
             self.center(self.h / 2 - 2, if cfg.grid { "[ ] [ ] [ ]" } else { "[-]  ------" }, DIM);
             self.center(self.h / 2, "No apps installed", BASE);
         } else {
-            let columns = if cfg.grid { crate::state::grid(self.w) } else { 1 };
-            let cell = self.w / columns;
-            let limit = if cfg.grid { columns * ((self.h - 5) / 2) } else { self.h - 5 };
-            let start = state.app / limit * limit;
-            for (i, name) in state.apps.iter().skip(start).take(limit).enumerate() {
+            use crate::state::{app_label, app_start, grid};
+            let columns = if cfg.grid { grid(self.w) } else { 1 };
+            let cell = (self.w - 3) / columns;
+            let rows = (self.h - 4) / 2;
+            let start = app_start(state.app, state.apps.len(), columns, rows);
+            for (i, name) in state.apps.iter().skip(start).take(columns * rows).enumerate() {
                 let selected = start + i == state.app;
-                self.padded(cell * (i % columns), 3 + (i / columns) * if cfg.grid { 2 } else { 1 },
-                    cell - usize::from(cfg.grid), &format!("{}{name}", if selected { "> " } else { "  " }),
+                let x = 1 + cell * (i % columns);
+                let y = 3 + (i / columns) * 2;
+                let label = app_label(name, cell - 5);
+                self.padded(x, y, cell - 1, &format!(" {} {label}", if selected { ">" } else { " " }),
                     if selected { SELECTED } else { BASE });
             }
+            if start > 0 { self.text(self.w - 1, 3, "^", DIM); }
+            if start + columns * rows < state.apps.len() { self.text(self.w - 1, self.h - 3, "v", DIM); }
         }
         let key = cfg.key(6);
         let mut keys = vec![(&*key, "View"), ("Esc", "Back")];

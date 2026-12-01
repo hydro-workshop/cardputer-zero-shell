@@ -150,34 +150,71 @@ impl Pixel {
             p.rect(2, 20, 316, 1, p.quiet);
         });
     }
+    fn selection_tint(&self) -> u16 {
+        let bg = rgb888(self.bg);
+        let accent = rgb888(self.accent);
+        rgb565(std::array::from_fn(|i| ((u16::from(bg[i]) * 5 + u16::from(accent[i])) / 6) as u8))
+    }
+    fn scroll_rail(&mut self, top: u16, height: u16, first: usize, count: usize, visible: usize) {
+        self.zone(6, [310, top, 2, height], &format!("{first}/{count}"), |p| {
+            if count > visible {
+                let span = usize::from(height);
+                let start = (span * first / count) as u16;
+                let end = (span * (first + visible) / count) as u16;
+                p.rect(310, top, 2, height, p.selection_tint());
+                p.rect(310, top + start, 2, (end - start).max(1), p.quiet);
+            }
+        });
+    }
     fn apps(&mut self, cfg: &Config, f: &Frame<'_>) {
+        use crate::state::{app_label, app_start};
         self.header(&cfg.labels[0], if cfg.grid { "grid" } else { "list" });
-        if f.state.apps.is_empty() {
+        let state = f.state;
+        if state.apps.is_empty() {
             self.zone(0, [2, 24, 316, 123], "empty", |p| {
                 p.spans(149, 62, TERMINAL_ICON, 2, p.quiet);
                 p.center(91, "No apps installed", p.ink, 1);
             });
         } else {
-            let (columns, rows, height) = if cfg.grid { (3, 8, 15) } else { (1, 16, 8) };
-            let limit = columns * rows;
-            let start = f.state.app / limit * limit;
-            let width = 316 / columns as u16;
-            for i in 0..limit {
-                let x = 2 + (i % columns) as u16 * width;
-                let y = 23 + (i / columns) as u16 * height;
-                let name = f.state.apps.get(start + i).map_or("", String::as_str);
-                let selected = start + i == f.state.app;
-                self.zone(i, [x, y, width, height], &format!("{selected}\n{name}"), |p| {
-                    if selected { p.rect(x, y, width - 2, height - 1, p.accent); }
-                    p.text(x + 2, y + if cfg.grid { 4 } else { 0 },
-                        &name[..name.len().min(usize::from((width - 4) / 6))],
-                        if selected { p.bg } else { p.ink }, 1);
+            const TOP: u16 = 26;
+            let (columns, rows, width, height) = if cfg.grid { (3, 2, 102, 59) } else { (1, 5, 296, 23) };
+            let first = app_start(state.app, state.apps.len(), columns, rows);
+            for slot in 0..columns * rows {
+                let x = 5 + (slot % columns) as u16 * width;
+                let y = TOP + (slot / columns) as u16 * height;
+                let name = state.apps.get(first + slot);
+                let selected = first + slot == state.app;
+                let bounds = [x, y, if cfg.grid { width - 5 } else { width }, height];
+                self.zone(slot, bounds, &format!("{selected}\n{}", name.map_or("", String::as_str)), |p| {
+                    let Some(name) = name else { return; };
+                    if selected {
+                        p.rect(x, y + 1, bounds[2], height - 3, p.selection_tint());
+                        p.rect(x + 3, y + 4, 3, height - 8, p.accent);
+                    }
+                    let color = if selected { p.accent } else { p.ink };
+                    if cfg.grid {
+                        let icon = if state.installed { ICONS[1] } else { TERMINAL_ICON };
+                        p.spans(x + (bounds[2] - 33) / 2, y + 7, icon, 3, color);
+                        let room = bounds[2] - 16;
+                        let label = app_label(name, usize::from((room + 1) / 6));
+                        let scale = if Self::width(&label, 2) <= room { 2 } else { 1 };
+                        p.text(x + (bounds[2] - Self::width(&label, scale)) / 2,
+                            y + 37 + 7 * (2 - scale) / 2, &label, color, scale);
+                    } else {
+                        let room = bounds[2] - 29;
+                        let label = app_label(name, usize::from((room + 1) / 6));
+                        let scale = if Self::width(&label, 2) <= room { 2 } else { 1 };
+                        p.text(x + 15, y + (height - 7 * scale) / 2, &label, color, scale);
+                    }
                 });
             }
+            self.scroll_rail(TOP, height * rows as u16, first / columns, state.apps.len().div_ceil(columns), rows);
         }
         let key = cfg.key(6);
-        let mut keys = vec![(&*key, "View"), ("Esc", "Back")];
-        if f.state.installed { keys.insert(0, ("Enter", "Open")); }
+        let mut move_keys = cfg.movement();
+        if cfg.grid { move_keys.push_str(&format!(" {}/{}", cfg.key(2), cfg.key(3))); }
+        let mut keys = vec![(&*move_keys, "Move"), (&*key, "View"), ("Esc", "Back")];
+        if state.installed { keys.insert(1, ("Enter", "Open")); }
         self.footer(&keys, "");
     }
     fn files(&mut self, cfg: &Config, f: &Frame<'_>) {
@@ -231,9 +268,7 @@ impl Pixel {
         let count = values.len();
         let focus = f.state.settings;
         let first = focus.saturating_sub(VISIBLE / 2).min(count.saturating_sub(VISIBLE));
-        let bg = rgb888(self.bg);
-        let accent = rgb888(self.accent);
-        let highlight = rgb565(std::array::from_fn(|i| ((u16::from(bg[i]) * 5 + u16::from(accent[i])) / 6) as u8));
+        let highlight = self.selection_tint();
         for (slot, (label, value)) in values.into_iter().skip(first).take(VISIBLE).enumerate() {
             let y = TOP + slot as u16 * ROW;
             let selected = first + slot == focus;
@@ -253,15 +288,7 @@ impl Pixel {
                 p.right(VALUE_RIGHT, text_y(value_scale), &value, color, value_scale);
             });
         }
-        let track = ROW * VISIBLE as u16;
-        self.zone(6, [310, TOP, 2, track], &format!("{first}/{count}"), |p| {
-            if count > VISIBLE {
-                let start = track * first as u16 / count as u16;
-                let end = track * (first + VISIBLE) as u16 / count as u16;
-                p.rect(310, TOP, 2, track, highlight);
-                p.rect(310, TOP + start, 2, end - start, p.quiet);
-            }
-        });
+        self.scroll_rail(TOP, ROW * VISIBLE as u16, first, count, VISIBLE);
         let notice = &f.state.notice;
         self.zone(10, [2, 143, 316, 8], notice, |p| p.text(5, 144, notice, p.ink, 1));
         let action = if focus + 1 == count { "Open" } else { "Change" };
