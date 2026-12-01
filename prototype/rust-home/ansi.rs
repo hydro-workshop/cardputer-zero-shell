@@ -133,6 +133,21 @@ impl Canvas {
         let keys = crate::file_keys(cfg, preview);
         self.footer(&keys.iter().map(|(k, action)| (&**k, *action)).collect::<Vec<_>>());
     }
+    fn store(&mut self, cfg: &Config, f: &Frame<'_>) {
+        let view = &f.state.store.as_ref().unwrap().view;
+        self.header("Store", "");
+        self.text(1, 2, &view.heading, DIM);
+        for (i, row) in view.rows.iter().take(self.h - 7).enumerate() {
+            let width = self.w - 2;
+            let label = crate::state::app_label(&row.label, width.saturating_sub(row.status.len() + 3));
+            let text = format!(" {label:<n$}{}", row.status, n = width - row.status.len() - 2);
+            self.padded(1, 3 + i, width, &text, if row.selected { SELECTED } else { BASE });
+        }
+        for (i, detail) in view.detail.iter().enumerate() { self.text(1, self.h - 4 + i, detail, DIM); }
+        let movement = cfg.movement();
+        self.footer(&[(&movement, "Move"), ("Enter", "Get"), ("R", "Refresh"), ("Esc", "Back")]);
+    }
+
     fn terminal(&mut self, f: &Frame<'_>) {
         let pane = &f.state.terminal.as_ref().unwrap().view;
         self.header("Terminal", if pane.offset > 0 { "[HISTORY]" } else { "" });
@@ -293,6 +308,7 @@ impl Ansi {
                 Screen::Apps => c.apps(cfg, f),
                 Screen::Files => c.files(cfg, f),
                 Screen::Terminal => c.terminal(f),
+                Screen::Store => c.store(cfg, f),
                 Screen::System => c.system(cfg, f),
                 Screen::Settings => c.settings(cfg, f),
                 Screen::Wifi => c.wifi(cfg, f),

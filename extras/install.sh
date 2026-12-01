@@ -12,7 +12,7 @@ Usage: extras/install.sh --root PATH [--build-dir PATH] [--staging]
        extras/install.sh --root PATH --build-dir PATH --update-bootstrap
 Root is required. Pass / explicitly for the live machine.
 --staging assembles a non-live package tree with the caller's ownership.
---stock-bundles adds both separately signed official app bundles.
+--stock-bundles adds all three separately signed official app bundles.
 --update-bootstrap installs only the updater and UI on a mounted 1.0-alpha root.
 Optional access rules are off by default. An existing stock Cardputer rule
 is migrated when it still calls the retired Python panel helper.
@@ -169,7 +169,7 @@ appstage=
 cleanup() {
     if [ -n "$temp" ]; then rm -f -- "$temp"; fi
     if [ -n "$appstage" ]; then
-        rm -f -- "$appstage/cardputer-zero-files" "$appstage/cardputer-zero-terminal"
+        rm -f -- "$appstage/cardputer-zero-files" "$appstage/cardputer-zero-terminal" "$appstage/cardputer-zero-store"
         rmdir -- "$appstage"
     fi
 }
@@ -265,7 +265,7 @@ PYVERIFY
 fi
 inspect_dirs "$appdir" create
 if [ -n "$appstage" ]; then
-    for app in cardputer-zero-files cardputer-zero-terminal; do
+    for app in cardputer-zero-files cardputer-zero-terminal cardputer-zero-store; do
         # Preserve independently installed versions. The app helper owns updates.
         [ ! -L "$root/$appdir/$app" ] || die "symbolic-link stock app $app"
         [ ! -e "$root/$appdir/$app" ] || [ -f "$root/$appdir/$app" ] || die "invalid stock app $app"
@@ -275,6 +275,7 @@ if [ -n "$appstage" ]; then
     done
 fi
 put "$repo/bin/cardputer-zero-ui-app" usr/local/bin/cardputer-zero-ui-app 755
+put "$repo/bin/cardputer-zero-store" usr/local/bin/cardputer-zero-store 755
 put "$build/cardputer-zero-ui-process" usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-process 755
 put "$build/cardputer-zero-ui-panel-policy" usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-panel-policy 755
 put "$repo/bin/cardputer-zero-ui-stop" usr/local/bin/cardputer-zero-ui-stop 755

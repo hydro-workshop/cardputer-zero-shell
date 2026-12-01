@@ -30,6 +30,7 @@ mkdir -- "$package"
 cp -- VERSION README.md UPDATES.md "$package"
 if [ -f bin/cardputer-zero-ui-app ]; then
     install -D -m 755 bin/cardputer-zero-ui-app "$package/bin/cardputer-zero-ui-app"
+    install -D -m 755 bin/cardputer-zero-store "$package/bin/cardputer-zero-store"
     install -D -m 644 docs/apps.md "$package/docs/apps.md"
 fi
 if [ -n "$stock" ]; then

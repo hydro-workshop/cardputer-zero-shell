@@ -7,6 +7,7 @@ mod fbdev;
 mod files;
 mod app;
 mod terminal;
+mod store;
 mod state;
 mod gesture;
 mod png;
@@ -24,7 +25,7 @@ const COLORS: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta",
 const ITEMS: [&str; 4] = ["apps", "files", "system", "settings"];
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Screen { Home, Apps, Files, Terminal, System, Settings, Wifi, Updates, Lock(bool), Sleep }
+enum Screen { Home, Apps, Files, Terminal, Store, System, Settings, Wifi, Updates, Lock(bool), Sleep }
 impl Screen {
     fn parse(name: &str) -> io::Result<Self> {
         match name {
@@ -198,6 +199,10 @@ impl<'a> Frame<'a> {
         if let Some(pane) = state.terminal.as_mut().filter(|_| state.screen == Screen::Terminal) {
             if pixels { pane.viewport(52, 15); }
             else if size.0 >= 40 && size.1 >= 14 { pane.viewport(size.0.min(64), (size.1 - 4).min(16)); }
+        }
+        if let Some(pane) = state.store.as_mut().filter(|_| state.screen == Screen::Store) {
+            if pixels { pane.viewport(49, pixel::LIST_VISIBLE); }
+            else if size.0 >= 40 && size.1 >= 14 { pane.viewport(size.0.min(64) - 2, (size.1 - 7).min(14)); }
         }
         let files = state.files.as_ref().filter(|_| show_files).map(|file| &file.view);
         let wifi = (state.screen == Screen::Wifi && (pixels || (size.0 >= 40 && size.1 >= 14)))
@@ -399,6 +404,9 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
             if let Some(pane) = &mut state.terminal {
                 if !pane.pump() { state.close_terminal(); }
             }
+            if let Some(pane) = &mut state.store {
+                if !pane.pump() { state.close_store(); }
+            }
             if state.wifi.busy() { deadlines.push(now + Duration::from_millis(100)); }
             let signout_due = (managed && cfg.timeouts[2] != 0)
                 .then(|| state.last_session + Duration::from_secs(cfg.timeouts[2]));
@@ -461,11 +469,13 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
             }
             deadlines.extend(state.files.as_ref().and_then(files::Files::deadline));
             deadlines.extend(state.terminal.as_ref().and_then(terminal::Terminal::deadline));
+            deadlines.extend(state.store.as_ref().and_then(store::Store::deadline));
+            let store_fd = state.store.as_ref().map_or(-1, store::Store::fd);
             let gesture_fd = gesture.as_ref().map_or(-1, |watch| watch.fd());
             let files_fd = state.files.as_ref().map_or(-1, files::Files::fd);
             let terminal_fd = state.terminal.as_ref().map_or(-1, terminal::Terminal::fd);
-            let [keystroke, notification, hold, update_done, _, _] = linux::wait(
-                [if active { 0 } else { -1 }, signals.fd(), gesture_fd, state.updates.fd(), files_fd, terminal_fd],
+            let [keystroke, notification, hold, update_done, _, _, _] = linux::wait(
+                [if active { 0 } else { -1 }, signals.fd(), gesture_fd, state.updates.fd(), files_fd, terminal_fd, store_fd],
                 deadlines.into_iter().min())?;
             if update_done { state.updates.complete(); }
             let mut buffer = [0_u8; 128];

@@ -246,6 +246,25 @@ impl Pixel {
         if state.installed { keys.insert(1, ("Enter", "Open")); }
         self.footer(&keys, "");
     }
+    fn store(&mut self, cfg: &Config, f: &Frame<'_>) {
+        let view = &f.state.store.as_ref().unwrap().view;
+        self.header("Store", "");
+        self.zone(11, [2, 22, 316, 10], &view.heading, |p| p.text(LIST_LABEL_X, 23, &view.heading, p.quiet, 1));
+        const TOP: u16 = 32;
+        const ROW: u16 = 25;
+        for slot in 0..LIST_VISIBLE {
+            let (label, status, selected) = view.rows.get(slot)
+                .map_or(("", "", false), |row| (row.label.as_str(), row.status.as_str(), row.selected));
+            self.list_row(slot, TOP + slot as u16 * ROW, ROW, label, status, selected);
+        }
+        self.scroll_rail(TOP, ROW * LIST_VISIBLE as u16, view.first, view.count, LIST_VISIBLE);
+        for (i, detail) in view.detail.iter().enumerate() {
+            let y = 133 + i as u16 * 9;
+            self.zone(12 + i, [2, y, 316, 9], detail, |p| p.text(3, y, detail, p.quiet, 1));
+        }
+        self.footer(&[(&cfg.movement(), "Move"), ("Enter", "Get"), ("R", "Refresh"), ("Esc", "Back")], "");
+    }
+
     fn terminal(&mut self, f: &Frame<'_>) {
         let pane = &f.state.terminal.as_ref().unwrap().view;
         self.header("Terminal", if pane.offset > 0 { "History" } else { "" });
@@ -428,6 +447,7 @@ impl Pixel {
             Screen::Apps => self.apps(cfg, frame),
             Screen::Files => self.files(cfg, frame),
             Screen::Terminal => self.terminal(frame),
+            Screen::Store => self.store(cfg, frame),
             Screen::System => self.system(cfg, frame),
             Screen::Settings => self.settings(cfg, frame),
             Screen::Wifi => self.wifi(cfg, frame),

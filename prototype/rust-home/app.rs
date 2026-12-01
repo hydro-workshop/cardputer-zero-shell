@@ -16,10 +16,10 @@ unsafe extern "C" {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum App { Files, Terminal }
+pub enum App { Files, Terminal, Store }
 
 impl App {
-    fn id(self) -> &'static str { match self { Self::Files => "files", Self::Terminal => "terminal" } }
+    fn id(self) -> &'static str { match self { Self::Files => "files", Self::Terminal => "terminal", Self::Store => "store" } }
     fn executable(self) -> PathBuf {
         #[cfg(cz_test)]
         if let Some(path) = std::env::var_os("CZ_TEST_APPS_DIR") {
@@ -92,7 +92,7 @@ impl Pane {
 
     pub fn send(&mut self, packet: &[u8]) -> Result<(), &'static str> {
         if packet.len() <= 256 && self.link.write(packet).ok() == Some(packet.len()) {
-            if self.app == App::Files || packet.first() == Some(&b'V') {
+            if self.app != App::Terminal || packet.first() == Some(&b'V') {
                 self.waiting_for_frame = true;
                 self.deadline = Some(Instant::now() + Duration::from_secs(2));
             }

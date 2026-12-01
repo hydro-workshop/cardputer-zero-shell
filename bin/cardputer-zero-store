@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/local/libexec/cardputer-zero-ui/apps/cardputer-zero-store "$@"

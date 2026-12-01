@@ -15,6 +15,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 support = runpy.run_path(str(Path(__file__).with_name("cardputer-zero-ui-update")))
 require = support["require"]
@@ -24,7 +25,7 @@ put = support["put"]
 sync_dir = support["sync_dir"]
 trusted_dir = support["trusted_dir"]
 label_of = support["label_of"]
-IDS = ("files", "terminal")
+IDS = ("files", "terminal", "store")
 TARGET = "aarch64-linux-gnu"
 LIMIT = 8 * 1024 * 1024
 APPS = Path("usr/local/libexec/cardputer-zero-ui/apps")
@@ -90,7 +91,7 @@ def current(path, app, owner):
     return data, binary_version(app, data)
 
 
-def promote(action, app, payload, directory, root, owner, confirm, restore):
+def promote(action, app, payload, directory, root, owner, confirm, restore, before_replace=lambda: None):
     trusted_dir(directory, root, owner)
     dest = directory / f"cardputer-zero-{app}"
     previous = directory / f".{dest.name}.previous"
@@ -136,9 +137,15 @@ def promote(action, app, payload, directory, root, owner, confirm, restore):
                 with replacement.open("rb") as stream:
                     os.fsync(stream.fileno())
             sync_dir(work)
+            before_replace()
             if old_exists:
                 os.link(dest, pending, follow_symlinks=False)
                 sync_dir(directory)
+            try:
+                before_replace()
+            except (support["UpdateError"], OSError, subprocess.SubprocessError):
+                recover()
+                raise
             os.replace(replacement, dest)
             sync_dir(directory)
             recover()
@@ -147,12 +154,35 @@ def promote(action, app, payload, directory, root, owner, confirm, restore):
         os.close(fd)
 
 
+def store_window(text):
+    match = re.fullmatch(r"([0-9]{1,12}):([0-9]{1,12}):([0-9]{1,20})", text)
+    require(match is not None, "Invalid Store installation window")
+    checked, expires, deadline = map(int, match.groups())
+    require(0 < expires - checked <= 7 * 86400, "Invalid Store installation window")
+    return checked, expires, deadline
+
+
+def require_store_window(window, check_sync=False):
+    if check_sync:
+        result = subprocess.run(["/usr/bin/timedatectl", "show", "--property=NTPSynchronized", "--value"],
+                                env=support["ENV"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=2, check=True)
+        require(result.stdout.strip() == b"yes", "Store clock is not synchronized")
+    checked, expires, deadline = window
+    require(checked <= time.time() < expires
+            and time.clock_gettime_ns(time.CLOCK_BOOTTIME) < deadline, "Store approval expired")
+
+
 def cli():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("manifest", "verify", "install", "rollback"))
     parser.add_argument("app", choices=IDS)
     parser.add_argument("input", nargs="?", type=Path)
+    parser.add_argument("--store-window", type=store_window)
     args = parser.parse_args()
+    require(args.store_window is None or args.action == "install", "Store window requires install")
+    if args.store_window is not None:
+        require_store_window(args.store_window, check_sync=True)
     uid = os.geteuid()
     app = args.app
     require((args.input is None) == (args.action == "rollback"), "Specify a binary or bundle directory")
@@ -186,9 +216,16 @@ def cli():
     def confirm(action, old, new):
         print(f"Current {app} {old}. Proposed {app} {new}.")
         print(f"Type {action} to continue: ", end="", flush=True)
-        return sys.stdin.readline(40).strip() == action
+        approved = sys.stdin.readline(40).strip() == action
+        if approved and args.store_window is not None:
+            require_store_window(args.store_window, check_sync=True)
+        return approved
 
-    result = promote(args.action, app, payload, root / APPS, root, 0, confirm, restore)
+    def before_replace():
+        if args.store_window is not None:
+            require_store_window(args.store_window)
+
+    result = promote(args.action, app, payload, root / APPS, root, 0, confirm, restore, before_replace)
     if result:
         print(f"{app} {result}")
 

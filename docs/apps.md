@@ -1,12 +1,12 @@
 # Stock applications
 
 The Shell owns the LCD, ANSI canvas, theme, launcher, and keyboard focus.
-Files and Terminal run in separate processes with the signed-in user's
+Files, Terminal and Store run in separate processes with the signed-in user's
 permissions. They can access that user's data. Process separation isolates
 the Shell from app exits and invalid frames. It provides no filesystem sandbox.
-The launcher only resolves its two fixed official IDs in
+The launcher only resolves its three fixed official IDs in
 `/usr/local/libexec/cardputer-zero-ui/apps`, with root-owned executables and
-directories. Store and third-party installation are outside this release.
+directories. Store presents the official signed catalogue and stages packages for explicit administrator approval.
 
 ## Build and package
 
@@ -14,13 +14,13 @@ directories. Store and third-party installation are outside this release.
 2. Build each sibling project with `./build.sh /absolute/path/to/bundles`.
    Files needs rustc and the system linker. Terminal needs a C compiler and
    libc headers. Its build checks and links libvterm 0.3.3 and emits an
-   upstream license file. The handheld uses the resulting ELF files.
+   upstream license file. The handheld uses the resulting ELF files. Store embeds its Python application in an AArch64 ELF and uses the system Python, curl and OpenSSL runtimes.
 3. For each app, generate its canonical manifest and have the authorized
    offline signer sign those exact bytes with the official Ed25519 release
    key. The Shell updater and app helper share the public pin and use
    distinct manifest formats. A Shell artifact cannot authorize an app.
 
-       app=files                              # repeat with terminal
+       app=files                              # repeat with terminal and store
        name=cardputer-zero-$app
        bin/cardputer-zero-ui-app manifest "$app" "bundles/$name" >"bundles/$name.manifest"
        openssl pkeyutl -sign -rawin -inkey /path/to/authorized.key \
@@ -32,15 +32,15 @@ directories. Store and third-party installation are outside this release.
    its `VERSION` in `MAJOR.MINOR-alpha` format. Increment it when releasing
    a new binary. Include the libvterm license with Terminal distribution.
 4. Use the full Shell installer with `--stock-bundles /absolute/bundles` to
-   ship both official apps, including when bootstrapping an existing card.
+   ship all three official apps, including when bootstrapping an existing card.
    Compile everything and assemble a disposable package tree first with
    `extras/install.sh --root /path/to/staging --staging --stock-bundles /absolute/bundles`.
-   OpenSSL is needed to verify both bundles. A Shell-only update preserves
+   OpenSSL is needed to verify all three bundles. A Shell-only update preserves
    previously installed apps. The first app-capable Shell needs a full
-   installation with stock bundles to populate Files and Terminal.
+   installation with stock bundles to populate Files, Terminal and Store.
    Pass the signed bundle directory as the third argument to
    `extras/release.sh COMMIT OUTPUT STOCK_BUNDLE_DIRECTORY` to prebundle
-   both apps. The full package installer picks up this directory automatically.
+   all three apps. The full package installer picks up this directory automatically.
 
 ## Update one app
 
@@ -60,12 +60,13 @@ older version. The helper keeps one previous executable per app. Open app
 processes continue using their current binary until closed. No network runs
 through the administrator helper.
 
-A future stock Store can call the helper's unprivileged
-`verify <app-id> <bundle-directory>` interface to check downloaded files.
-It can present the verified app and request that the user confirm installation
-through the same fixed administrator interface. The Store has no package
-execution channel. New official IDs require an explicit Shell and installer
-registration before their packages can be accepted.
+Store downloads and verifies in the normal user session. After it displays a
+verified download, open tty2 as the same user and run
+`cardputer-zero-store --install <app-id>`. That command rechecks current
+catalogue metadata and the package, then calls the fixed system installer with
+the usual sudo authentication and typed confirmation. The installer checks the
+approval window before replacing the application. Store catalogue trust is
+provisioned separately through the trusted system image or authorized setup.
 
 ## Terminal controls
 
@@ -92,6 +93,12 @@ versions and malformed display frames close that pane's connection.
   and `S+|S-` to page scrollback. Frames have header
   `T <cursor-row> <cursor-column> <history-offset>`, then a rectangular
   character grid. Coordinates are zero-based or both `-1` for no cursor.
+
+- Store receives `V <width> <rows>` for 15–64 columns and 1–14 rows and
+  `K <u|d|e|r|b>` for movement, download, refresh and close. Frames start
+  with `S <first> <total>`, then a status line, two detail lines and selected
+  rows in the form `<0|1><label>|<status>`. Split rows at the final pipe.
+  Store can also send frames asynchronously when I/O finishes.
 
 New incompatible messages need a new protocol number. App version changes
 within protocol 1 should preserve these wire formats.
