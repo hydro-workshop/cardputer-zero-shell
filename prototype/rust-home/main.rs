@@ -16,6 +16,7 @@ use status::{Status, invalid};
 use std::{env, fs, io::{self, IsTerminal, Write}, path::{Path, PathBuf},
           time::{Duration, Instant}};
 
+const VERSION: &str = include_str!("../../VERSION");
 const COLORS: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
 const ITEMS: [&str; 4] = ["apps", "files", "system", "settings"];
 
@@ -276,8 +277,12 @@ impl Options {
         let mut args = env::args().skip(1);
         let mut opts = Self::default();
         while let Some(arg) = args.next() {
+            if arg == "--version" {
+                println!("cardputer-zero-ui {}", VERSION.trim());
+                std::process::exit(0);
+            }
             if arg == "--help" || arg == "-h" {
-                println!("usage: cardputer-zero-ui [--config FILE] [--demo home|apps|files|system|settings|wifi|lock] [--fixture FILE] [--renderer ansi|pixel] [--snapshot PNG]");
+                println!("usage: cardputer-zero-ui [--version] [--config FILE] [--demo home|apps|files|system|settings|wifi|lock] [--fixture FILE] [--renderer ansi|pixel] [--snapshot PNG]");
                 std::process::exit(0);
             }
             let (name, value) = if let Some((name, value)) = arg.split_once('=') {

@@ -68,6 +68,14 @@ def exercise(work, build):
     clean.mkdir()
     install(clean, build)
     manifest = verify(clean, build)
+    # The installed executable prints its embedded version before reading
+    # the default config or checking for an interactive terminal.
+    config = seed(work, "version-config/cardputer-zero-ui/config.ini", b"invalid config\n")
+    env = dict(os.environ, XDG_CONFIG_HOME=str(config.parent.parent), TERM="dumb")
+    result = subprocess.run([clean / "usr/local/bin/cardputer-zero-ui", "--version"],
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=5)
+    version = (ROOT / "VERSION").read_text(encoding="ascii").strip()
+    assert (result.returncode, result.stdout, result.stderr) == (0, f"cardputer-zero-ui {version}\n", ""), result
     assert not (clean / "etc/udev").exists()
     inodes = [(clean / path).stat().st_ino for _, path, _ in manifest]
     install(clean, build)

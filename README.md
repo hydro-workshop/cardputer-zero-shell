@@ -39,6 +39,17 @@ By default the unlocked UI blanks after 60 seconds of inactivity. Press any key 
 
 This is a password-free privacy screen inside an already authenticated session. To require account credentials again, press **L**, then **Shift+S** from the lock screen, and confirm with a separate **Enter**. This restores the display and ends the managed tty1 login shell. Stock agetty and Fedora PAM handle signing in again. While blanked, the app displays black, hides the cursor, and stops refreshing status and the clock. The console driver controls the physical backlight. Backlight behavior and battery savings require hardware measurement.
 
+## Versioning
+
+Run `cardputer-zero-ui --version` to print the installed version and exit.
+The build embeds the value from [VERSION](VERSION). Update that file when
+bumping the UI version.
+
+Versions use `MAJOR.MINOR`. Bump `MINOR` for smaller changes, such as
+`1.0` to `1.1`. For larger changes, bump `MAJOR` and reset `MINOR` to
+zero, such as `1.1` to `2.0`. The `-alpha` suffix marks an early
+prerelease.
+
 ## Browse and read files
 
 Open **Files** from Home, or select **Files** in the Apps grid or list and press Enter. Browsing starts in your home directory. Use **F/X** or Up/Down to select, **C** or Enter to open, and **Z** or Left to go up a directory. In a text preview, **F/X** scrolls and **Z** or **Esc** returns to the listing. From the listing, **Esc** returns to the launcher screen you came from.
