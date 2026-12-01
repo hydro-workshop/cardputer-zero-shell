@@ -38,14 +38,14 @@ fn network(interface: &str) -> String {
     }).collect::<String>().trim().to_owned()
 }
 
-pub struct Status { pub battery: String, wifi: &'static str, network: String, pub signal: String }
+pub struct Status { pub battery: String, pub wifi: &'static str, network: String, pub signal: String, pub uptime: String }
 impl Status {
     pub fn demo() -> Self {
         Self { battery: "78%".to_owned(), wifi: "Connected", network: "Workshop WiFi".to_owned(),
-               signal: "-54 dBm".to_owned() }
+               signal: "-54 dBm".to_owned(), uptime: "2h 14m".to_owned() }
     }
     pub fn unknown() -> Self {
-        Self { battery: "--".to_owned(), wifi: "--", network: String::new(), signal: String::new() }
+        Self { battery: "--".to_owned(), wifi: "--", network: String::new(), signal: String::new(), uptime: "--".to_owned() }
     }
     pub fn collect() -> Self {
         let mut status = Self::unknown();
@@ -57,7 +57,7 @@ impl Status {
                 capacity.bytes().all(|b| b.is_ascii_digit()) {
                 status.battery = format!("{capacity}%");
                 // The baseline also queries charging and uptime in the common collector.
-                let _ = value(path.join("status"));
+                if value(path.join("status")) == "Charging" { status.battery.push_str(" +"); }
                 break;
             }
         }
@@ -89,9 +89,15 @@ impl Status {
             }
             if carrier == "0" || value(path.join("operstate")) == "down" { status.wifi = "Offline"; }
         }
-        let _ = value("/proc/uptime");
+        if let Some(minutes) = value("/proc/uptime").split_whitespace().next()
+            .and_then(|raw| raw.parse::<f64>().ok()).map(|sec| sec as u64 / 60) {
+            let (days, hours, mins) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
+            status.uptime = if days == 0 { format!("{hours}h {mins:02}m") }
+                            else { format!("{days}d {hours}h {mins:02}m") };
+        }
         status
     }
+    pub fn battery_percent(&self) -> &str { self.battery.strip_suffix(" +").unwrap_or(&self.battery) }
     pub fn name(&self, width: usize) -> String {
         let name = if self.network.is_empty() { self.wifi } else { &self.network };
         if name.len() <= width { name.to_owned() }

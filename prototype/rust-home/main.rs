@@ -3,6 +3,12 @@ mod linux;
 mod pixel;
 mod status;
 mod kms;
+mod fbdev;
+mod files;
+mod state;
+mod gesture;
+mod png;
+use state::{State, TIMEOUTS, TIMEOUT_FILES, THEMES};
 
 use status::{Status, invalid};
 use std::{env, fs, io::{self, IsTerminal, Write}, os::fd::FromRawFd, path::{Path, PathBuf},
@@ -12,23 +18,38 @@ const COLORS: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta",
 const ITEMS: [&str; 4] = ["apps", "files", "system", "settings"];
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Screen { Home, Scope(usize), Lock(bool), Sleep }
+enum Screen { Home, Apps, Files, System, Settings, Lock(bool), Sleep }
+impl Screen {
+    fn parse(name: &str) -> io::Result<Self> {
+        match name {
+            "home" => Ok(Self::Home), "apps" => Ok(Self::Apps), "files" => Ok(Self::Files),
+            "system" => Ok(Self::System), "settings" => Ok(Self::Settings), "lock" => Ok(Self::Lock(false)),
+            _ => Err(invalid(format!("unsupported screen {name}"))),
+        }
+    }
+}
 
+#[derive(Clone)]
 struct Config {
     fg: usize, bg: usize, bright: bool, visible: bool, twelve: bool, pixel: bool,
-    refresh: u64, idle: u64, lock_idle: u64, selected: usize,
-    labels: [String; 4], keys: [u8; 6],
+    refresh: u64, timeouts: [u64; 3], fixed: [bool; 3], selected: usize,
+    labels: [String; 4], keys: [u8; 7], grid: bool, start: Screen,
+    base: (usize, usize), theme: usize,
 }
 impl Default for Config {
     fn default() -> Self {
         Self { fg: 2, bg: 0, bright: true, visible: true, twelve: false, pixel: false,
-               refresh: 30, idle: 60, lock_idle: 10, selected: 0,
-               labels: ["Apps", "Files", "System", "Settings"].map(str::to_owned), keys: *b"fxzcbl" }
+               refresh: 30, timeouts: [60, 10, 0], fixed: [false; 3], selected: 0,
+               labels: ["Apps", "Files", "System", "Settings"].map(str::to_owned), keys: *b"fxzcblv",
+               grid: true, start: Screen::Home, base: (2, 0), theme: 0 }
     }
+}
+fn home_dir() -> PathBuf {
+    env::var_os("HOME").map(PathBuf::from).unwrap_or_else(linux::passwd_home)
 }
 fn xdg(name: &str, default: &str) -> PathBuf {
     env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute())
-        .unwrap_or_else(|| PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(default))
+        .unwrap_or_else(|| home_dir().join(default))
         .join("cardputer-zero-ui")
 }
 fn flag(value: &str) -> io::Result<bool> {
@@ -43,6 +64,12 @@ fn number(value: &str, floor: u64) -> io::Result<u64> {
         .ok_or_else(|| invalid(format!("timeout or refresh out of range: {value}")))
 }
 impl Config {
+    fn set_theme(&mut self, theme: usize) {
+        self.theme = theme;
+        (self.fg, self.bg) = [self.base, (3, 0), (6, 0), (7, 0)][theme];
+    }
+
+    fn key(&self, i: usize) -> String { char::from(self.keys[i]).into() }
     fn movement(&self) -> String { format!("{}/{}", char::from(self.keys[0]), char::from(self.keys[1])) }
     fn lock_key(&self) -> String { char::from(self.keys[5]).into() }
 
@@ -55,16 +82,20 @@ impl Config {
         };
         let mut cfg = Self::default();
         let mut section = "";
-        let (mut fixed_idle, mut fixed_lock) = (false, false);
+        let mut headers = std::collections::BTreeSet::new();
+        let mut entries = std::collections::BTreeSet::new();
         for line in text.lines().map(str::trim) {
             if line.is_empty() || line.starts_with(['#', ';']) { continue; }
             if let Some(header) = line.strip_prefix('[').and_then(|line| line.strip_suffix(']')) {
+                if !["display", "status", "navigation", "labels", "keys", "session"].contains(&header) ||
+                    !headers.insert(header) { return Err(invalid(format!("invalid config section {header}"))); }
                 section = header;
                 continue;
             }
             let (name, value) = line.split_once('=').ok_or_else(|| invalid("expected config key=value"))?;
             let name = name.trim().to_ascii_lowercase();
             let value = value.trim();
+            if !entries.insert((section, name.clone())) { return Err(invalid("duplicate config option")); }
             match (section, name.as_str()) {
                 ("display", "foreground" | "background") => {
                     let color = COLORS.iter().position(|&color| color == value)
@@ -76,8 +107,13 @@ impl Config {
                     "12h" => true, "24h" => false, _ => return Err(invalid("clock must be 12h or 24h")),
                 },
                 ("display", "renderer") => cfg.pixel = renderer(value)?,
-                ("display", "timeout_seconds") => { cfg.idle = number(value, 0)?; fixed_idle = explicit.is_some(); }
-                ("display", "lock_timeout_seconds") => { cfg.lock_idle = number(value, 0)?; fixed_lock = explicit.is_some(); }
+                ("display", "timeout_seconds" | "lock_timeout_seconds") | ("session", "signout_seconds") => {
+                    let i = match name.as_str() { "timeout_seconds" => 0, "lock_timeout_seconds" => 1, _ => 2 };
+                    cfg.timeouts[i] = number(value, 0)?;
+                    cfg.fixed[i] = explicit.is_some();
+                }
+                ("navigation", "start_screen") => cfg.start = Screen::parse(value)?,
+                ("navigation", "apps_view") => cfg.grid = view(value)?,
                 ("status", "visible") => cfg.visible = flag(value)?,
                 ("status", "refresh_seconds") => cfg.refresh = number(value, 5)?,
                 ("navigation", "default_item") => {
@@ -91,27 +127,25 @@ impl Config {
                     }
                     cfg.labels[index] = value.into();
                 }
-                ("keys", name) if ["up", "down", "left", "right", "back", "lock"].contains(&name) => {
-                    let index = ["up", "down", "left", "right", "back", "lock"].iter().position(|&k| k == name).unwrap();
+                ("keys", name) if ["up", "down", "left", "right", "back", "lock", "view"].contains(&name) => {
+                    let index = ["up", "down", "left", "right", "back", "lock", "view"].iter().position(|&k| k == name).unwrap();
                     match value.as_bytes() {
                         [byte] if byte.is_ascii_lowercase() => cfg.keys[index] = *byte,
                         _ => return Err(invalid("keys require one lowercase ASCII character")),
                     }
                 }
-                _ => {} // Settings outside the Home prototype remain owned by the baseline.
+                ("keys", "quit") => {} // Obsolete binding remains accepted.
+                _ => return Err(invalid(format!("unknown config option {section}.{name}"))),
             }
         }
         if cfg.fg == cfg.bg || cfg.keys.iter().enumerate().any(|(i, k)| cfg.keys[..i].contains(k)) {
             return Err(invalid("foreground/background and input bindings must be distinct"));
         }
+        cfg.base = (cfg.fg, cfg.bg);
         if !demo {
             let state = xdg("XDG_STATE_HOME", ".local/state");
-            match status::value(state.join("theme")).as_str() {
-                "Amber" => (cfg.fg, cfg.bg) = (3, 0),
-                "Ice" => (cfg.fg, cfg.bg) = (6, 0),
-                "High contrast" => (cfg.fg, cfg.bg) = (7, 0),
-                _ => {}
-            }
+            let theme = status::value(state.join("theme"));
+            cfg.set_theme(THEMES.iter().position(|&name| name == theme).unwrap_or(0));
             let update = |file: &str, current| match status::value(state.join(file)).as_str() {
                 "on" => true, "off" => false, _ => current,
             };
@@ -120,25 +154,52 @@ impl Config {
             match status::value(state.join("clock")).as_str() {
                 "12h" => cfg.twelve = true, "24h" => cfg.twelve = false, _ => {}
             }
-            let timeout = |file, choices: &[u64], fallback| status::value(state.join(file))
-                .parse().ok().filter(|n| choices.contains(n)).unwrap_or(fallback);
-            if !fixed_idle { cfg.idle = timeout("screen-timeout", &[0,15,30,60,120,300], cfg.idle); }
-            if !fixed_lock { cfg.lock_idle = timeout("lock-timeout", &[0,5,10,15,30,60,120], cfg.lock_idle); }
+            if let Ok(grid) = view(&status::value(state.join("view"))) { cfg.grid = grid; }
+            for i in 0..3 {
+                if !cfg.fixed[i] {
+                    let saved = status::value(state.join(TIMEOUT_FILES[i]));
+                    if let Some(n) = TIMEOUTS[i].iter().find(|n| n.to_string() == saved) { cfg.timeouts[i] = *n; }
+                }
+            }
         }
         Ok(cfg)
     }
 }
 
-struct Frame<'a> { screen: Screen, selected: usize, status: &'a Status, clock: String, date: String }
+struct FileView {
+    location: String, rows: Vec<(String, bool)>, preview: bool, status: &'static str,
+}
+struct Frame<'a> {
+    screen: Screen, selected: usize, status: &'a Status, clock: String, date: String,
+    lock_clock: String, lock_date: String, state: &'a State, files: Option<FileView>,
+}
 impl<'a> Frame<'a> {
-    fn new(screen: Screen, selected: usize, status: &'a Status, demo: bool, cfg: &Config) -> Self {
-        let (clock, date) = linux::clock(demo, cfg.twelve);
-        Self { screen, selected, status, clock, date }
+    fn new(state: &'a mut State, status: &'a Status, opts: &Options, cfg: &Config,
+           size: (usize, usize), pixels: bool) -> Self {
+        let (clock, date, lock_clock, lock_date) = linux::clock(opts.demo.is_some(), cfg.twelve);
+        let files = if state.screen == Screen::Files && (pixels || (size.0 >= 40 && size.1 >= 14)) {
+            let (width, height) = if pixels { (52, 11) } else { (size.0.min(64), size.1.min(21) - 7) };
+            state.files.as_mut().map(|file| FileView {
+                location: file.location(width), rows: file.body(width, height),
+                preview: file.preview(), status: file.status(),
+            })
+        } else { None };
+        Self { screen: state.screen, selected: state.selected, status, clock, date, lock_clock, lock_date, state, files }
     }
+}
+fn file_keys(cfg: &Config, preview: bool) -> Vec<(String, &'static str)> {
+    let mut keys = vec![(cfg.movement(), "Move")];
+    if preview { keys.push((format!("{}/Esc", cfg.key(2)), "Back")); }
+    else {
+        keys.push((format!("{}/Enter", cfg.key(3)), "Open"));
+        keys.push((cfg.key(2), "Up"));
+        keys.push(("Esc".into(), "Back"));
+    }
+    keys
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Key { Up, Down, Left, Right, Back, Enter, Tab, Lock, Other }
+enum Key { Up, Down, Left, Right, Back, Enter, Tab, Lock, View, Signout, Other }
 #[derive(Default)]
 struct Input { data: Vec<u8>, deadline: Option<Instant> }
 impl Input {
@@ -150,9 +211,9 @@ impl Input {
             let remaining = &self.data[at..];
             if remaining[0] != 27 {
                 let key = match remaining[0] {
-                    b'\r' | b'\n' => Key::Enter, b'\t' => Key::Tab,
+                    b'\r' | b'\n' => Key::Enter, b'\t' => Key::Tab, b'S' => Key::Signout,
                     byte => cfg.keys.iter().position(|&key| key == byte).map_or(Key::Other,
-                        |i| [Key::Up, Key::Down, Key::Left, Key::Right, Key::Back, Key::Lock][i]),
+                        |i| [Key::Up, Key::Down, Key::Left, Key::Right, Key::Back, Key::Lock, Key::View][i]),
                 };
                 actions.push(key);
                 at += 1;
@@ -184,20 +245,31 @@ impl Input {
     }
 }
 
+fn view(value: &str) -> io::Result<bool> {
+    match value { "grid" => Ok(true), "list" => Ok(false), _ => Err(invalid("apps_view must be grid or list")) }
+}
 fn renderer(value: &str) -> io::Result<bool> {
     match value { "ansi" => Ok(false), "pixel" => Ok(true), _ => Err(invalid("renderer must be ansi or pixel")) }
 }
 #[derive(Default)]
-struct Options { config: Option<PathBuf>, demo: bool, pixels: Option<bool>, snapshot: Option<PathBuf>, memory_fd: Option<i32> }
+struct Options {
+    config: Option<PathBuf>, demo: Option<Screen>, pixels: Option<bool>, snapshot: Option<PathBuf>,
+    fixture: Option<PathBuf>, memory_fd: Option<i32>,
+}
 impl Options {
     fn read() -> io::Result<Self> {
         let mut args = env::args().skip(1);
         let mut opts = Self::default();
         while let Some(arg) = args.next() {
+            if arg == "--help" || arg == "-h" {
+                println!("usage: cardputer-zero-ui [--config FILE] [--demo home|apps|files|system|settings|lock] [--fixture FILE] [--renderer ansi|pixel] [--snapshot PNG]");
+                std::process::exit(0);
+            }
             let value = args.next().ok_or_else(|| invalid(format!("missing value for {arg}")))?;
             match arg.as_str() {
                 "--config" => opts.config = Some(value.into()),
-                "--demo" if value == "home" => opts.demo = true,
+                "--demo" => opts.demo = Some(Screen::parse(&value)?),
+                "--fixture" => opts.fixture = Some(value.into()),
                 "--renderer" => opts.pixels = Some(renderer(&value)?),
                 "--snapshot" => opts.snapshot = Some(value.into()),
                 "--memory-fd" => opts.memory_fd = Some(value.parse::<i32>().ok().filter(|&n| n >= 3)
@@ -205,16 +277,50 @@ impl Options {
                 _ => return Err(invalid(format!("unsupported argument: {arg} {value}"))),
             }
         }
-        if opts.snapshot.is_some() && (!opts.demo || opts.pixels == Some(false) || opts.memory_fd.is_some()) {
-            return Err(invalid("PPM snapshot requires --demo home and pixel rendering"));
+        if opts.snapshot.is_some() && (opts.demo.is_none() || opts.pixels == Some(false) || opts.memory_fd.is_some()) {
+            return Err(invalid("snapshot requires --demo and the pixel renderer"));
         }
+        if opts.fixture.is_some() && opts.demo.is_none() { return Err(invalid("--fixture requires --demo")); }
         Ok(opts)
+    }
+}
+
+enum Native {
+    Kms(kms::Display),
+    Fb(fbdev::Display),
+}
+impl Native {
+    fn open(eligible: bool) -> Result<Self, kms::Failure> {
+        if !eligible || unsafe { linux::getuid() == 0 || linux::getuid() != linux::geteuid() } {
+            return Err(invalid("requires the unprivileged authenticated tty1 login profile").into());
+        }
+        match kms::Display::open(eligible) {
+            Ok(kms) => Ok(Self::Kms(kms)),
+            Err(kms::Failure::Unavailable(drm)) => match fbdev::Display::open() {
+                Ok(fb) => Ok(Self::Fb(fb)),
+                Err(kms::Failure::Unavailable(fb)) => Err(invalid(format!("drm: {drm}; fbdev: {fb}")).into()),
+                Err(restore) => Err(restore),
+            },
+            Err(restore) => Err(restore),
+        }
+    }
+    fn active(&self) -> bool {
+        match self { Self::Kms(k) => k.active(), Self::Fb(f) => f.active() }
+    }
+    fn present(&mut self, pixels: &pixel::Pixel) -> io::Result<()> {
+        match self { Self::Kms(k) => k.present(pixels), Self::Fb(f) => f.present(pixels) }
+    }
+    fn switch(&mut self, signal: u8) -> Result<(), kms::Failure> {
+        match self { Self::Kms(k) => k.switch(signal), Self::Fb(f) => f.switch(signal) }
+    }
+    fn close(&mut self) -> io::Result<()> {
+        match self { Self::Kms(k) => k.close(), Self::Fb(f) => f.close() }
     }
 }
 
 enum Display {
     Ansi(ansi::Ansi),
-    Kms(kms::Display, pixel::Pixel),
+    Native(Native, pixel::Pixel),
     Memory(fs::File, Vec<u8>, pixel::Pixel),
 }
 
@@ -225,99 +331,88 @@ fn start_ansi(linux: bool, error: Option<&io::Error>) -> io::Result<Display> {
     Ok(Display::Ansi(ansi::Ansi::enter(linux)?))
 }
 
-struct State { screen: Screen, return_to: Screen, selected: usize, idle_since: Instant }
-impl State {
-    fn interact(&mut self, key: Key) -> bool {
-        match self.screen {
-            Screen::Home => match key {
-                Key::Up => self.selected = (self.selected + 3) % 4,
-                Key::Down => self.selected = (self.selected + 1) % 4,
-                Key::Enter => self.screen = Screen::Scope(self.selected),
-                Key::Lock => self.lock(),
-                _ => {},
-            },
-            Screen::Scope(_) if key == Key::Back => self.screen = Screen::Home,
-            Screen::Scope(_) if key == Key::Lock => self.lock(),
-            Screen::Lock(true) if key == Key::Enter => { self.screen = self.return_to; return true; }
-            Screen::Lock(armed) => self.screen = Screen::Lock(!armed && key == Key::Tab),
-            _ => {}
-        }
-        false
-    }
-    fn lock(&mut self) {
-        self.return_to = self.screen;
-        self.screen = Screen::Lock(false);
-        self.idle_since = Instant::now();
-    }
-}
-
-fn loop_ui(cfg: &Config, opts: &Options) -> io::Result<()> {
+fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<i32> {
     let term = env::var("TERM").unwrap_or_default();
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() || term.is_empty() || term == "dumb" {
-        return Err(invalid("requires an interactive terminal"));
+        return Err(invalid("requires an interactive ANSI terminal"));
     }
     let console = term == "linux";
+    let local = opts.demo.is_none() && linux::tty1(0) && linux::tty1(1);
+    let managed = local && env::var("CARDPUTER_UI_TTY1_SESSION").as_deref() == Ok("1");
+    let mut gesture = if local { gesture::GestureWatch::open().ok() } else { None };
     let signals = linux::Signals::open()?;
-    let _terminal = linux::Terminal::enter()?;
+    let _terminal = linux::Terminal::enter(managed)?;
     let mut display = if let Some(fd) = opts.memory_fd {
-        // The harness passes a dedicated write endpoint and relinquishes ownership in the child.
         let output = unsafe { fs::File::from_raw_fd(fd) };
-        Display::Memory(output, vec![0; pixel::W * pixel::H * 2], pixel::Pixel::new(cfg))
+        Display::Memory(output, vec![0; pixel::W * pixel::H * 2], pixel::Pixel::new(&cfg))
     } else if opts.pixels.unwrap_or(cfg.pixel) {
-        match kms::Display::open(console && !opts.demo) {
-            Ok(backend) => Display::Kms(backend, pixel::Pixel::new(cfg)),
+        match Native::open(console && managed) {
+            Ok(backend) => Display::Native(backend, pixel::Pixel::new(&cfg)),
             Err(kms::Failure::Unavailable(error)) => start_ansi(console, Some(&error))?,
             Err(kms::Failure::Restore(error)) => return Err(error),
         }
     } else { start_ansi(console, None)? };
-    let initial = Instant::now();
-    let mut state = State { screen: Screen::Home, return_to: Screen::Home,
-                            selected: cfg.selected, idle_since: initial };
+    let directory = opts.demo.is_none().then(|| xdg("XDG_STATE_HOME", ".local/state"));
+    let mut state = State::new(&cfg, fixture, directory, managed);
+    let mut last_input = state.idle_since;
     let mut input = Input::default();
-    let mut due_status = initial;
+    let mut due_status = last_input;
     let mut status = Status::unknown();
-    let result = (|| -> io::Result<()> {
+    let result = (|| -> io::Result<i32> {
         loop {
-            let active = !matches!(&display, Display::Kms(backend, _) if !backend.active());
+            let active = !matches!(&display, Display::Native(backend, _) if !backend.active());
             let now = Instant::now();
-            let mut deadlines = Vec::with_capacity(3);
-            if active && state.screen != Screen::Sleep {
-                let seconds = if matches!(state.screen, Screen::Lock(_)) { cfg.lock_idle } else { cfg.idle };
+            let mut deadlines = Vec::with_capacity(4);
+            let signout_due = (managed && cfg.timeouts[2] != 0)
+                .then(|| state.last_session + Duration::from_secs(cfg.timeouts[2]));
+            if let Some(due) = signout_due {
+                if now >= due { return Ok(75); }
+                deadlines.push(due);
+            }
+            if state.screen != Screen::Sleep {
+                let locked = matches!(state.screen, Screen::Lock(_));
+                let seconds = cfg.timeouts[usize::from(locked)];
                 if seconds != 0 {
-                    let idle_due = state.idle_since + Duration::from_secs(seconds);
+                    let since = if locked { state.idle_since } else { last_input };
+                    let idle_due = since + Duration::from_secs(seconds);
                     if now >= idle_due {
-                        if !matches!(state.screen, Screen::Lock(_)) { state.lock(); }
+                        state.lock();
                         state.screen = Screen::Sleep;
                         input = Input::default();
                     } else { deadlines.push(idle_due); }
                 }
             }
+            let size = match display { Display::Ansi(_) => linux::size()?, _ => (64, 21) };
             if active {
-                let size = match display { Display::Ansi(_) => linux::size()?, _ => (64, 21) };
-                let visible = cfg.visible && size.0 >= 40 && size.1 >= 14 &&
-                    matches!(state.screen, Screen::Home | Screen::Lock(_));
+                let big = size.0 >= 40 && size.1 >= 14;
+                let visible = big && (state.screen == Screen::System || (cfg.visible &&
+                    matches!(state.screen, Screen::Home | Screen::Lock(_))));
                 if visible && now >= due_status {
-                    status = if opts.demo { Status::demo() } else { Status::collect() };
+                    status = if opts.demo.is_some() { Status::demo() } else { Status::collect() };
                     due_status = now + Duration::from_secs(cfg.refresh);
                 }
-                if visible && !opts.demo { deadlines.push(due_status); }
-                if matches!(state.screen, Screen::Lock(_)) && !opts.demo {
+                if visible && opts.demo.is_none() { deadlines.push(due_status); }
+                if big && matches!(state.screen, Screen::Lock(_)) && opts.demo.is_none() {
                     let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default();
-                    deadlines.push(now + Duration::from_secs(60 - wall.as_secs() % 60)
+                    deadlines.push(Instant::now() + Duration::from_secs(60 - wall.as_secs() % 60)
                                        - Duration::from_nanos(wall.subsec_nanos().into()));
                 }
                 if let Some(deadline) = input.deadline { deadlines.push(deadline); }
-                let frame = Frame::new(state.screen, state.selected, &status, opts.demo, cfg);
+                let frame = Frame::new(&mut state, &status, opts, &cfg, size, !matches!(display, Display::Ansi(_)));
                 match &mut display {
-                    Display::Ansi(terminal) => terminal.draw(cfg, &frame, size)?,
+                    Display::Ansi(terminal) => terminal.draw(&cfg, &frame, size)?,
                     Display::Memory(out, target, pixels) => {
-                        pixels.draw(cfg, &frame);
+                        pixels.draw(&cfg, &frame);
                         let bytes = pixel::copy(pixels, target, pixel::W * 2, 2);
-                        if bytes != 0 { out.write_all(&(bytes as u64).to_le_bytes())?; }
+                        if bytes != 0 {
+                            #[cfg(cz_test)]
+                            if let Some(dest) = env::var_os("CZ_TEST_MEMORY_IMAGE") { png::write(Path::new(&dest), &pixels.data)?; }
+                            out.write_all(&(bytes as u64).to_le_bytes())?;
+                        }
                     }
-                    Display::Kms(backend, pixels) => {
-                        pixels.draw(cfg, &frame);
+                    Display::Native(backend, pixels) => {
+                        pixels.draw(&cfg, &frame);
                         if let Err(error) = backend.present(pixels) {
                             backend.close()?;
                             display = start_ansi(console, Some(&error))?;
@@ -326,16 +421,17 @@ fn loop_ui(cfg: &Config, opts: &Options) -> io::Result<()> {
                     }
                 }
             }
-            let [keystroke, notification] = linux::wait([if active { 0 } else { -1 }, signals.fd()],
-                                                       deadlines.into_iter().min())?;
+            let gesture_fd = gesture.as_ref().map_or(-1, |watch| watch.fd());
+            let [keystroke, notification, hold] = linux::wait(
+                [if active { 0 } else { -1 }, signals.fd(), gesture_fd], deadlines.into_iter().min())?;
             let mut buffer = [0_u8; 128];
             if notification {
                 let n = linux::bytes(signals.fd(), &mut buffer)?;
-                if buffer[..n].iter().any(|&sig| !matches!(sig, linux::RESIZE | linux::RELEASE | linux::ACQUIRE)) {
-                    return Ok(());
+                if let Some(&signal) = buffer[..n].iter().find(|&&sig| !matches!(sig, linux::RESIZE | linux::RELEASE | linux::ACQUIRE)) {
+                    return Ok(if signal == 2 { 130 } else { 0 });
                 }
                 let mut changed_vt = false;
-                if let Display::Kms(backend, pixels) = &mut display {
+                if let Display::Native(backend, pixels) = &mut display {
                     for &sig in &buffer[..n] {
                         if !matches!(sig, linux::RELEASE | linux::ACQUIRE) { continue; }
                         changed_vt = true;
@@ -357,37 +453,68 @@ fn loop_ui(cfg: &Config, opts: &Options) -> io::Result<()> {
                 }
                 if changed_vt { input = Input::default(); continue; }
             }
-            if let Some(key) = input.expire(Instant::now()) { state.interact(key); }
-            if !keystroke { continue; }
-            let n = linux::bytes(0, &mut buffer)?;
-            if n == 0 { return Ok(()); }
-            if !matches!(state.screen, Screen::Lock(_)) { state.idle_since = Instant::now(); }
-            if state.screen == Screen::Sleep {
-                state.screen = Screen::Lock(false);
+            if signout_due.is_some_and(|due| Instant::now() >= due) { return Ok(75); }
+            if hold && gesture.as_mut().is_some_and(|watch| watch.ready()) && active &&
+                !matches!(state.screen, Screen::Lock(_) | Screen::Sleep) {
+                state.lock();
+                input = Input::default();
+                unsafe { linux::tcflush(0, 0); }
                 continue;
             }
-            for key in input.read(&buffer[..n], cfg) {
-                if state.interact(key) { input = Input::default(); break; }
+            if let Some(key) = input.expire(Instant::now()) {
+                state.interact(key, &mut cfg, size.0);
+            }
+            if !keystroke { continue; }
+            let n = linux::bytes(0, &mut buffer)?;
+            if n == 0 { return Ok(0); }
+            last_input = Instant::now();
+            if state.screen == Screen::Sleep {
+                state.lock();
+                continue;
+            }
+            for key in input.read(&buffer[..n], &cfg) {
+                let reset = state.interact(key, &mut cfg, size.0);
+                if state.signout { return Ok(75); }
+                if reset { input = Input::default(); break; }
             }
         }
     })();
-    if let Display::Kms(backend, _) = &mut display { backend.close()?; }
+    if let Display::Native(backend, _) = &mut display { backend.close()?; }
     result
 }
 
-fn run() -> io::Result<()> {
+fn run() -> io::Result<i32> {
     let opts = Options::read()?;
-    let cfg = Config::load(opts.config.as_deref(), opts.demo)?;
+    let mut cfg = Config::load(opts.config.as_deref(), opts.demo.is_some())?;
+    if let Some(screen) = opts.demo { cfg.start = screen; }
+    let mut fixture = Vec::new();
+    if let Some(path) = &opts.fixture {
+        let text = fs::read_to_string(path)?;
+        if !text.is_ascii() { return Err(invalid("fixture requires ASCII")); }
+        for line in text.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') { continue; }
+            if line.len() > 32 || !line.bytes().all(|b| (32..=126).contains(&b)) {
+                return Err(invalid("fixture names must be at most 32 printable ASCII characters"));
+            }
+            fixture.push(line.into());
+        }
+    }
     if let Some(path) = &opts.snapshot {
         let mut renderer = pixel::Pixel::new(&cfg);
-        renderer.draw(&cfg, &Frame::new(Screen::Home, cfg.selected, &Status::demo(), true, &cfg));
-        renderer.snapshot(path)
-    } else { loop_ui(&cfg, &opts) }
+        let mut state = State::new(&cfg, fixture, None, false);
+        let status = Status::demo();
+        renderer.draw(&cfg, &Frame::new(&mut state, &status, &opts, &cfg, (64, 21), true));
+        png::write(path, &renderer.data)?;
+        Ok(0)
+    } else { loop_ui(cfg, &opts, fixture) }
 }
 
 fn main() {
-    if let Err(error) = run() {
-        eprintln!("cardputer-zero-ui-rust: {error}");
-        std::process::exit(1);
+    match run() {
+        Ok(code) => std::process::exit(code),
+        Err(error) => {
+            eprintln!("cardputer-zero-ui: {error}");
+            std::process::exit(1);
+        }
     }
 }

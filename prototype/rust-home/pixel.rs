@@ -1,5 +1,4 @@
 use crate::{Config, Frame, Screen};
-use std::{fs::File, io::{self, Write}, path::Path};
 
 pub const W: usize = 320;
 pub const H: usize = 170;
@@ -13,7 +12,7 @@ unsafe extern "C" {
 fn rgb565([r, g, b]: [u8; 3]) -> u16 {
     u16::from(r >> 3) << 11 | u16::from(g >> 2) << 5 | u16::from(b >> 3)
 }
-fn rgb888(pixel: u16) -> [u8; 3] {
+pub fn rgb888(pixel: u16) -> [u8; 3] {
     let (r, g, b) = ((pixel >> 11) as u8, (pixel >> 5 & 63) as u8, (pixel & 31) as u8);
     [(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)]
 }
@@ -22,8 +21,8 @@ pub struct Pixel {
     pub data: Vec<u16>,
     pub damage: Vec<Rect>,
     batch: Vec<[u16; 5]>,
-    cache: [String; 9],
-    layout: Option<Screen>,
+    cache: [String; 42],
+    layout: Option<(Screen, usize, usize, bool, bool)>,
     clip: Rect,
     full: bool,
     bg: u16, ink: u16, quiet: u16, accent: u16,
@@ -31,12 +30,21 @@ pub struct Pixel {
 
 impl Pixel {
     pub fn new(cfg: &Config) -> Self {
+        let mut pixel = Self {
+            data: vec![0; W * H], damage: Vec::with_capacity(24), batch: Vec::new(),
+            cache: std::array::from_fn(|_| String::new()), layout: None, clip: FULL, full: true,
+            bg: 0, ink: 0, quiet: 0, accent: 0,
+        };
+        pixel.palette(cfg);
+        pixel
+    }
+
+    fn palette(&mut self, cfg: &Config) {
         let fg = PALETTE[cfg.fg];
-        Self { data: vec![0; W * H], damage: Vec::with_capacity(9), batch: Vec::new(),
-            cache: Default::default(), layout: None, clip: FULL, full: true,
-            bg: rgb565(if cfg.bg == 0 { [4, 10, 5] } else { PALETTE[cfg.bg].map(|c| c / 7) }),
-            ink: rgb565(if cfg.bright { fg } else { fg.map(|c| (u16::from(c) * 4 / 5) as u8) }),
-            quiet: rgb565(fg.map(|c| (u16::from(c) * 3 / 5) as u8)), accent: rgb565(fg) }
+        self.bg = rgb565(if cfg.bg == 0 { [4, 10, 5] } else { PALETTE[cfg.bg].map(|c| c / 7) });
+        self.ink = rgb565(if cfg.bright { fg } else { fg.map(|c| (u16::from(c) * 4 / 5) as u8) });
+        self.quiet = rgb565(fg.map(|c| (u16::from(c) * 3 / 5) as u8));
+        self.accent = rgb565(fg);
     }
 
     pub fn invalidate(&mut self) { self.layout = None; }
@@ -76,9 +84,10 @@ impl Pixel {
         paint(self);
         self.clip = FULL;
     }
-    fn footer(&mut self, keys: &[(&str, &str)]) {
-        self.zone(8, [2, 152, 316, 16], "footer", |p| {
+    fn footer(&mut self, keys: &[(&str, &str)], notice: &str) {
+        self.zone(41, [2, 152, 316, 16], &format!("{keys:?}\n{notice}"), |p| {
             p.rect(2, 152, 316, 1, p.quiet);
+            if !notice.is_empty() { p.text(3, 158, notice, p.ink, 1); return; }
             let mut x = 3;
             for &(key, action) in keys {
                 let width = Self::width(key, 1) + 4;
@@ -108,9 +117,9 @@ impl Pixel {
         if cfg.visible {
             self.zone(4, [196, 3, 1, 144], "split", |p| p.rect(196, 3, 1, 144, p.quiet));
             let status = frame.status;
-            self.zone(5, [205, 3, 113, 45], &status.battery, |p| {
+            self.zone(5, [205, 3, 113, 45], status.battery_percent(), |p| {
                 p.text(205, 3, "Battery", p.quiet, 1);
-                p.text(205, 15, &status.battery, p.ink, 2);
+                p.text(205, 15, status.battery_percent(), p.ink, 2);
             });
             let name = status.name(19);
             self.zone(6, [205, 58, 113, 44], &format!("{name}\n{}", status.signal), |p| {
@@ -125,34 +134,142 @@ impl Pixel {
                 p.text(205, 137, &frame.date, p.quiet, 1);
             });
         }
-        self.footer(&[(&cfg.movement(), "Move"), ("Enter", "Open"), (&cfg.lock_key(), "Lock")]);
+        self.footer(&[(&cfg.movement(), "Move"), ("Enter", "Open"), (&cfg.lock_key(), "Lock")], &frame.state.notice);
+    }
+    fn right(&mut self, edge: u16, y: u16, text: &str, color: u16, scale: u16) {
+        self.text(edge.saturating_sub(Self::width(text, scale)), y, text, color, scale);
+    }
+    fn header(&mut self, title: &str, mode: &str) {
+        self.zone(40, [2, 2, 316, 19], &format!("{title}\n{mode}"), |p| {
+            p.text(3, 3, title, p.ink, 2);
+            if !mode.is_empty() {
+                let width = Self::width(mode, 1) + 8;
+                p.rect(318 - width, 4, width, 12, p.accent);
+                p.right(314, 6, mode, p.bg, 1);
+            }
+            p.rect(2, 20, 316, 1, p.quiet);
+        });
+    }
+    fn apps(&mut self, cfg: &Config, f: &Frame<'_>) {
+        self.header(&cfg.labels[0], if cfg.grid { "grid" } else { "list" });
+        if f.state.apps.is_empty() {
+            self.zone(0, [2, 24, 316, 123], "empty", |p| {
+                p.spans(149, 62, TERMINAL_ICON, 2, p.quiet);
+                p.center(91, "No apps installed", p.ink, 1);
+            });
+        } else {
+            let (columns, rows, height) = if cfg.grid { (3, 8, 15) } else { (1, 16, 8) };
+            let limit = columns * rows;
+            let start = f.state.app / limit * limit;
+            let width = 316 / columns as u16;
+            for i in 0..limit {
+                let x = 2 + (i % columns) as u16 * width;
+                let y = 23 + (i / columns) as u16 * height;
+                let name = f.state.apps.get(start + i).map_or("", String::as_str);
+                let selected = start + i == f.state.app;
+                self.zone(i, [x, y, width, height], &format!("{selected}\n{name}"), |p| {
+                    if selected { p.rect(x, y, width - 2, height - 1, p.accent); }
+                    p.text(x + 2, y + if cfg.grid { 4 } else { 0 },
+                        &name[..name.len().min(usize::from((width - 4) / 6))],
+                        if selected { p.bg } else { p.ink }, 1);
+                });
+            }
+        }
+        let key = cfg.key(6);
+        let mut keys = vec![(&*key, "View"), ("Esc", "Back")];
+        if f.state.installed { keys.insert(0, ("Enter", "Open")); }
+        self.footer(&keys, "");
+    }
+    fn files(&mut self, cfg: &Config, f: &Frame<'_>) {
+        let files = f.files.as_ref().unwrap();
+        self.header(&cfg.labels[1], if files.preview { "Read" } else { "" });
+        self.zone(11, [2, 23, 316, 11], &files.location, |p| p.text(3, 25, &files.location, p.quiet, 1));
+        for i in 0..11 {
+            let (label, picked) = files.rows.get(i).map_or(("", false), |(lab, sel)| (&**lab, *sel));
+            let y = 35 + i as u16 * 10;
+            self.zone(i, [2, y, 316, 10], &format!("{picked}\n{label}"), |p| {
+                if picked { p.rect(2, y, 316, 10, p.accent); }
+                p.text(3, y + 1, label, if picked { p.bg } else { p.ink }, 1);
+            });
+        }
+        self.zone(12, [2, 145, 316, 7], files.status, |p| p.text(3, 145, files.status, p.quiet, 1));
+        let keys = crate::file_keys(cfg, files.preview);
+        self.footer(&keys.iter().map(|(k, action)| (&**k, *action)).collect::<Vec<_>>(), "");
+    }
+    fn system(&mut self, cfg: &Config, f: &Frame<'_>) {
+        self.header(&cfg.labels[2], "");
+        let value = &f.status.battery;
+        self.zone(0, [3, 30, 150, 45], value, |p| {
+            p.text(3, 30, "Battery", p.quiet, 1);
+            p.text(3, 42, value, p.ink, 2);
+            if let Some(capacity) = value.split_once('%').and_then(|(n, _)| n.parse::<u16>().ok()) {
+                let count = ((capacity * 5 + 50) / 100).max(u16::from(capacity > 0));
+                let segment = (150 - 8) / 5;
+                p.rect(3, 62, 5 * segment + 2, 11, p.quiet);
+                p.rect(5 + 5 * segment, 65, 3, 5, p.quiet);
+                p.rect(4, 63, 5 * segment, 9, p.bg);
+                for index in 0..count { p.rect(5 + index * segment, 64, segment - 2, 7, p.accent); }
+            }
+        });
+        for (id, y, name, value) in [(1, 85, "Wi-Fi", f.status.wifi), (2, 116, "Uptime", &*f.status.uptime)] {
+            self.zone(id, [2, y, 316, 29], value, |p| {
+                p.rect(2, y, 316, 1, p.quiet);
+                p.text(3, y + 7, name, p.quiet, 1);
+                p.right(317, y + 7, value, p.ink, 2);
+            });
+        }
+        self.footer(&[("Esc", "Back")], "");
+    }
+    fn settings(&mut self, cfg: &Config, f: &Frame<'_>) {
+        self.header(&cfg.labels[3], "");
+        let values = f.state.values(cfg);
+        let height = 119 / values.len() as u16;
+        for (i, (label, value)) in values.into_iter().enumerate() {
+            let y = 24 + i as u16 * height;
+            let selected = f.state.settings == i;
+            self.zone(i, [2, y, 316, height], &format!("{selected}\n{value}"), |p| {
+                if selected { p.rect(2, y, 316, height - 2, p.accent); }
+                p.text(5, y + 4, label, if selected { p.bg } else { p.quiet }, 1);
+                p.right(314, y + 4, &value, if selected { p.bg } else { p.ink }, 1);
+            });
+        }
+        let notice = &f.state.notice;
+        self.zone(10, [2, 143, 316, 8], notice, |p| p.text(3, 144, notice, p.ink, 1));
+        self.footer(&[(&cfg.movement(), "Move"), ("Enter", "Change"), ("Esc", "Back")], "");
+    }
+    fn lock(&mut self, cfg: &Config, f: &Frame<'_>, armed: bool) {
+        self.header("Locked", "");
+        if cfg.visible {
+            let value = format!("BAT {}  WI-FI {}", f.status.battery, f.status.wifi);
+            self.zone(0, [128, 3, 190, 15], &value, |p| p.right(317, 7, &value, p.quiet, 1));
+        }
+        self.zone(1, [2, 37, 316, 60], &f.lock_clock, |p| p.center(39, &f.lock_clock, p.accent, 8));
+        self.zone(2, [2, 106, 316, 17], &f.lock_date, |p| p.center(106, &f.lock_date, p.ink, 1));
+        let caption = f.state.caption();
+        self.zone(3, [2, 132, 316, 12], caption, |p| p.center(132, caption, p.quiet, 1));
+        let keys: &[(&str, &str)] = if f.state.confirm { &[("Enter", "Sign out"), ("Esc", "Cancel")] }
+            else if armed { &[("Enter", "Resume")] } else { &[("Tab", "then Enter")] };
+        self.footer(keys, "");
     }
     pub fn draw(&mut self, cfg: &Config, frame: &Frame<'_>) {
         self.damage.clear();
-        self.full = self.layout != Some(frame.screen);
-        self.layout = Some(frame.screen);
+        let screen = if matches!(frame.screen, Screen::Lock(_)) { Screen::Lock(false) } else { frame.screen };
+        let option = match screen { Screen::Home | Screen::Lock(_) => cfg.visible, Screen::Apps => cfg.grid, _ => false };
+        let key = (screen, cfg.fg, cfg.bg, cfg.bright, option);
+        self.full = self.layout != Some(key);
+        self.layout = Some(key);
+        if self.full { self.palette(cfg); }
         if self.full {
             self.rect(0, 0, 320, 170, if frame.screen == Screen::Sleep { 0 } else { self.bg });
             self.damage.push(FULL);
         }
         match frame.screen {
             Screen::Home => self.home(cfg, frame),
-            Screen::Lock(armed) => {
-                self.zone(7, [2, 3, 316, 145], &frame.clock, |p| {
-                    p.center(15, "LOCKED", p.quiet, 2);
-                    p.center(52, &frame.clock, p.ink, 4);
-                    p.center(96, &frame.date, p.quiet, 2);
-                });
-                self.footer(if armed { &[("Enter", "Unlock")] } else { &[("Tab", "Then Enter")] });
-            }
-            Screen::Scope(index) => {
-                self.zone(7, [2, 2, 316, 146], &cfg.labels[index], |p| {
-                    p.text(3, 3, &cfg.labels[index], p.ink, 2);
-                    p.rect(2, 20, 316, 1, p.quiet);
-                    p.center(78, "Outside the Home prototype", p.quiet, 1);
-                });
-                self.footer(&[("Esc", "Back")]);
-            }
+            Screen::Apps => self.apps(cfg, frame),
+            Screen::Files => self.files(cfg, frame),
+            Screen::System => self.system(cfg, frame),
+            Screen::Settings => self.settings(cfg, frame),
+            Screen::Lock(armed) => self.lock(cfg, frame, armed),
             Screen::Sleep => {}
         }
         if !self.batch.is_empty() {
@@ -162,12 +279,7 @@ impl Pixel {
         }
     }
 
-    pub fn snapshot(&self, path: &Path) -> io::Result<()> {
-        let mut output = File::create(path)?;
-        write!(output, "P6\n{W} {H}\n255\n")?;
-        let rgb: Vec<u8> = self.data.iter().flat_map(|&pixel| rgb888(pixel)).collect();
-        output.write_all(&rgb)
-    }
+
 }
 
 pub fn copy(frame: &Pixel, target: &mut [u8], pitch: usize, bytes: usize) -> usize {

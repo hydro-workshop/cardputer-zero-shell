@@ -1,0 +1,200 @@
+use crate::{Config, Key, Screen, files::Files};
+use std::{fs::{self, DirBuilder, File, OpenOptions}, io::{self, Write}, os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+          path::{Path, PathBuf}, time::Instant};
+
+pub const TIMEOUTS: [&[u64]; 3] = [&[0, 15, 30, 60, 120, 300], &[0, 5, 10, 15, 30, 60, 120],
+                                 &[0, 120, 300, 600, 900, 1800]];
+pub const TIMEOUT_FILES: [&str; 3] = ["screen-timeout", "lock-timeout", "signout-timeout"];
+pub const THEMES: [&str; 4] = ["Default", "Amber", "Ice", "High contrast"];
+const SETTINGS: [&str; 8] = ["Apps view", "Clock", "Home / lock status", "Bright text", "Theme",
+                             "Screen timeout", "Lock timeout", "Sign-out timeout"];
+
+fn delta(key: Key) -> isize { isize::from(key == Key::Down) - isize::from(key == Key::Up) }
+fn cycle(index: usize, shift: isize, len: usize) -> usize { (index as isize + shift).rem_euclid(len as isize) as usize }
+pub fn grid(width: usize) -> usize { if width >= 54 { 3 } else { 2 } }
+fn on(value: bool) -> &'static str { if value { "On" } else { "Off" } }
+
+pub struct State {
+    pub screen: Screen,
+    pub return_to: Screen,
+    pub selected: usize,
+    pub idle_since: Instant,
+    pub last_session: Instant,
+    pub managed: bool,
+    pub apps: Vec<String>,
+    pub installed: bool,
+    pub app: usize,
+    pub settings: usize,
+    pub notice: String,
+    pub confirm: bool,
+    pub signout: bool,
+    pub files: Option<Files>,
+    files_origin: Screen,
+    directory: Option<PathBuf>,
+}
+
+impl State {
+    pub fn new(cfg: &Config, fixture: Vec<String>, directory: Option<PathBuf>, managed: bool) -> Self {
+        let installed = fixture.is_empty();
+        let now = Instant::now();
+        Self { screen: cfg.start, return_to: Screen::Home, selected: cfg.selected, idle_since: now,
+               last_session: now, managed, apps: if installed { vec![cfg.labels[1].clone()] } else { fixture },
+               installed, app: 0, settings: 0, notice: String::new(), confirm: false, signout: false,
+               files: if cfg.start == Screen::Files { Some(Files::open()) } else { None },
+               files_origin: Screen::Apps, directory }
+    }
+
+    pub fn interact(&mut self, key: Key, cfg: &mut Config, width: usize) -> bool {
+        if let Screen::Lock(armed) = self.screen {
+            if self.confirm {
+                self.confirm = false;
+                self.signout = self.managed && key == Key::Enter;
+                return true;
+            }
+            if key == Key::Signout && self.managed {
+                self.screen = Screen::Lock(false);
+                self.confirm = true;
+                return true;
+            }
+            if armed && key == Key::Enter {
+                self.screen = self.return_to;
+                return true;
+            }
+            self.screen = Screen::Lock(!armed && key == Key::Tab);
+            return false;
+        }
+        if !matches!(key, Key::Other | Key::Tab) { self.last_session = Instant::now(); }
+        if key == Key::Lock { self.lock(); return false; }
+        self.notice.clear();
+        if self.screen == Screen::Files {
+            if let Some(files) = &mut self.files {
+                if !files.interact(key) { self.files = None; self.screen = self.files_origin; }
+            }
+            return false;
+        }
+        if key == Key::Back { self.screen = Screen::Home; return false; }
+        let mut step = delta(key);
+        match self.screen {
+            Screen::Home => {
+                self.selected = cycle(self.selected, step, 4);
+                if key == Key::Enter {
+                    self.screen = [Screen::Apps, Screen::Files, Screen::System, Screen::Settings][self.selected];
+                    if self.screen == Screen::Files { self.open_files(Screen::Home); }
+                }
+            }
+            Screen::Apps => {
+                if key == Key::View { self.edit(cfg, 0, key); }
+                else if key == Key::Enter && self.installed { self.open_files(Screen::Apps); }
+                else if !self.apps.is_empty() {
+                    if cfg.grid {
+                        step *= grid(width) as isize;
+                        step += isize::from(key == Key::Right) - isize::from(key == Key::Left);
+                    }
+                    self.app = self.app.saturating_add_signed(step).min(self.apps.len() - 1);
+                }
+            }
+            Screen::Settings => {
+                self.settings = cycle(self.settings, step, self.settings_len());
+                if matches!(key, Key::Enter | Key::Left | Key::Right) { self.edit(cfg, self.settings, key); }
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn open_files(&mut self, origin: Screen) {
+        self.files = Some(Files::open());
+        self.files_origin = origin;
+        self.screen = Screen::Files;
+    }
+
+    pub fn lock(&mut self) {
+        if !matches!(self.screen, Screen::Lock(_) | Screen::Sleep) { self.return_to = self.screen; }
+        self.screen = Screen::Lock(false);
+        self.confirm = false;
+        self.idle_since = Instant::now();
+    }
+
+    pub fn caption(&self) -> &'static str {
+        if self.confirm { "Sign out of this session?" }
+        else if self.managed { "Shift+S Sign out" } else { "Screen lock only" }
+    }
+
+    pub fn prompt(&self) -> &'static str {
+        if self.confirm { "Enter Sign out   Esc Cancel" }
+        else if self.screen == Screen::Lock(true) { "Enter to resume" } else { "Tab then Enter" }
+    }
+
+    fn settings_len(&self) -> usize { if self.managed { 8 } else { 7 } }
+    pub fn values(&self, cfg: &Config) -> Vec<(&'static str, String)> {
+        let mut values = vec![
+            if cfg.grid { "Grid" } else { "List" }.into(),
+            if cfg.twelve { "12h" } else { "24h" }.into(),
+            on(cfg.visible).into(), on(cfg.bright).into(), THEMES[cfg.theme].into(),
+        ];
+        for i in 0..self.settings_len() - 5 {
+            let seconds = cfg.timeouts[i];
+            let mut value = if seconds == 0 { "Off".into() }
+                else if i == 2 && seconds % 60 == 0 { format!("{} min", seconds / 60) }
+                else { format!("{seconds} s") };
+            if cfg.fixed[i] { value.push_str(" (config)"); }
+            values.push(value);
+        }
+        SETTINGS.into_iter().zip(values).collect()
+    }
+
+    fn edit(&mut self, cfg: &mut Config, item: usize, key: Key) {
+        let shift = if key == Key::Left { -1 } else { 1 };
+        let mut next = cfg.clone();
+        let (file, value, description) = match item {
+            0 => { next.grid = !cfg.grid; ("view", if next.grid { "grid" } else { "list" }.into(), "view") }
+            1 => { next.twelve = !cfg.twelve; ("clock", if next.twelve { "12h" } else { "24h" }.into(), "clock") }
+            2 => { next.visible = !cfg.visible; ("status", on(next.visible).to_ascii_lowercase(), "status") }
+            3 => { next.bright = !cfg.bright; ("bright", on(next.bright).to_ascii_lowercase(), "bright") }
+            4 => {
+                next.set_theme(cycle(cfg.theme, shift, THEMES.len()));
+                ("theme", THEMES[next.theme].into(), "theme")
+            }
+            _ => {
+                let i = item - 5;
+                if cfg.fixed[i] { return; }
+                let mut choices = TIMEOUTS[i].to_vec();
+                let current = cfg.timeouts[i];
+                let at = match choices.binary_search(&current) {
+                    Ok(at) => at, Err(at) => { choices.insert(at, current); at }
+                };
+                next.timeouts[i] = choices[cycle(at, shift, choices.len())];
+                (TIMEOUT_FILES[i], next.timeouts[i].to_string(), ["screen timeout", "lock timeout", "sign-out timeout"][i])
+            }
+        };
+        if let Some(directory) = &self.directory {
+            if save(directory, file, &value).is_err() {
+                self.notice = format!("Could not save {description}");
+                return;
+            }
+        }
+        *cfg = next;
+    }
+}
+
+fn save(directory: &Path, name: &str, value: &str) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(directory)?;
+    let dir = File::open(directory)?;
+    let mut attempt = 0;
+    let (mut output, temporary) = loop {
+        let path = directory.join(format!(".cz-pref-{}-{attempt}", std::process::id()));
+        match OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path) {
+            Ok(output) => break (output, path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempt < 64 => attempt += 1,
+            Err(error) => return Err(error),
+        }
+    };
+    let result = (|| {
+        writeln!(output, "{value}")?;
+        output.sync_all()?;
+        fs::rename(&temporary, directory.join(name))?;
+        dir.sync_all()
+    })();
+    if result.is_err() { let _ = fs::remove_file(temporary); }
+    result
+}

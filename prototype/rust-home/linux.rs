@@ -1,4 +1,4 @@
-use std::{ffi::{c_char, c_long, c_ulong}, io, os::fd::{AsRawFd, FromRawFd, OwnedFd},
+use std::{ffi::{CStr, OsStr, c_char, c_long, c_ulong}, os::unix::ffi::OsStrExt, path::PathBuf, io, os::fd::{AsRawFd, FromRawFd, OwnedFd},
           sync::atomic::{AtomicI32, Ordering}, time::Instant};
 
 pub const RELEASE: u8 = 10;
@@ -20,6 +20,7 @@ struct Tm { fields: [i32; 9], offset: c_long, zone: *const c_char }
 
 unsafe extern "C" {
     pub fn ioctl(fd: i32, request: c_ulong, ...) -> i32;
+    pub fn openat(fd: i32, name: *const c_char, flags: i32, ...) -> i32;
     pub fn getuid() -> u32;
     pub fn geteuid() -> u32;
     pub fn getpgrp() -> i32;
@@ -49,7 +50,11 @@ pub fn update<T>(fd: i32, request: c_ulong, value: &mut T) -> io::Result<()> {
 }
 pub fn tty1(fd: i32) -> bool {
     let mut name = [0; 256];
-    (unsafe { ttyname_r(fd, name.as_mut_ptr(), name.len()) }) == 0 && &name[..10] == b"/dev/tty1\0"
+    if unsafe { ttyname_r(fd, name.as_mut_ptr(), name.len()) } != 0 { return false; }
+    let tty = unsafe { CStr::from_ptr(name.as_ptr().cast()) }.to_bytes();
+    #[cfg(cz_test)]
+    if let Some(test) = std::env::var_os("CZ_TEST_TTY") { return tty == test.as_bytes(); }
+    tty == b"/dev/tty1"
 }
 pub fn size() -> io::Result<(usize, usize)> {
     let mut dimensions = [0_u16; 4];
@@ -63,13 +68,13 @@ pub fn bytes(fd: i32, output: &mut [u8]) -> io::Result<usize> {
 
 pub struct Terminal(Termios);
 impl Terminal {
-    pub fn enter() -> io::Result<Self> {
+    pub fn enter(managed: bool) -> io::Result<Self> {
         let mut original = Termios::default();
         checked(unsafe { tcgetattr(0, &mut original) })?;
         let mut raw = original;
         raw.input &= !0x400; // IXON
         raw.local &= !(0x2 | 0x8 | 0x8000); // ICANON, ECHO, IEXTEN
-        raw.keys[10] = 0; // VSUSP
+        if managed { raw.local &= !1; } // ISIG\n        raw.keys[10] = 0; // VSUSP
         raw.keys[6] = 1; // VMIN
         raw.keys[5] = 0; // VTIME
         checked(unsafe { tcsetattr(0, 2, &raw) })?;
@@ -130,7 +135,7 @@ pub fn wait<const N: usize>(fds: [i32; N], due: Option<Instant>) -> io::Result<[
     }
 }
 
-pub fn clock(demo: bool, twelve: bool) -> (String, String) {
+pub fn clock(demo: bool, twelve: bool) -> (String, String, String, String) {
     let mut tm = Tm::default();
     let mut now = 1_737_425_700;
     unsafe {
@@ -142,6 +147,33 @@ pub fn clock(demo: bool, twelve: bool) -> (String, String) {
         let n = unsafe { strftime(buf.as_mut_ptr(), buf.len(), code.as_ptr(), &tm) };
         String::from_utf8_lossy(&buf[..n]).into_owned()
     };
-    (if twelve { format(c"%I:%M %p") }
-     else { format(c"%H:%M") }, format(c"%d %b %Y"))
+    let short = if twelve { format(c"%I:%M") } else { format(c"%H:%M") };
+    let home = if twelve { format(c"%I:%M %p") } else { short.clone() };
+    let lock_date = if twelve { format(c"%a  %d %b %Y  %p") } else { format(c"%a  %d %b %Y") };
+    (home, format(c"%d %b %Y"), short, lock_date)
+}
+
+#[repr(C)]
+struct Timespec { seconds: c_long, nanos: c_long }
+#[repr(C)]
+struct Passwd {
+    name: *const c_char, passwd: *const c_char, uid: u32, gid: u32,
+    gecos: *const c_char, dir: *const c_char, shell: *const c_char,
+}
+unsafe extern "C" {
+    fn clock_gettime(clock: i32, output: *mut Timespec) -> i32;
+    fn getpwuid(uid: u32) -> *const Passwd;
+}
+pub fn monotonic_ns() -> u64 {
+    let mut time = Timespec { seconds: 0, nanos: 0 };
+    if unsafe { clock_gettime(1, &mut time) } == 0 {
+        time.seconds as u64 * 1_000_000_000 + time.nanos as u64
+    } else { 0 }
+}
+pub fn passwd_home() -> PathBuf {
+    let info = unsafe { getpwuid(getuid()) };
+    if info.is_null() { return "/".into(); }
+    let dir = unsafe { (*info).dir };
+    if dir.is_null() { return "/".into(); }
+    PathBuf::from(OsStr::from_bytes(unsafe { CStr::from_ptr(dir) }.to_bytes()))
 }

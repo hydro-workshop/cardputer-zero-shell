@@ -51,7 +51,7 @@ impl Canvas {
             let x = split + 2;
             let n = self.w - x;
             self.text(x, 0, if n >= 19 { "BATTERY" } else { "BAT" }, DIM);
-            self.text(self.w - f.status.battery.len(), 0, &f.status.battery, BASE);
+            self.right(0, f.status.battery_percent(), BASE);
             let wifi = body * 4 / 9;
             let clock = body * 7 / 9;
             self.line(x, wifi - 1, n);
@@ -62,8 +62,145 @@ impl Canvas {
             self.text(x, clock, &f.clock, BASE);
             self.text(x, clock + 1, &f.date, DIM);
         }
-        self.footer(&[(&cfg.movement(), "Move"), ("Enter", "Open"), (&cfg.lock_key(), "Lock")]);
+        if f.state.notice.is_empty() {
+            self.footer(&[(&cfg.movement(), "Move"), ("Enter", "Open"), (&cfg.lock_key(), "Lock")]);
+        } else {
+            self.line(0, self.h - 2, self.w);
+            self.text(0, self.h - 1, &f.state.notice, BASE);
+        }
     }
+    fn padded(&mut self, x: usize, y: usize, width: usize, text: &str, style: usize) {
+        if let Some(row) = self.rows.get_mut(y) {
+            for (i, cell) in row.iter_mut().skip(x).take(width).enumerate() {
+                *cell = (*text.as_bytes().get(i).unwrap_or(&b' '), style);
+            }
+        }
+    }
+    fn right(&mut self, y: usize, text: &str, style: usize) {
+        if text.len() <= self.w { self.text(self.w - text.len(), y, text, style); }
+    }
+    fn header(&mut self, title: &str, mode: &str) {
+        self.text(0, 0, &format!("> {title}"), BASE);
+        self.right(0, mode, SELECTED);
+        self.line(0, 1, self.w);
+    }
+    fn apps(&mut self, cfg: &Config, f: &Frame<'_>) {
+        self.header(&cfg.labels[0], if cfg.grid { "[GRID]" } else { "[LIST]" });
+        let state = f.state;
+        if state.apps.is_empty() {
+            self.center(self.h / 2 - 2, if cfg.grid { "[ ] [ ] [ ]" } else { "[-]  ------" }, DIM);
+            self.center(self.h / 2, "No apps installed", BASE);
+        } else {
+            let columns = if cfg.grid { crate::state::grid(self.w) } else { 1 };
+            let cell = self.w / columns;
+            let limit = if cfg.grid { columns * ((self.h - 5) / 2) } else { self.h - 5 };
+            let start = state.app / limit * limit;
+            for (i, name) in state.apps.iter().skip(start).take(limit).enumerate() {
+                let selected = start + i == state.app;
+                self.padded(cell * (i % columns), 3 + (i / columns) * if cfg.grid { 2 } else { 1 },
+                    cell - usize::from(cfg.grid), &format!("{}{name}", if selected { "> " } else { "  " }),
+                    if selected { SELECTED } else { BASE });
+            }
+        }
+        let key = cfg.key(6);
+        let mut keys = vec![(&*key, "View"), ("Esc", "Back")];
+        if state.installed { keys.insert(0, ("Enter", "Open")); }
+        self.footer(&keys);
+    }
+    fn files(&mut self, cfg: &Config, f: &Frame<'_>) {
+        let files = f.files.as_ref().unwrap();
+        self.header(&cfg.labels[1], if files.preview { "[READ]" } else { "" });
+        self.text(0, 2, &files.location, DIM);
+        for (i, (label, selected)) in files.rows.iter().enumerate() {
+            self.padded(0, 4 + i, self.w, label, if *selected { SELECTED } else { BASE });
+        }
+        self.text(0, self.h - 3, files.status, DIM);
+        let keys = crate::file_keys(cfg, files.preview);
+        self.footer(&keys.iter().map(|(k, action)| (&**k, *action)).collect::<Vec<_>>());
+    }
+    fn system(&mut self, cfg: &Config, f: &Frame<'_>) {
+        self.header(&cfg.labels[2], "");
+        let body = self.h - 4;
+        for (i, (label, value)) in [("Battery", &*f.status.battery), ("Wi-Fi", f.status.wifi),
+                                     ("Uptime", &*f.status.uptime)].into_iter().enumerate() {
+            let y = 2 + body * i / 3;
+            self.text(0, y, label, DIM);
+            self.right(y, value, BASE);
+            if i == 0 && self.h >= 17 {
+                if let Some(capacity) = value.split_once('%').and_then(|(n, _)| n.parse::<usize>().ok()) {
+                    let (count, width) = if self.w - 2 >= 18 { (4, 3) } else { (3, 2) };
+                    let filled = ((capacity * count + 50) / 100).max(usize::from(capacity > 0));
+                    for row in [y + 1, y + 2] {
+                        self.text(1, row, "[", DIM);
+                        for cell in 0..count {
+                            let active = cell < filled;
+                            self.padded(2 + cell * (width + 1), row, width,
+                                if active { "" } else { "..." }, if active { SELECTED } else { DIM });
+                        }
+                        self.text(2 + count * (width + 1), row, "]", DIM);
+                    }
+                } else { self.text(1, y + 1, "[ -- ]", DIM); }
+            }
+            if i < 2 { self.line(0, 1 + body * (i + 1) / 3, self.w); }
+        }
+        self.footer(&[("Esc", "Back")]);
+    }
+    fn settings(&mut self, cfg: &Config, f: &Frame<'_>) {
+        self.header(&cfg.labels[3], "");
+        let state = f.state;
+        let values = state.values(cfg);
+        let len = values.len();
+        let body = self.h - 4 - usize::from(!state.notice.is_empty());
+        for (i, (name, value)) in values.into_iter().enumerate() {
+            let top = 2 + body * i / len;
+            let bottom = 2 + body * (i + 1) / len;
+            let y = (top + bottom - 1) / 2;
+            let selected = i == state.settings;
+            if selected {
+                for row in top..bottom { self.padded(0, row, self.w, "", SELECTED); }
+            }
+            self.text(0, y, &format!("{}{name}", if selected { "> " } else { "  " }),
+                if selected { SELECTED } else { DIM });
+            self.right(y, &format!("[ {value} ]"), if selected { SELECTED } else { BASE });
+        }
+        if !state.notice.is_empty() { self.text(0, self.h - 3, &state.notice, BASE); }
+        self.footer(&[(&cfg.movement(), "Move"), ("Enter", "Change"), ("Esc", "Back")]);
+    }
+    fn lock(&mut self, cfg: &Config, f: &Frame<'_>, armed: bool) {
+        self.text(0, 0, "[ LOCKED ]", SELECTED);
+        if cfg.visible {
+            self.right(0, &format!("BAT {}  WI-FI {}", f.status.battery, f.status.wifi), DIM);
+        }
+        let glyph_width = if self.w >= 54 { 3 } else { 2 };
+        let start = if self.h >= 17 { 3 } else { 2 };
+        let rows: &[usize] = if self.h >= 17 { &[0, 1, 1, 2, 3, 3, 4] } else { &[0, 1, 2, 3, 4] };
+        let glyphs: Vec<_> = f.lock_clock.bytes().map(|ch| {
+            crate::pixel::DIGITS[if ch == b':' { 10 } else { usize::from(ch - b'0') }]
+        }).collect();
+        let width = glyphs.iter().map(|g| g[0].len() * glyph_width).sum::<usize>() + 2 * glyphs.len().saturating_sub(1);
+        for (line, &row) in rows.iter().enumerate() {
+            let mut x = self.w.saturating_sub(width) / 2;
+            for glyph in &glyphs {
+                for dot in glyph[row].bytes() {
+                    if dot == b'1' { self.padded(x, start + line, glyph_width, "", SELECTED); }
+                    x += glyph_width;
+                }
+                x += 2;
+            }
+        }
+        self.center(start + rows.len() + 1, &f.lock_date, BASE);
+        self.center(self.h - 4, f.state.caption(), DIM);
+        self.line(0, self.h - 2, self.w);
+        let prompt = f.state.prompt();
+        let x = self.w.saturating_sub(prompt.len()) / 2;
+        self.text(x, self.h - 1, prompt, BASE);
+        if armed || f.state.confirm { self.text(x, self.h - 1, "Enter", SELECTED); }
+        else {
+            self.text(x, self.h - 1, "Tab", SELECTED);
+            self.text(x + 9, self.h - 1, "Enter", SELECTED);
+        }
+    }
+
 }
 
 fn write(data: &str) -> io::Result<()> {
@@ -71,11 +208,11 @@ fn write(data: &str) -> io::Result<()> {
     out.write_all(data.as_bytes())?;
     out.flush()
 }
-pub struct Ansi { linux: bool, previous: Vec<Row>, geometry: (usize, usize), asleep: bool }
+pub struct Ansi { linux: bool, previous: Vec<Row>, geometry: (usize, usize), asleep: bool, palette: Option<(usize, usize, bool)> }
 impl Ansi {
     pub fn enter(linux: bool) -> io::Result<Self> {
         write(if linux { "\x1b[?25l" } else { "\x1b[?1049h\x1b[?25l" })?;
-        Ok(Self { linux, previous: Vec::new(), geometry: (0, 0), asleep: false })
+        Ok(Self { linux, previous: Vec::new(), geometry: (0, 0), asleep: false, palette: None })
     }
     pub fn draw(&mut self, cfg: &Config, f: &Frame<'_>, size: (usize, usize)) -> io::Result<()> {
         if f.screen == Screen::Sleep {
@@ -89,22 +226,15 @@ impl Ansi {
         let (w, h) = (cols.min(64), rows.min(21));
         let mut c = Canvas { rows: vec![vec![(b' ', BASE); w]; h], w, h };
         if w < 40 || h < 14 {
-            c.center(h / 2, "Need 40x14 terminal", BASE);
+            c.text(0, 0, if matches!(f.screen, Screen::Lock(_)) { f.state.prompt() } else { "Need 40x14" }, BASE);
         } else {
             match f.screen {
                 Screen::Home => c.home(cfg, f),
-                Screen::Scope(i) => {
-                    c.text(0, 0, &format!("> {}", cfg.labels[i]), BASE);
-                    c.line(0, 1, w);
-                    c.center(h / 2, "Outside the Home prototype", DIM);
-                    c.footer(&[("Esc", "Back")]);
-                }
-                Screen::Lock(armed) => {
-                    c.text(0, 0, "[ LOCKED ]", SELECTED);
-                    c.center(h / 2 - 1, &f.clock, BASE);
-                    c.center(h / 2 + 1, &f.date, DIM);
-                    c.footer(if armed { &[("Enter", "Unlock")] } else { &[("Tab", "Then Enter")] });
-                }
+                Screen::Apps => c.apps(cfg, f),
+                Screen::Files => c.files(cfg, f),
+                Screen::System => c.system(cfg, f),
+                Screen::Settings => c.settings(cfg, f),
+                Screen::Lock(armed) => c.lock(cfg, f, armed),
                 Screen::Sleep => unreachable!(),
             }
         }
@@ -114,7 +244,9 @@ impl Ansi {
             format!("\x1b[0;{};{}m", 30 + cfg.fg, 40 + cfg.bg),
         ];
         let mut out = String::new();
-        if size != self.geometry || self.previous.is_empty() {
+        let palette = Some((cfg.fg, cfg.bg, cfg.bright));
+        if size != self.geometry || self.previous.is_empty() || palette != self.palette {
+            self.palette = palette;
             let _ = write!(out, "{}\x1b[2J", attrs[BASE]);
             self.previous.clear();
             self.geometry = size;

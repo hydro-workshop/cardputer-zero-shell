@@ -336,9 +336,11 @@ impl Drop for Scanout {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct VtMode { mode: u8, wait: u8, release: i16, acquire: i16, force: i16 }
-struct Vt { saved: Option<VtMode>, graphics: bool }
+pub struct Vt { saved: Option<VtMode>, graphics: bool }
 impl Vt {
-    fn foreground() -> io::Result<()> {
+    pub fn new() -> Self { Self { saved: None, graphics: false } }
+    pub fn active(&self) -> bool { self.graphics }
+    pub fn foreground() -> io::Result<()> {
         let mut state = [0_u16; 3];
         linux::update(0, 0x5603, &mut state)?; // VT_GETSTATE
         if state[0] != 1 || unsafe { linux::tcgetpgrp(0) != linux::getpgrp() } {
@@ -346,7 +348,7 @@ impl Vt {
         }
         Ok(())
     }
-    fn enter(&mut self) -> io::Result<()> {
+    pub fn enter(&mut self) -> io::Result<()> {
         Self::foreground()?;
         let mut old = VtMode::default();
         let mut kd = -1_i32;
@@ -359,23 +361,23 @@ impl Vt {
         self.saved = Some(old);
         self.graphics()
     }
-    fn graphics(&mut self) -> io::Result<()> {
+    pub fn graphics(&mut self) -> io::Result<()> {
         Self::foreground()?;
         linux::checked(unsafe { linux::ioctl(0, 0x4b3a, 1_i32) })?;
         self.graphics = true;
         Ok(())
     }
-    fn text(&mut self) -> io::Result<()> {
+    pub fn text(&mut self) -> io::Result<()> {
         if self.graphics {
             linux::checked(unsafe { linux::ioctl(0, 0x4b3a, 0_i32) })?;
             self.graphics = false;
         }
         Ok(())
     }
-    fn reply(value: i32) -> io::Result<()> {
+    pub fn reply(value: i32) -> io::Result<()> {
         linux::checked(unsafe { linux::ioctl(0, 0x5605, value) })
     }
-    fn close(&mut self) -> io::Result<()> {
+    pub fn close(&mut self) -> io::Result<()> {
         self.text()?;
         if let Some(mut old) = self.saved {
             let queued = Self::reply(1);
