@@ -1,0 +1,97 @@
+# Stock applications
+
+The Shell owns the LCD, ANSI canvas, theme, launcher, and keyboard focus.
+Files and Terminal run in separate processes with the signed-in user's
+permissions. They can access that user's data. Process separation isolates
+the Shell from app exits and invalid frames. It provides no filesystem sandbox.
+The launcher only resolves its two fixed official IDs in
+`/usr/local/libexec/cardputer-zero-ui/apps`, with root-owned executables and
+directories. Store and third-party installation are outside this release.
+
+## Build and package
+
+1. Build the Shell with `extras/build.sh` on Fedora AArch64.
+2. Build each sibling project with `./build.sh /absolute/path/to/bundles`.
+   Files needs rustc and the system linker. Terminal needs a C compiler and
+   libc headers. Its build checks and links libvterm 0.3.3 and emits an
+   upstream license file. The handheld uses the resulting ELF files.
+3. For each app, generate its canonical manifest and have the authorized
+   offline signer sign those exact bytes with the official Ed25519 release
+   key. The Shell updater and app helper share the public pin and use
+   distinct manifest formats. A Shell artifact cannot authorize an app.
+
+       app=files                              # repeat with terminal
+       name=cardputer-zero-$app
+       bin/cardputer-zero-ui-app manifest "$app" "bundles/$name" >"bundles/$name.manifest"
+       openssl pkeyutl -sign -rawin -inkey /path/to/authorized.key \
+           -in "bundles/$name.manifest" -out "bundles/$name.manifest.sig"
+       bin/cardputer-zero-ui-app verify "$app" bundles
+
+   Each signing input binds app ID, protocol 1, independent version, Fedora
+   AArch64 target and SHA-256 of the complete executable. Each project owns
+   its `VERSION` in `MAJOR.MINOR-alpha` format. Increment it when releasing
+   a new binary. Include the libvterm license with Terminal distribution.
+4. Use the full Shell installer with `--stock-bundles /absolute/bundles` to
+   ship both official apps, including when bootstrapping an existing card.
+   Compile everything and assemble a disposable package tree first with
+   `extras/install.sh --root /path/to/staging --staging --stock-bundles /absolute/bundles`.
+   OpenSSL is needed to verify both bundles. A Shell-only update preserves
+   previously installed apps. The first app-capable Shell needs a full
+   installation with stock bundles to populate Files and Terminal.
+   Pass the signed bundle directory as the third argument to
+   `extras/release.sh COMMIT OUTPUT STOCK_BUNDLE_DIRECTORY` to prebundle
+   both apps. The full package installer picks up this directory automatically.
+
+## Update one app
+
+Obtain the three files for that app from the official release and keep them
+in a local directory owned by your account and writable only by you. Verify
+as your normal user. Promote from tty2 with the usual administrator
+authentication. The helper verifies again before promotion and asks for
+explicit confirmation.
+
+    cardputer-zero-ui-app verify files /absolute/bundle-directory
+    sudo cardputer-zero-ui-app install files /absolute/bundle-directory
+    sudo cardputer-zero-ui-app rollback files
+
+Substitute `terminal` to update or recover Terminal. The fixed destination
+gets a verified, atomic replacement. Only explicit rollback may select an
+older version. The helper keeps one previous executable per app. Open app
+processes continue using their current binary until closed. No network runs
+through the administrator helper.
+
+A future stock Store can call the helper's unprivileged
+`verify <app-id> <bundle-directory>` interface to check downloaded files.
+It can present the verified app and request that the user confirm installation
+through the same fixed administrator interface. The Store has no package
+execution channel. New official IDs require an explicit Shell and installer
+registration before their packages can be accepted.
+
+## Terminal controls
+
+Ctrl-] closes the session and returns to Apps. Ctrl-^ locks the Shell while
+retaining the session. Ctrl-underscore and Ctrl-backslash page through
+history in opposite directions. Escape, letter keys and Ctrl-C reach the
+PTY. The display uses the Shell's monochrome font. Unsupported Unicode
+glyphs appear as question marks. ANSI terminals need at least 40×14.
+
+## Local protocol 1
+
+The Shell starts one app per focused pane and connects its stdin and stdout
+to the same Unix sequence-packet socket. The app first sends
+`CZAPP 1 <id> <MAJOR.MINOR-alpha>`. A clean exit is `X`. Host messages are
+up to 256 bytes and app replies are up to 4096 bytes. App display replies
+contain printable ASCII and line feeds only. Unknown identities, protocol
+versions and malformed display frames close that pane's connection.
+
+- Files receives `V <browser-width> <browser-rows> <path-width> <reader-width> <reader-rows>`
+  and `K <u|d|l|r|e|b>`. Directory frames start with `D <first> <total>`,
+  then path, status, and rows prefixed by selection `0|1` and type `+|f|!`.
+  Preview frames start with `P`, then path, status and text lines.
+- Terminal receives `V <columns> <rows>`, `I` followed by raw input bytes,
+  and `S+|S-` to page scrollback. Frames have header
+  `T <cursor-row> <cursor-column> <history-offset>`, then a rectangular
+  character grid. Coordinates are zero-based or both `-1` for no cursor.
+
+New incompatible messages need a new protocol number. App version changes
+within protocol 1 should preserve these wire formats.

@@ -8,10 +8,11 @@ die() { printf '%s\n' "cardputer-zero-ui install: $*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
 Usage: extras/install.sh --root PATH [--build-dir PATH] [--staging]
-                         [--with-drm-uaccess] [--with-fbdev-uaccess]
+                         [--with-drm-uaccess] [--with-fbdev-uaccess] [--stock-bundles DIR]
        extras/install.sh --root PATH --build-dir PATH --update-bootstrap
 Root is required. Pass / explicitly for the live machine.
 --staging assembles a non-live package tree with the caller's ownership.
+--stock-bundles adds both separately signed official app bundles.
 --update-bootstrap installs only the updater and UI on a mounted 1.0-alpha root.
 Optional access rules are off by default. An existing stock Cardputer rule
 is migrated when it still calls the retired Python panel helper.
@@ -20,17 +21,23 @@ HELP
 
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 build="$repo/prototype/rust-home/build"
+if [ -x "$repo/cardputer-zero-ui-rust" ]; then build=$repo; fi
 root_arg=
 staging=0
 bootstrap=0
+stock=
 drm=0
 fbdev=0
 while [ "$#" -gt 0 ]; do
     case $1 in
-        --root|--build-dir)
+        --root|--build-dir|--stock-bundles)
             [ "$#" -ge 2 ] || die "missing path after $1"
             [ -n "$2" ] || die "empty path after $1"
-            if [ "$1" = --root ]; then root_arg=$2; else build=$2; fi
+            case $1 in
+                --root) root_arg=$2 ;;
+                --build-dir) build=$2 ;;
+                --stock-bundles) stock=$2 ;;
+            esac
             shift
             ;;
         --with-drm-uaccess) drm=1 ;;
@@ -43,13 +50,16 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 
+if [ "$bootstrap" = 0 ] && [ -z "$stock" ] && [ -d "$repo/stock-apps" ]; then
+    stock=$repo/stock-apps
+fi
 [ -n "$root_arg" ] || die "specify --root PATH"
 target=$(realpath -e -- "$root_arg") || die "target root does not exist"
 [ -d "$target" ] || die "target root must be a directory"
 [ "$target" != / ] || [ "$root_arg" = / ] || die "use --root / explicitly for a live install"
 root=$target
 if [ "$bootstrap" = 1 ]; then
-    [ "$root" != / ] && [ "$staging$drm$fbdev" = 000 ] ||
+    [ "$root" != / ] && [ "$staging$drm$fbdev" = 000 ] && [ -z "$stock" ] ||
         die "update bootstrap requires an offline root and no other install flags"
     set -- cardputer-zero-ui-rust
 else
@@ -155,7 +165,15 @@ if [ "$staging" = 0 ]; then
 fi
 
 temp=
-trap '[ -z "$temp" ] || rm -f -- "$temp"' EXIT
+appstage=
+cleanup() {
+    if [ -n "$temp" ]; then rm -f -- "$temp"; fi
+    if [ -n "$appstage" ]; then
+        rm -f -- "$appstage/cardputer-zero-files" "$appstage/cardputer-zero-terminal"
+        rmdir -- "$appstage"
+    fi
+}
+trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
 put() {
@@ -221,6 +239,38 @@ if [ "$bootstrap" = 1 ]; then
     exit 0
 fi
 
+appdir=usr/local/libexec/cardputer-zero-ui/apps
+inspect_dirs "$appdir"
+if [ -n "$stock" ]; then
+    # Copy only verified bytes to caller-controlled staging before installing anything.
+    appstage=$(mktemp -d /tmp/cz-stock-apps.XXXXXX)
+    /usr/bin/python3 -I - "$repo/bin/cardputer-zero-ui-app" "$stock" "$appstage" "${SUDO_UID:-$(id -u)}" <<'PYVERIFY'
+import os
+from pathlib import Path
+import runpy
+import sys
+
+helper = runpy.run_path(sys.argv[1])
+try:
+    for app in helper["IDS"]:
+        payload = helper["verify"](app, Path(sys.argv[2]), int(sys.argv[4]))
+        helper["put"](Path(sys.argv[3]) / f"cardputer-zero-{app}", payload, 0o755)
+except (helper["support"]["UpdateError"], OSError, ValueError) as error:
+    sys.exit(f"Stock apps: {error}")
+PYVERIFY
+fi
+inspect_dirs "$appdir" create
+if [ -n "$appstage" ]; then
+    for app in cardputer-zero-files cardputer-zero-terminal; do
+        # Preserve independently installed versions. The app helper owns updates.
+        [ ! -L "$root/$appdir/$app" ] || die "symbolic-link stock app $app"
+        [ ! -e "$root/$appdir/$app" ] || [ -f "$root/$appdir/$app" ] || die "invalid stock app $app"
+        if [ ! -e "$root/$appdir/$app" ]; then
+            put "$appstage/$app" "$appdir/$app" 755
+        fi
+    done
+fi
+put "$repo/bin/cardputer-zero-ui-app" usr/local/bin/cardputer-zero-ui-app 755
 put "$build/cardputer-zero-ui-process" usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-process 755
 put "$build/cardputer-zero-ui-panel-policy" usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-panel-policy 755
 put "$repo/bin/cardputer-zero-ui-stop" usr/local/bin/cardputer-zero-ui-stop 755

@@ -53,6 +53,7 @@ def verify(root, build):
         (build / "cardputer-zero-ui-process", "usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-process", 0o755),
         (build / "cardputer-zero-ui-panel-policy", "usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-panel-policy", 0o755),
         (ROOT / "bin/cardputer-zero-ui-update", "usr/local/bin/cardputer-zero-ui-update", 0o755),
+        (ROOT / "bin/cardputer-zero-ui-app", "usr/local/bin/cardputer-zero-ui-app", 0o755),
         (ROOT / "bin/cardputer-zero-ui-stop", "usr/local/bin/cardputer-zero-ui-stop", 0o755),
         (ROOT / "extras/profile.d/cardputer-zero-ui.sh", "etc/profile.d/cardputer-zero-ui.sh", 0o644),
     ]

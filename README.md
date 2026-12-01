@@ -180,7 +180,7 @@ offline install.
 
 ~~~sh
 ./extras/build.sh
-./extras/install.sh --root /path/to/verified/target-root
+./extras/install.sh --root /path/to/verified/target-root --stock-bundles /path/to/signed/stock-apps
 ~~~
 
 There are no downloads, package changes, daemon reloads, service starts or
@@ -281,7 +281,7 @@ For a systemd-managed launch, set **CARDPUTER_UI_USER_SERVICE=1** in that profil
 python3 tests/test_pixel.py   # historical Python pixel and kernel fixtures
 ~~~
 
-The production build uses maintained bitmap and filename case-fold assets.
+The Shell uses maintained bitmap assets. The Files project owns filename case-fold data.
 Parity tests extract the historical Python baseline at **b4a1ac8** from Git.
 The kernel QEMU probe in **tests/kms-vt-qemu-probe.py** also uses that baseline
 and a disposable Fedora ARM64 simpledrm guest. The probe does not boot the
@@ -294,3 +294,5 @@ The updater tests use OpenSSL with local fixture keys and exercise both renderer
 See the [Rust runtime results and reproduction notes](prototype/rust-home/README.md)
 for Pi4 software timings. Verify the normal stock login, actual DRM or fbdev
 VT round trip, and stop from tty2 on the handheld after a separate deployment.
+
+Stock applications have independent builds and signed bundles. See [Stock apps](docs/apps.md) for Files and Terminal packaging, controls, and rollback.

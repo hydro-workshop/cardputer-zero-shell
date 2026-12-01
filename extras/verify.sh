@@ -19,7 +19,14 @@ done
 python3 -B tests/test_install.py
 python3 -B tests/test_stop.py
 python3 -B tests/test_getty.py
-python3 -B tests/test_pty.py
+if [ -z "${CZ_TEST_APPS_DIR:-}" ]; then
+    CZ_TEST_APPS_DIR=$build/stock-apps
+    "$repo/../cardputer-zero-files/build.sh" "$CZ_TEST_APPS_DIR"
+    "$repo/../cardputer-zero-terminal/build.sh" "$CZ_TEST_APPS_DIR"
+fi
+export CZ_TEST_APPS_DIR
+CZ_RUST_ENTRY=$build/candidate-fixture python3 -B tests/test_pty.py
+python3 -B tests/test_apps.py "$build/candidate-fixture" "$build"
 python3 -B tests/test_updates.py
 python3 -B tests/test_update_ui.py
 PYTHONPATH=$repo/tests python3 -B - <<'PY'

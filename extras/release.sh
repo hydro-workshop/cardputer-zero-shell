@@ -4,7 +4,10 @@ set -eu
 export LC_ALL=C TZ=UTC
 umask 022
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-[ "$#" = 2 ] || { echo "Usage: extras/release.sh COMMIT NEW_OUTPUT_DIRECTORY" >&2; exit 2; }
+[ "$#" = 2 ] || [ "$#" = 3 ] ||
+    { echo "Usage: extras/release.sh COMMIT NEW_OUTPUT_DIRECTORY [SIGNED_STOCK_BUNDLE_DIRECTORY]" >&2; exit 2; }
+stock=
+if [ "$#" = 3 ]; then stock=$(realpath -e -- "$3"); fi
 [ "$(uname -m)" = aarch64 ]
 commit=$(git -C "$repo" rev-parse --verify "$1^{commit}")
 epoch=$(git -C "$repo" show -s --format=%ct "$commit")
@@ -25,6 +28,34 @@ name=cardputer-zero-ui-$version-aarch64
 package=$scratch/$name
 mkdir -- "$package"
 cp -- VERSION README.md UPDATES.md "$package"
+if [ -f bin/cardputer-zero-ui-app ]; then
+    install -D -m 755 bin/cardputer-zero-ui-app "$package/bin/cardputer-zero-ui-app"
+    install -D -m 644 docs/apps.md "$package/docs/apps.md"
+fi
+if [ -n "$stock" ]; then
+    python3 -I -B - "$stock" "$package/stock-apps" <<'PYAPP'
+import os
+from pathlib import Path
+import runpy
+import sys
+
+helper = runpy.run_path("bin/cardputer-zero-ui-app")
+source, target = map(Path, sys.argv[1:])
+target.mkdir()
+owner = os.getuid()
+for app in helper["IDS"]:
+    name = f"cardputer-zero-{app}"
+    payload = helper["verify"](app, source, owner)
+    helper["put"](target / name, payload, 0o755)
+    # The manifest is canonical and both sidecars are reverified inside staging.
+    helper["put"](target / (name + ".manifest"), helper["manifest"](app, payload), 0o644)
+    source_sig = helper["read_regular"](source / (name + ".manifest.sig"), 64, owner)
+    helper["put"](target / (name + ".manifest.sig"), source_sig, 0o644)
+    helper["verify"](app, target, owner)
+license = helper["read_regular"](source / "libvterm-LICENSE", 8192, owner)
+helper["put"](target / "libvterm-LICENSE", license, 0o644)
+PYAPP
+fi
 for file in "$build/cardputer-zero-ui-rust" "$build/cardputer-zero-ui-process" "$build/cardputer-zero-ui-panel-policy"; do
     cp -- "$file" "$package"
 done

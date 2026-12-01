@@ -129,9 +129,21 @@ impl Canvas {
                 for (i, line) in lines.iter().enumerate() { self.text(0, i + 4, line, BASE); }
             }
         }
-        self.text(0, self.h - 3, files.status, DIM);
+        self.text(0, self.h - 3, &files.status, DIM);
         let keys = crate::file_keys(cfg, preview);
         self.footer(&keys.iter().map(|(k, action)| (&**k, *action)).collect::<Vec<_>>());
+    }
+    fn terminal(&mut self, f: &Frame<'_>) {
+        let pane = &f.state.terminal.as_ref().unwrap().view;
+        self.header("Terminal", if pane.offset > 0 { "[HISTORY]" } else { "" });
+        for (y, text) in pane.lines.iter().take(self.h - 4).enumerate() {
+            self.text(0, y + 2, text, BASE);
+        }
+        if let Some((row, col)) = pane.cursor.filter(|&(row, col)| row < self.h - 4 && col < self.w) {
+            self.rows[row + 2][col].1 = SELECTED;
+        }
+        self.text(0, self.h - 2, pane.message, DIM);
+        self.footer(&[("Ctrl-]", "Back"), ("Ctrl-^", "Lock")]);
     }
     fn system(&mut self, cfg: &Config, f: &Frame<'_>) {
         self.header(&cfg.labels[2], "");
@@ -280,6 +292,7 @@ impl Ansi {
                 Screen::Home => c.home(cfg, f),
                 Screen::Apps => c.apps(cfg, f),
                 Screen::Files => c.files(cfg, f),
+                Screen::Terminal => c.terminal(f),
                 Screen::System => c.system(cfg, f),
                 Screen::Settings => c.settings(cfg, f),
                 Screen::Wifi => c.wifi(cfg, f),

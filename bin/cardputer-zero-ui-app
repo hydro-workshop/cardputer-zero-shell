@@ -1,0 +1,198 @@
+#!/usr/bin/python3 -I
+"""Verify and promote official Cardputer application bundles from local files."""
+import argparse
+import base64
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import platform
+import re
+import runpy
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+
+support = runpy.run_path(str(Path(__file__).with_name("cardputer-zero-ui-update")))
+require = support["require"]
+version = support["version"]
+read_regular = support["read_regular"]
+put = support["put"]
+sync_dir = support["sync_dir"]
+trusted_dir = support["trusted_dir"]
+label_of = support["label_of"]
+IDS = ("files", "terminal")
+TARGET = "aarch64-linux-gnu"
+LIMIT = 8 * 1024 * 1024
+APPS = Path("usr/local/libexec/cardputer-zero-ui/apps")
+
+
+def binary_version(app, payload):
+    require(len(payload) >= 64 and payload[:7] == b"\x7fELF\x02\x01\x01"
+            and struct.unpack_from("<HHI", payload, 16) in ((2, 183, 1), (3, 183, 1)),
+            "Invalid AArch64 application executable")
+    end = payload[-128:]
+    marker = re.search(rb"\nCZAPP-METADATA=([a-z]+) 1 ([0-9.]+-alpha)\n\Z", end)
+    require(marker is not None and marker[1].decode() == app, "Wrong application or protocol")
+    text = marker[2].decode()
+    version(text)
+    return text
+
+
+def manifest(app, payload):
+    require(app in IDS, "Unknown application")
+    text = binary_version(app, payload)
+    return (f"cardputer-zero-app-v1\nid={app}\nprotocol=1\nversion={text}\n"
+            f"target={TARGET}\nsha256={hashlib.sha256(payload).hexdigest()}\n").encode()
+
+
+def verify(app, bundle, owner, public_key=None, fingerprint=None, openssl="/usr/bin/openssl"):
+    key = support["PUBLIC_KEY"] if public_key is None else public_key
+    fingerprint = support["FINGERPRINT"] if fingerprint is None else fingerprint
+    der = base64.b64decode(key.splitlines()[1], validate=True)
+    require(len(der) == 44 and der[:12] == bytes.fromhex("302a300506032b6570032100")
+            and hashlib.sha256(der).hexdigest() == fingerprint, "Application signing key mismatch")
+    fd = os.open(bundle, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        info = os.fstat(fd)
+        require(info.st_uid == owner and not info.st_mode & 0o022, "Unsafe bundle directory")
+        name = f"cardputer-zero-{app}"
+        payload = read_regular(name, LIMIT, owner, directory=fd, inbox=True)
+        declared = read_regular(name + ".manifest", 256, owner, directory=fd, inbox=True)
+        signature = read_regular(name + ".manifest.sig", 64, owner, directory=fd, inbox=True)
+    finally:
+        os.close(fd)
+    require(len(signature) == 64 and declared == manifest(app, payload),
+            "Application manifest does not match the payload")
+    with tempfile.TemporaryDirectory(prefix="cz-app-verify-", dir="/tmp") as temp:
+        work = Path(temp)
+        for name, data in (("manifest", declared), ("signature", signature), ("key", key)):
+            put(work / name, data)
+        result = subprocess.run(
+            [openssl, "pkeyutl", "-verify", "-pubin", "-inkey", work / "key",
+             "-rawin", "-in", work / "manifest", "-sigfile", work / "signature"],
+            env=support["ENV"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=5, check=False)
+    require(result.returncode == 0, "Bad application signature")
+    return payload
+
+
+def current(path, app, owner):
+    data = read_regular(path, LIMIT, owner)
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o755,
+            "Unsafe installed application")
+    return data, binary_version(app, data)
+
+
+def promote(action, app, payload, directory, root, owner, confirm, restore):
+    trusted_dir(directory, root, owner)
+    dest = directory / f"cardputer-zero-{app}"
+    previous = directory / f".{dest.name}.previous"
+    pending = directory / f".{dest.name}.pending"
+    fd = os.open(directory / f".{dest.name}.lock",
+                 os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDWR, 0o600)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == owner
+                and stat.S_IMODE(info.st_mode) == 0o600, "Unsafe application lock")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+        def recover():
+            if pending.exists() or pending.is_symlink():
+                current(pending, app, owner)
+                current(dest, app, owner)
+                if os.path.samestat(pending.stat(), dest.stat()):
+                    pending.unlink()
+                else:
+                    sync_dir(directory)
+                    os.replace(pending, previous)
+                sync_dir(directory)
+
+        recover()
+        old_exists = dest.exists() or dest.is_symlink()
+        old = current(dest, app, owner)[1] if old_exists else None
+        if action == "rollback":
+            require(old_exists, "Application is not installed")
+            payload, new = current(previous, app, owner)
+        else:
+            new = binary_version(app, payload)
+            if old_exists and version(new) == version(old) and current(dest, app, owner)[0] == payload:
+                return old
+            require(old is None or version(new) > version(old), "Application update must be newer")
+        if not confirm(f"{action} {app}", old or "uninstalled", new):
+            return None
+        with tempfile.TemporaryDirectory(prefix=".cz-app-", dir=directory) as temp:
+            work = Path(temp)
+            replacement = work / "replacement"
+            put(replacement, payload, 0o755, label_of(dest) if old_exists else None)
+            if not old_exists:
+                restore(replacement)
+                with replacement.open("rb") as stream:
+                    os.fsync(stream.fileno())
+            sync_dir(work)
+            if old_exists:
+                os.link(dest, pending, follow_symlinks=False)
+                sync_dir(directory)
+            os.replace(replacement, dest)
+            sync_dir(directory)
+            recover()
+        return new
+    finally:
+        os.close(fd)
+
+
+def cli():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("manifest", "verify", "install", "rollback"))
+    parser.add_argument("app", choices=IDS)
+    parser.add_argument("input", nargs="?", type=Path)
+    args = parser.parse_args()
+    uid = os.geteuid()
+    app = args.app
+    require((args.input is None) == (args.action == "rollback"), "Specify a binary or bundle directory")
+    if args.action == "manifest":
+        sys.stdout.buffer.write(manifest(app, read_regular(args.input, LIMIT, uid)))
+        return
+    if args.action == "verify":
+        payload = verify(app, args.input, uid)
+        print(f"{app} {binary_version(app, payload)}")
+        return
+    require(uid == 0 and platform.machine() == "aarch64", "Use a Fedora AArch64 administrator")
+    require(os.environ.get("SUDO_TTY") == "/dev/tty2" and all(os.isatty(fd) for fd in (0, 1)),
+            "Run with sudo from local tty2")
+    owner = os.environ.get("SUDO_UID", "")
+    require(owner.isascii() and owner.isdecimal() and int(owner) > 0, "Use your normal sudo login")
+    owner = int(owner)
+    payload = verify(app, args.input, owner) if args.action == "install" else None
+    root = Path("/")
+    require((root / APPS).is_dir(), "Install the app-capable Shell first")
+
+    def restore(path):
+        # Assign the final fixed path's expected context before the atomic rename.
+        if Path("/sys/fs/selinux/enforce").exists():
+            dest = root / APPS / f"cardputer-zero-{app}"
+            matcher = shutil.which("matchpathcon", path=support["ENV"]["PATH"])
+            require(matcher is not None, "SELinux app labeling tool unavailable")
+            context = subprocess.check_output([matcher, "-n", dest],
+                                              env=support["ENV"], text=True, timeout=5).strip()
+            os.setxattr(path, "security.selinux", context.encode() + b"\0")
+
+    def confirm(action, old, new):
+        print(f"Current {app} {old}. Proposed {app} {new}.")
+        print(f"Type {action} to continue: ", end="", flush=True)
+        return sys.stdin.readline(40).strip() == action
+
+    result = promote(args.action, app, payload, root / APPS, root, 0, confirm, restore)
+    if result:
+        print(f"{app} {result}")
+
+
+if __name__ == "__main__":
+    try:
+        cli()
+    except (support["UpdateError"], OSError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(f"cardputer-zero-ui-app: {error}")

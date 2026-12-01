@@ -5,6 +5,8 @@ mod status;
 mod kms;
 mod fbdev;
 mod files;
+mod app;
+mod terminal;
 mod state;
 mod gesture;
 mod png;
@@ -22,7 +24,7 @@ const COLORS: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta",
 const ITEMS: [&str; 4] = ["apps", "files", "system", "settings"];
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Screen { Home, Apps, Files, System, Settings, Wifi, Updates, Lock(bool), Sleep }
+enum Screen { Home, Apps, Files, Terminal, System, Settings, Wifi, Updates, Lock(bool), Sleep }
 impl Screen {
     fn parse(name: &str) -> io::Result<Self> {
         match name {
@@ -174,30 +176,30 @@ impl Config {
     }
 }
 
-struct FileView {
-    location: String, body: files::Body, status: &'static str,
-}
 struct Frame<'a> {
     screen: Screen, selected: usize, status: &'a Status, clock: String, date: String,
-    lock_clock: String, lock_date: String, state: &'a State, files: Option<FileView>, wifi: Option<wifi::View>,
+    lock_clock: String, lock_date: String, state: &'a State, files: Option<&'a files::View>, wifi: Option<wifi::View>,
 }
 impl<'a> Frame<'a> {
     fn new(state: &'a mut State, status: &'a Status, opts: &Options, cfg: &Config,
            size: (usize, usize), pixels: bool) -> Self {
         let (clock, date, lock_clock, lock_date) = linux::clock(opts.demo.is_some(), cfg.twelve);
-        let files = if state.screen == Screen::Files && (pixels || (size.0 >= 40 && size.1 >= 14)) {
-            state.files.as_mut().map(|file| {
-                let (width, height, path_width) = match (pixels, file.preview()) {
-                    (true, true) => (52, 11, 49),
-                    (true, false) => (37, pixel::LIST_VISIBLE, 49),
-                    (false, preview) => {
-                        let width = size.0.min(64);
-                        (if preview { width } else { width - 6 }, size.1.min(21) - 7, width)
-                    }
-                };
-                FileView { location: file.location(path_width), body: file.body(width, height), status: file.status() }
-            })
-        } else { None };
+        let show_files = if state.screen == Screen::Files && (pixels || (size.0 >= 40 && size.1 >= 14)) {
+            if let Some(file) = state.files.as_mut() {
+                // Use the same width for browser and reader requests; the app
+                // receives a separate browser presentation limit.
+                let (width, height) = if pixels { (52, 11) } else { (size.0.min(64), size.1.min(21) - 7) };
+                let (browser_width, slots, path) = if pixels { (37, pixel::LIST_VISIBLE, 49) }
+                    else { (width - 6, height, width) };
+                file.viewport((browser_width, slots, path, width, height));
+            }
+            true
+        } else { false };
+        if let Some(pane) = state.terminal.as_mut().filter(|_| state.screen == Screen::Terminal) {
+            if pixels { pane.viewport(52, 15); }
+            else if size.0 >= 40 && size.1 >= 14 { pane.viewport(size.0.min(64), (size.1 - 4).min(16)); }
+        }
+        let files = state.files.as_ref().filter(|_| show_files).map(|file| &file.view);
         let wifi = (state.screen == Screen::Wifi && (pixels || (size.0 >= 40 && size.1 >= 14)))
             .then(|| if pixels { state.wifi.view(45, pixel::LIST_VISIBLE) }
                   else { state.wifi.view(size.0.min(64) - 2, size.1.min(21) - 5) });
@@ -368,7 +370,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
     let managed = local && env::var("CARDPUTER_UI_TTY1_SESSION").as_deref() == Ok("1");
     let mut gesture = if local { gesture::GestureWatch::open().ok() } else { None };
     let signals = linux::Signals::open()?;
-    let _terminal = linux::Terminal::enter(managed)?;
+    let mut terminal = linux::Terminal::enter(managed)?;
     let mut display = if let Some(fd) = opts.memory_fd {
         let output = linux::duplicate(fd)?;
         Display::Memory(output, vec![0; pixel::W * pixel::H * 2], pixel::Pixel::new(&cfg))
@@ -391,6 +393,12 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
             let now = Instant::now();
             let mut deadlines = Vec::with_capacity(5);
             state.wifi.poll();
+            if let Some(file) = &mut state.files {
+                file.pump(0);
+            }
+            if let Some(pane) = &mut state.terminal {
+                if !pane.pump() { state.close_terminal(); }
+            }
             if state.wifi.busy() { deadlines.push(now + Duration::from_millis(100)); }
             let signout_due = (managed && cfg.timeouts[2] != 0)
                 .then(|| state.last_session + Duration::from_secs(cfg.timeouts[2]));
@@ -412,6 +420,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                 }
             }
             let size = match display { Display::Ansi(_) => linux::size()?, _ => (64, 21) };
+            terminal.capture(active && state.screen == Screen::Terminal)?;
             if active {
                 let big = size.0 >= 40 && size.1 >= 14;
                 let visible = big && (state.screen == Screen::System || (cfg.visible &&
@@ -450,9 +459,13 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                     }
                 }
             }
+            deadlines.extend(state.files.as_ref().and_then(files::Files::deadline));
+            deadlines.extend(state.terminal.as_ref().and_then(terminal::Terminal::deadline));
             let gesture_fd = gesture.as_ref().map_or(-1, |watch| watch.fd());
-            let [keystroke, notification, hold, update_done] = linux::wait(
-                [if active { 0 } else { -1 }, signals.fd(), gesture_fd, state.updates.fd()],
+            let files_fd = state.files.as_ref().map_or(-1, files::Files::fd);
+            let terminal_fd = state.terminal.as_ref().map_or(-1, terminal::Terminal::fd);
+            let [keystroke, notification, hold, update_done, _, _] = linux::wait(
+                [if active { 0 } else { -1 }, signals.fd(), gesture_fd, state.updates.fd(), files_fd, terminal_fd],
                 deadlines.into_iter().min())?;
             if update_done { state.updates.complete(); }
             let mut buffer = [0_u8; 128];
@@ -501,6 +514,18 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
             last_input = Instant::now();
             if state.screen == Screen::Sleep {
                 state.lock();
+                continue;
+            }
+            if state.screen == Screen::Terminal {
+                state.last_session = last_input;
+                let first_shortcut = buffer[..n].iter().position(|byte| matches!(byte, 0x1d | 0x1e));
+                if let Some(pane) = &mut state.terminal { pane.input(&buffer[..first_shortcut.unwrap_or(n)]); }
+                if let Some(at) = first_shortcut {
+                    if buffer[at] == 0x1d { state.close_terminal(); }
+                    else { state.lock(); }
+                    input = Input::default();
+                }
+                buffer[..n].fill(0);
                 continue;
             }
             let keys = input.read(&buffer[..n]);

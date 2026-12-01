@@ -220,7 +220,7 @@ impl Pixel {
                             p.rect(x + 3, y + 4, 3, CELL_H - 8, p.accent);
                         }
                         let color = if selected { p.accent } else { p.ink };
-                        let icon = if state.installed { ICONS[1] } else { TERMINAL_ICON };
+                        let icon = if state.installed && first + slot == 0 { ICONS[1] } else { TERMINAL_ICON };
                         p.spans(x + (TILE_W - 33) / 2, y + 7, icon, 3, color);
                         let room = TILE_W - 16;
                         let label = app_label(name, usize::from((room + 1) / 6));
@@ -245,6 +245,20 @@ impl Pixel {
         let mut keys = vec![(&*move_keys, "Move"), (&*key, "View"), ("Esc", "Back")];
         if state.installed { keys.insert(1, ("Enter", "Open")); }
         self.footer(&keys, "");
+    }
+    fn terminal(&mut self, f: &Frame<'_>) {
+        let pane = &f.state.terminal.as_ref().unwrap().view;
+        self.header("Terminal", if pane.offset > 0 { "History" } else { "" });
+        for row in 0..15 {
+            let y = 25 + row as u16 * 8;
+            let text = pane.lines.get(row).map_or("", String::as_str);
+            let cursor = pane.cursor.filter(|&(at, col)| at == row && col < 52).map(|(_, col)| col);
+            self.zone(row, [3, y, 313, 8], &format!("{cursor:?}:{text}"), |p| {
+                p.text(3, y, &text[..text.len().min(52)], p.ink, 1);
+                if let Some(col) = cursor { p.rect(3 + 6 * col as u16, y + 7, 5, 1, p.accent); }
+            });
+        }
+        self.footer(&[("Ctrl-]", "Back"), ("Ctrl-^", "Lock")], pane.message);
     }
     fn files(&mut self, cfg: &Config, f: &Frame<'_>) {
         use crate::files::Body;
@@ -271,7 +285,7 @@ impl Pixel {
                 }
             }
         }
-        self.zone(12, [2, 145, 316, 7], files.status, |p| p.text(3, 145, files.status, p.quiet, 1));
+        self.zone(12, [2, 145, 316, 7], &files.status, |p| p.text(3, 145, &files.status, p.quiet, 1));
         let keys = crate::file_keys(cfg, preview);
         self.footer(&keys.iter().map(|(k, action)| (&**k, *action)).collect::<Vec<_>>(), "");
     }
@@ -412,6 +426,7 @@ impl Pixel {
             Screen::Home => self.home(cfg, frame),
             Screen::Apps => self.apps(cfg, frame),
             Screen::Files => self.files(cfg, frame),
+            Screen::Terminal => self.terminal(frame),
             Screen::System => self.system(cfg, frame),
             Screen::Settings => self.settings(cfg, frame),
             Screen::Wifi => self.wifi(cfg, frame),

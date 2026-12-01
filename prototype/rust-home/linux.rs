@@ -79,7 +79,7 @@ pub fn bytes(fd: i32, output: &mut [u8]) -> io::Result<usize> {
     if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result as usize) }
 }
 
-pub struct Terminal(Termios);
+pub struct Terminal { original: Termios, shell: Termios, captured: bool }
 impl Terminal {
     pub fn enter(managed: bool) -> io::Result<Self> {
         let mut original = Termios::default();
@@ -87,15 +87,28 @@ impl Terminal {
         let mut raw = original;
         raw.input &= !0x400; // IXON
         raw.local &= !(0x2 | 0x8 | 0x8000); // ICANON, ECHO, IEXTEN
-        if managed { raw.local &= !1; } // ISIG\n        raw.keys[10] = 0; // VSUSP
+        if managed { raw.local &= !1; } // ISIG
+        raw.keys[10] = 0; // VSUSP
         raw.keys[6] = 1; // VMIN
         raw.keys[5] = 0; // VTIME
         checked(unsafe { tcsetattr(0, 2, &raw) })?;
-        Ok(Self(original))
+        Ok(Self { original, shell: raw, captured: false })
+    }
+
+    pub fn capture(&mut self, capture: bool) -> io::Result<()> {
+        if self.captured == capture { return Ok(()); }
+        let mut mode = self.shell;
+        if capture {
+            mode.input &= !(0x40 | 0x80 | 0x100); // INLCR, IGNCR, ICRNL
+            mode.local &= !1; // ISIG; deliver Ctrl-C and other keys to the child PTY
+        }
+        checked(unsafe { tcsetattr(0, 0, &mode) })?;
+        self.captured = capture;
+        Ok(())
     }
 }
 impl Drop for Terminal {
-    fn drop(&mut self) { unsafe { tcsetattr(0, 2, &self.0); } }
+    fn drop(&mut self) { unsafe { tcsetattr(0, 2, &self.original); } }
 }
 
 static SIGNAL_OUT: AtomicI32 = AtomicI32::new(-1);

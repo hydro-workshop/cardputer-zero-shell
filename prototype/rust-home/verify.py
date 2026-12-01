@@ -629,10 +629,10 @@ if __name__ == "__main__":
         work = Path(scratch)
         apps_work = work / "apps"
         apps_work.mkdir()
-        verify_apps(rust, fixture_binary, apps_work)
+        verify_apps(fixture_binary, fixture_binary, apps_work)
         files_work = work / "files"
         files_work.mkdir()
-        verify_files(rust, fixture_binary, files_work)
+        verify_files(fixture_binary, fixture_binary, files_work)
         settings_work = work / "settings"
         settings_work.mkdir()
         verify_settings(rust, fixture_binary, settings_work)

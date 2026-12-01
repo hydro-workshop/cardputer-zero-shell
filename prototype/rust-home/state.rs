@@ -1,4 +1,4 @@
-use crate::{Config, Key, Screen, files::Files, updates::Updates, wifi::Wifi};
+use crate::{Config, Key, Screen, files::Files, terminal::Terminal, updates::Updates, wifi::Wifi};
 use std::{borrow::Cow, fs::{self, DirBuilder, File, OpenOptions}, io::{self, Write}, os::unix::fs::{DirBuilderExt, OpenOptionsExt},
           path::{Path, PathBuf}, time::Instant};
 
@@ -43,6 +43,8 @@ pub struct State {
     pub confirm: bool,
     pub signout: bool,
     pub files: Option<Files>,
+    pub terminal: Option<Terminal>,
+    demo: bool,
     pub wifi: Wifi,
     pub updates: Updates,
     files_origin: Screen,
@@ -56,9 +58,10 @@ impl State {
         let mut wifi = Wifi::new(demo);
         if cfg.start == Screen::Wifi { wifi.scan(); }
         Self { screen: cfg.start, return_to: Screen::Home, selected: cfg.selected, idle_since: now,
-               last_session: now, managed, apps: if installed { vec![cfg.labels[1].clone()] } else { fixture },
+               last_session: now, managed, apps: if installed { vec![cfg.labels[1].clone(), "Terminal".into()] } else { fixture },
                installed, app: 0, settings: 0, notice: String::new(), confirm: false, signout: false,
                files: if cfg.start == Screen::Files { Some(Files::open()) } else { None },
+               terminal: None, demo,
                files_origin: Screen::Apps, directory, wifi, updates: Updates::new(demo) }
     }
 
@@ -122,7 +125,13 @@ impl State {
             }
             Screen::Apps => {
                 if key == Key::View { self.edit(cfg, 0, key); }
-                else if key == Key::Enter && self.installed { self.open_files(Screen::Apps); }
+                else if key == Key::Enter && self.installed {
+                    if self.app == 0 { self.open_files(Screen::Apps); }
+                    else {
+                        self.terminal = Some(Terminal::open(self.demo));
+                        self.screen = Screen::Terminal;
+                    }
+                }
                 else if !self.apps.is_empty() {
                     if cfg.grid {
                         step *= grid(width) as isize;
@@ -154,6 +163,12 @@ impl State {
         self.files = Some(Files::open());
         self.files_origin = origin;
         self.screen = Screen::Files;
+    }
+
+    pub fn close_terminal(&mut self) {
+        self.terminal = None;
+        if self.screen == Screen::Terminal { self.screen = Screen::Apps; }
+        if self.return_to == Screen::Terminal { self.return_to = Screen::Apps; }
     }
 
     pub fn lock(&mut self) {
