@@ -88,6 +88,13 @@ for dir in usr/local/bin usr/local/libexec/cardputer-zero-ui etc/profile.d \
     inspect_dirs "$dir"
 done
 
+for file in usr/local/bin/cardputer-zero-ui usr/local/bin/cardputer-zero-ui-stop \
+            usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-process \
+            usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-panel-policy \
+            etc/profile.d/cardputer-zero-ui.sh; do
+    [ -L "$root/$file" ] || [ ! -d "$root/$file" ] || die "expected a file at $root/$file"
+done
+
 old_policy=/usr/local/libexec/cardputer-zero-ui/cz_panel.py
 new_policy=/usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-panel-policy
 want_rule() {
