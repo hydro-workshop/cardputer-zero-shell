@@ -237,10 +237,89 @@ def verify_apps(rust, fixture_binary, work):
                 app_screen = capture(ui, b"v")
                 grid_label(app_screen, 0, "Files", 2)
             opened = capture(ui, b"\r")
-            assert any(bitmap_matches(opened, "[+] Documents", 3, 36 + 10 * row, font) for row in range(11))
+            assert any(bitmap_matches(opened, "Documents", 20, 39 + 28 * row, font, 2) for row in range(4))
             assert capture(ui, b"\x1b") == app_screen
         assert capture(ui, b"\x1b") != app_screen
     assert (work / "cardputer-zero-ui/view").read_bytes() == b"grid\n"
+
+
+def verify_files(rust, fixture_binary, work):
+    home = work / "field-kit"
+    home.mkdir()
+    for name in ("Archive", "Documents", "Downloads", "Manuals", "Projects", "Reference"):
+        (home / name).mkdir()
+    for n in range(6):
+        (home / f"report-{n}.txt").touch()
+    filename = "A-very-long-field-notes-with-initial-observations-and-calibration-log.txt"
+    (home / "Projects" / filename).write_text("".join(f"Survey line {n:02}\n" for n in range(1, 22)))
+    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(work), XDG_STATE_HOME=str(work))
+    snapshot = work / "files.png"
+    subprocess.run([rust, "--demo", "files", "--snapshot", snapshot], env=env, check=True)
+    expected = png_rgb(snapshot)
+    frame = work / "files-live.png"
+    font = json.loads((HERE / "assets/bitmap.json").read_text())["font"]
+
+    def clipped(width):
+        tail = (width - 3) // 2
+        return filename[:width - 3 - tail] + "..." + filename[-tail:]
+
+    def capture(ui, keys=None):
+        if keys:
+            ui.send(keys)
+        assert len(ui.receive()) == 8
+        return png_rgb(frame)
+
+    def sample(pixels, x, y):
+        at = (y * 320 + x) * 3
+        return pixels[at:at + 3]
+
+    with Pty(memory_argv(fixture_binary, True, ["--demo", "home"]), work, pixels=True,
+             env_extra={"HOME": str(home), "CZ_TEST_MEMORY_IMAGE": str(frame)}) as ui:
+        capture(ui)
+        launcher = capture(ui, b"x")
+        top = capture(ui, b"\r")
+        assert top == expected
+        assert bitmap_matches(top, "Archive", 20, 39, font, 2)
+        assert bitmap_matches(top, "Folder", 293 - (6 * 6 - 1) * 2, 39, font, 2)
+        accent = sample(top, 8, 39)
+        assert accent == sample(top, 300, 39) == sample(top, 3, 156)
+
+        parent = capture(ui, b"xxxx")
+        assert bitmap_matches(parent, "Projects", 20, 95, font, 2)
+        assert sample(parent, 8, 95) == accent
+        assert sample(top, 310, 32) != sample(parent, 310, 32)
+        child = capture(ui, b"c")
+        assert bitmap_matches(child, clipped(37), 20, 42, font)
+        opened = capture(ui, b"\r")
+        assert bitmap_matches(opened, "Survey line 01", 3, 36, font)
+        assert bitmap_matches(opened, "Survey line 11", 3, 136, font)
+        scrolled = capture(ui, b"xxxxx")
+        assert bitmap_matches(scrolled, "Survey line 06", 3, 36, font)
+        assert capture(ui, b"\x1b") == child
+        assert capture(ui, b"z") == parent
+        assert capture(ui, b"\x1b") == launcher
+
+    with Pty([rust, "--demo", "home", "--renderer", "ansi"], work, size=(40, 14),
+             env_extra={"HOME": str(home)}) as ui:
+        ui.until(b"Lock")
+        ui.send(b"x\r")
+        ui.until(b"Archive")
+        ui.send(b"xxxx")
+        ui.until(b"Projects")
+        ui.send(b"c")
+        ui.until(clipped(34).encode())
+        ui.send(b"\r")
+        ui.until(b"Survey line 01")
+        ui.send(b"x" * 10)
+        ui.until(b"Survey line 17")
+        ui.send(b"\x1b")
+        ui.until(clipped(34).encode())
+        ui.send(b"z")
+        ui.until(b"Projects")
+        ui.send(b"\r")
+        ui.until(clipped(34).encode())
+        ui.send(b"\x1b")
+        ui.until(b"Lock")
 
 
 def verify_settings(rust, fixture_binary, work):
@@ -434,7 +513,7 @@ def verify(baseline, rust, fixture_binary, work):
     config = work / "custom.ini"
     config.write_text("[display]\nforeground=cyan\nclock=12h\nbright=off\n"
                       "[navigation]\ndefault_item=files\n[labels]\napps=Applications\n")
-    rg = ["home", "system", "lock", "files"]
+    rg = ["home", "system", "lock"]
     home = work / "fixture-home"
     home.mkdir()
     (home / "docs").mkdir()
@@ -449,7 +528,7 @@ def verify(baseline, rust, fixture_binary, work):
             assert png_rgb(native) == png_rgb(original), (screen, args)
 
     for size in ((64, 21), (63, 20), (40, 14)):
-        for args in (["--demo", "home"], ["--demo", "files"], ["--demo", "system"], ["--demo", "lock"]):
+        for args in (["--demo", "home"], ["--demo", "system"], ["--demo", "lock"]):
             frames = []
             for entry in (baseline, rust):
                 with Pty([entry, *args, "--renderer", "ansi"], work, size=size,
@@ -495,7 +574,7 @@ def verify(baseline, rust, fixture_binary, work):
     before = transitions(baseline, False, unchanged)
     after = transitions(fixture_binary, True, unchanged + settings)
     for index, (left, right) in enumerate(zip(before, after[:len(unchanged)], strict=True)):
-        if index not in (1, 2, 11):  # Apps grid, list, and Back from Files.
+        if index in (0, 6, 7, 12, 13):  # Unchanged Home and Lock frames.
             assert left == right, f"pixel or damage mismatch after transition {index}"
     for i in range(len(unchanged), len(after)):
         assert after[i - 1][1] != after[i][1], f"Settings failed to redraw after transition {i}"
@@ -551,6 +630,9 @@ if __name__ == "__main__":
         apps_work = work / "apps"
         apps_work.mkdir()
         verify_apps(rust, fixture_binary, apps_work)
+        files_work = work / "files"
+        files_work.mkdir()
+        verify_files(rust, fixture_binary, files_work)
         settings_work = work / "settings"
         settings_work.mkdir()
         verify_settings(rust, fixture_binary, settings_work)
@@ -558,4 +640,4 @@ if __name__ == "__main__":
         wifi_work.mkdir()
         verify_wifi(rust, fixture_binary, wifi_work)
         verify(baseline, rust, fixture_binary, work)
-    print("Apps navigation, Settings scrolling, Wi-Fi fixtures and isolation, pixel and ANSI parity on unchanged screens, fallback and preference round-trip passed")
+    print("Apps and Files navigation, Settings scrolling, Wi-Fi fixtures and isolation, pixel and ANSI parity on unchanged screens, fallback and preference round-trip passed")

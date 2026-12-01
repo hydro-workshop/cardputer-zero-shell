@@ -91,11 +91,11 @@ impl Canvas {
             self.center(self.h / 2 - 2, if cfg.grid { "[ ] [ ] [ ]" } else { "[-]  ------" }, DIM);
             self.center(self.h / 2, "No apps installed", BASE);
         } else {
-            use crate::state::{app_label, app_start, grid};
+            use crate::state::{app_label, viewport_start, grid};
             let columns = if cfg.grid { grid(self.w) } else { 1 };
             let cell = (self.w - 3) / columns;
             let rows = (self.h - 4) / 2;
-            let start = app_start(state.app, state.apps.len(), columns, rows);
+            let start = viewport_start(state.app, state.apps.len(), columns, rows);
             for (i, name) in state.apps.iter().skip(start).take(columns * rows).enumerate() {
                 let selected = start + i == state.app;
                 let x = 1 + cell * (i % columns);
@@ -113,14 +113,24 @@ impl Canvas {
         self.footer(&keys);
     }
     fn files(&mut self, cfg: &Config, f: &Frame<'_>) {
+        use crate::files::Body;
         let files = f.files.as_ref().unwrap();
-        self.header(&cfg.labels[1], if files.preview { "[READ]" } else { "" });
+        let preview = files.body.preview();
+        self.header(&cfg.labels[1], if preview { "[READ]" } else { "" });
         self.text(0, 2, &files.location, DIM);
-        for (i, (label, selected)) in files.rows.iter().enumerate() {
-            self.padded(0, 4 + i, self.w, label, if *selected { SELECTED } else { BASE });
+        match &files.body {
+            Body::Directory { rows, .. } => {
+                for (i, row) in rows.iter().enumerate() {
+                    let label = format!("{}{}", row.kind.marker(), row.name);
+                    self.padded(1, 4 + i, self.w - 2, &label, if row.selected { SELECTED } else { BASE });
+                }
+            }
+            Body::Preview(lines) => {
+                for (i, line) in lines.iter().enumerate() { self.text(0, i + 4, line, BASE); }
+            }
         }
         self.text(0, self.h - 3, files.status, DIM);
-        let keys = crate::file_keys(cfg, files.preview);
+        let keys = crate::file_keys(cfg, preview);
         self.footer(&keys.iter().map(|(k, action)| (&**k, *action)).collect::<Vec<_>>());
     }
     fn system(&mut self, cfg: &Config, f: &Frame<'_>) {

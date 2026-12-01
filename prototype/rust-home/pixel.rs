@@ -192,7 +192,7 @@ impl Pixel {
         });
     }
     fn apps(&mut self, cfg: &Config, f: &Frame<'_>) {
-        use crate::state::{app_label, app_start};
+        use crate::state::{app_label, viewport_start};
         self.header(&cfg.labels[0], if cfg.grid { "grid" } else { "list" });
         let state = f.state;
         if state.apps.is_empty() {
@@ -202,7 +202,7 @@ impl Pixel {
             });
         } else {
             let (columns, rows) = if cfg.grid { (3, 2) } else { (1, LIST_VISIBLE) };
-            let first = app_start(state.app, state.apps.len(), columns, rows);
+            let first = viewport_start(state.app, state.apps.len(), columns, rows);
             if cfg.grid {
                 const GRID_TOP: u16 = 26;
                 const CELL_W: u16 = 102;
@@ -247,19 +247,32 @@ impl Pixel {
         self.footer(&keys, "");
     }
     fn files(&mut self, cfg: &Config, f: &Frame<'_>) {
+        use crate::files::Body;
         let files = f.files.as_ref().unwrap();
-        self.header(&cfg.labels[1], if files.preview { "Read" } else { "" });
-        self.zone(11, [2, 23, 316, 11], &files.location, |p| p.text(3, 25, &files.location, p.quiet, 1));
-        for i in 0..11 {
-            let (label, picked) = files.rows.get(i).map_or(("", false), |(lab, sel)| (&**lab, *sel));
-            let y = 35 + i as u16 * 10;
-            self.zone(i, [2, y, 316, 10], &format!("{picked}\n{label}"), |p| {
-                if picked { p.rect(2, y, 316, 10, p.accent); }
-                p.text(3, y + 1, label, if picked { p.bg } else { p.ink }, 1);
-            });
+        let preview = files.body.preview();
+        self.header(&cfg.labels[1], if preview { "Read" } else { "" });
+        self.zone(11, [2, 22, 316, 10], &files.location, |p| p.text(LIST_LABEL_X, 23, &files.location, p.quiet, 1));
+        match &files.body {
+            Body::Directory { rows, first, count } => {
+                const TOP: u16 = 32;
+                const ROW: u16 = 28;
+                for slot in 0..LIST_VISIBLE {
+                    let (name, kind, selected) = rows.get(slot)
+                        .map_or(("", "", false), |row| (row.name.as_str(), row.kind.label(), row.selected));
+                    self.list_row(slot, TOP + slot as u16 * ROW, ROW, name, kind, selected);
+                }
+                self.scroll_rail(TOP, ROW * LIST_VISIBLE as u16, *first, *count, LIST_VISIBLE);
+            }
+            Body::Preview(lines) => {
+                for i in 0..11 {
+                    let line = lines.get(i).map_or("", String::as_str);
+                    let y = 35 + i as u16 * 10;
+                    self.zone(i, [2, y, 316, 10], line, |p| p.text(3, y + 1, line, p.ink, 1));
+                }
+            }
         }
         self.zone(12, [2, 145, 316, 7], files.status, |p| p.text(3, 145, files.status, p.quiet, 1));
-        let keys = crate::file_keys(cfg, files.preview);
+        let keys = crate::file_keys(cfg, preview);
         self.footer(&keys.iter().map(|(k, action)| (&**k, *action)).collect::<Vec<_>>(), "");
     }
     fn system(&mut self, cfg: &Config, f: &Frame<'_>) {
@@ -365,6 +378,7 @@ impl Pixel {
         let option = match screen {
             Screen::Home | Screen::Lock(_) => u8::from(cfg.visible),
             Screen::Apps => u8::from(cfg.grid),
+            Screen::Files => u8::from(frame.files.as_ref().unwrap().body.preview()),
             Screen::Wifi => match frame.wifi.as_ref().map(|view| view.layout) {
                 Some(crate::wifi::Layout::List { pinned, .. }) => 1 + pinned as u8,
                 Some(crate::wifi::Layout::Menu { .. }) => 3,

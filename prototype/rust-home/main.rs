@@ -172,7 +172,7 @@ impl Config {
 }
 
 struct FileView {
-    location: String, rows: Vec<(String, bool)>, preview: bool, status: &'static str,
+    location: String, body: files::Body, status: &'static str,
 }
 struct Frame<'a> {
     screen: Screen, selected: usize, status: &'a Status, clock: String, date: String,
@@ -183,10 +183,16 @@ impl<'a> Frame<'a> {
            size: (usize, usize), pixels: bool) -> Self {
         let (clock, date, lock_clock, lock_date) = linux::clock(opts.demo.is_some(), cfg.twelve);
         let files = if state.screen == Screen::Files && (pixels || (size.0 >= 40 && size.1 >= 14)) {
-            let (width, height) = if pixels { (52, 11) } else { (size.0.min(64), size.1.min(21) - 7) };
-            state.files.as_mut().map(|file| FileView {
-                location: file.location(width), rows: file.body(width, height),
-                preview: file.preview(), status: file.status(),
+            state.files.as_mut().map(|file| {
+                let (width, height, path_width) = match (pixels, file.preview()) {
+                    (true, true) => (52, 11, 49),
+                    (true, false) => (37, pixel::LIST_VISIBLE, 49),
+                    (false, preview) => {
+                        let width = size.0.min(64);
+                        (if preview { width } else { width - 6 }, size.1.min(21) - 7, width)
+                    }
+                };
+                FileView { location: file.location(path_width), body: file.body(width, height), status: file.status() }
             })
         } else { None };
         let wifi = (state.screen == Screen::Wifi && (pixels || (size.0 >= 40 && size.1 >= 14)))

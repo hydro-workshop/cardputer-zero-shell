@@ -5,7 +5,27 @@ use std::{ffi::{CString, OsStr, OsString}, fs::{self, File, OpenOptions},
 
 const LIMIT: usize = 16 * 1024;
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind { Directory, File, Other }
+pub enum Kind { Directory, File, Other }
+
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self { Self::Directory => "Folder", Self::File => "File", Self::Other => "Other" }
+    }
+    pub fn marker(self) -> &'static str {
+        match self { Self::Directory => "[+] ", Self::File => "    ", Self::Other => "[!] " }
+    }
+}
+
+pub struct Row { pub name: String, pub kind: Kind, pub selected: bool }
+
+pub enum Body {
+    Directory { rows: Vec<Row>, first: usize, count: usize },
+    Preview(Vec<String>),
+}
+
+impl Body {
+    pub fn preview(&self) -> bool { matches!(self, Self::Preview(_)) }
+}
 
 struct Entry { name: OsString, kind: Kind, order: String }
 
@@ -13,7 +33,9 @@ pub fn ascii(value: &str) -> String {
     value.chars().map(|c| if (' '..='~').contains(&c) { c } else { '?' }).collect()
 }
 fn clip(value: String, width: usize) -> String {
-    if value.len() <= width { value } else { format!("{}...", &value[..width - 3]) }
+    if value.len() <= width { return value; }
+    let tail = (width - 3) / 2;
+    format!("{}...{}", &value[..width - 3 - tail], &value[value.len() - tail..])
 }
 
 pub struct Files {
@@ -171,7 +193,7 @@ impl Files {
         true
     }
 
-    pub fn body(&mut self, width: usize, height: usize) -> Vec<(String, bool)> {
+    pub fn body(&mut self, width: usize, height: usize) -> Body {
         if let Some((_, lines)) = &self.preview {
             if self.width != width {
                 self.wrapped.clear();
@@ -184,13 +206,14 @@ impl Files {
                 self.width = width;
                 self.line = self.line.min(self.wrapped.len().saturating_sub(1));
             }
-            return self.wrapped.iter().skip(self.line).take(height).cloned().map(|line| (line, false)).collect();
+            return Body::Preview(self.wrapped.iter().skip(self.line).take(height).cloned().collect());
         }
-        let start = self.index / height * height;
-        self.entries.iter().enumerate().skip(start).take(height).map(|(index, entry)| {
-            let prefix = match entry.kind { Kind::Directory => "[+] ", Kind::File => "    ", Kind::Other => "[!] " };
-            (clip(format!("{prefix}{}", ascii(&display(&entry.name))), width), index == self.index)
-        }).collect()
+        let count = self.entries.len();
+        let first = crate::state::viewport_start(self.index, count, 1, height);
+        let rows = self.entries.iter().enumerate().skip(first).take(height).map(|(index, entry)| Row {
+            name: clip(ascii(&display(&entry.name)), width), kind: entry.kind, selected: index == self.index,
+        }).collect();
+        Body::Directory { rows, first, count }
     }
 
     pub fn preview(&self) -> bool { self.preview.is_some() }
