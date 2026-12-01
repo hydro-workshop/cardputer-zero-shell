@@ -19,6 +19,8 @@ CZ_CASEFOLD=$(realpath "$out/casefold.rs") CZ_ASSETS=$(realpath "$out/assets.rs"
     -C "linker=${CC:-cc}" -C "link-arg=$(realpath "$out/raster.o")" \
     "$@" "$here/main.rs" -o "$out/cardputer-zero-ui-rust"
 
+printf '\nCARDPUTER-ZERO-UI-VERSION=%s\n' "$(cat "$root/VERSION")" >> "$out/cardputer-zero-ui-rust"
+
 for utility in process panel-policy; do
     source=$(printf '%s' "$utility" | tr '-' '_')
     "${RUSTC:-rustc}" --edition=2024 -C opt-level=s -C lto=fat -C codegen-units=1 -C strip=symbols \

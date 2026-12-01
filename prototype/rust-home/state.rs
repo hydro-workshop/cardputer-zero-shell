@@ -1,4 +1,4 @@
-use crate::{Config, Key, Screen, files::Files, wifi::Wifi};
+use crate::{Config, Key, Screen, files::Files, updates::Updates, wifi::Wifi};
 use std::{borrow::Cow, fs::{self, DirBuilder, File, OpenOptions}, io::{self, Write}, os::unix::fs::{DirBuilderExt, OpenOptionsExt},
           path::{Path, PathBuf}, time::Instant};
 
@@ -44,6 +44,7 @@ pub struct State {
     pub signout: bool,
     pub files: Option<Files>,
     pub wifi: Wifi,
+    pub updates: Updates,
     files_origin: Screen,
     directory: Option<PathBuf>,
 }
@@ -58,7 +59,7 @@ impl State {
                last_session: now, managed, apps: if installed { vec![cfg.labels[1].clone()] } else { fixture },
                installed, app: 0, settings: 0, notice: String::new(), confirm: false, signout: false,
                files: if cfg.start == Screen::Files { Some(Files::open()) } else { None },
-               files_origin: Screen::Apps, directory, wifi }
+               files_origin: Screen::Apps, directory, wifi, updates: Updates::new(demo) }
     }
 
     pub fn interact(&mut self, key: Key, cfg: &mut Config, width: usize) -> bool {
@@ -104,6 +105,11 @@ impl State {
             if !self.wifi.interact(key) { self.screen = Screen::Settings; }
             return false;
         }
+        if self.screen == Screen::Updates {
+            if key == Key::Back { self.screen = Screen::Settings; }
+            if matches!(key, Key::Enter | Key::Right) { self.updates.activate(); }
+            return false;
+        }
         if key == Key::Back { self.screen = Screen::Home; return false; }
         let mut step = delta(key);
         match self.screen {
@@ -127,8 +133,10 @@ impl State {
             }
             Screen::Settings => {
                 let count = self.preference_count();
-                self.settings = cycle(self.settings, step, count + 1);
+                self.settings = cycle(self.settings, step, count + 2);
                 if self.settings == count {
+                    if matches!(key, Key::Enter | Key::Right) { self.screen = Screen::Updates; }
+                } else if self.settings == count + 1 {
                     if matches!(key, Key::Enter | Key::Right) {
                         self.screen = Screen::Wifi;
                         self.wifi.scan();
@@ -181,7 +189,7 @@ impl State {
             if cfg.fixed[i] { value.push_str(" (config)"); }
             values.push(value);
         }
-        SETTINGS.into_iter().zip(values).chain([("Wi-Fi", "Networks".into())]).collect()
+        SETTINGS.into_iter().zip(values).chain([("Updates", "Alpha".into()), ("Wi-Fi", "Networks".into())]).collect()
     }
 
     fn edit(&mut self, cfg: &mut Config, item: usize, key: Key) {

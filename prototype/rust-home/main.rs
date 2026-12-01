@@ -10,6 +10,7 @@ mod gesture;
 mod png;
 mod wifi;
 mod network_manager;
+mod updates;
 use state::{State, TIMEOUTS, TIMEOUT_FILES, THEMES};
 
 use status::{Status, invalid};
@@ -21,12 +22,13 @@ const COLORS: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta",
 const ITEMS: [&str; 4] = ["apps", "files", "system", "settings"];
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Screen { Home, Apps, Files, System, Settings, Wifi, Lock(bool), Sleep }
+enum Screen { Home, Apps, Files, System, Settings, Wifi, Updates, Lock(bool), Sleep }
 impl Screen {
     fn parse(name: &str) -> io::Result<Self> {
         match name {
             "home" => Ok(Self::Home), "apps" => Ok(Self::Apps), "files" => Ok(Self::Files),
             "system" => Ok(Self::System), "settings" => Ok(Self::Settings), "wifi" => Ok(Self::Wifi), "lock" => Ok(Self::Lock(false)),
+            "updates" => Ok(Self::Updates),
             _ => Err(invalid(format!("unsupported screen {name}"))),
         }
     }
@@ -282,7 +284,7 @@ impl Options {
                 std::process::exit(0);
             }
             if arg == "--help" || arg == "-h" {
-                println!("usage: cardputer-zero-ui [--version] [--config FILE] [--demo home|apps|files|system|settings|wifi|lock] [--fixture FILE] [--renderer ansi|pixel] [--snapshot PNG]");
+                println!("usage: cardputer-zero-ui [--version] [--config FILE] [--demo home|apps|files|system|settings|wifi|updates|lock] [--fixture FILE] [--renderer ansi|pixel] [--snapshot PNG]");
                 std::process::exit(0);
             }
             let (name, value) = if let Some((name, value)) = arg.split_once('=') {
@@ -449,8 +451,10 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                 }
             }
             let gesture_fd = gesture.as_ref().map_or(-1, |watch| watch.fd());
-            let [keystroke, notification, hold] = linux::wait(
-                [if active { 0 } else { -1 }, signals.fd(), gesture_fd], deadlines.into_iter().min())?;
+            let [keystroke, notification, hold, update_done] = linux::wait(
+                [if active { 0 } else { -1 }, signals.fd(), gesture_fd, state.updates.fd()],
+                deadlines.into_iter().min())?;
+            if update_done { state.updates.complete(); }
             let mut buffer = [0_u8; 128];
             if notification {
                 let n = linux::bytes(signals.fd(), &mut buffer)?;

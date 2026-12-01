@@ -365,8 +365,8 @@ def verify_settings(rust, fixture_binary, work):
         check(top, ("Apps view", "Clock", "Home / lock status", "Bright text"), 0)
         middle = capture(ui, b"xxxx")
         check(middle, ("Home / lock status", "Bright text", "Theme", "Screen timeout"), 2)
-        bottom = capture(ui, b"xxx")
-        check(bottom, ("Theme", "Screen timeout", "Lock timeout", "Wi-Fi"), 3)
+        bottom = capture(ui, b"xxxx")
+        check(bottom, ("Screen timeout", "Lock timeout", "Updates", "Wi-Fi"), 3)
         assert capture(ui, b"\r") == snapshots["wifi"]
         assert capture(ui, b"\x1b") == bottom
         assert capture(ui, b"\x1b") == snapshots["home"]
@@ -384,8 +384,8 @@ def verify_settings(rust, fixture_binary, work):
         check(top, ("Apps view", "Clock", "Home / lock status", "Bright text"), 0)
         middle = capture(ui, b"xxxx")
         check(middle, ("Home / lock status", "Bright text", "Theme", "Screen timeout"), 2)
-        bottom = capture(ui, b"xxxx")
-        check(bottom, ("Screen timeout", "Lock timeout", "Sign-out timeout", "Wi-Fi"), 3)
+        bottom = capture(ui, b"xxxxx")
+        check(bottom, ("Lock timeout", "Sign-out timeout", "Updates", "Wi-Fi"), 3)
         at = (320 * 22 + 310) * 3
         quiet = top[at:at + 3]
         assert thumb_start(top, quiet) == 22 < thumb_start(middle, quiet) < thumb_start(bottom, quiet)
@@ -395,7 +395,7 @@ def verify_settings(rust, fixture_binary, work):
     with Pty(memory_argv(fixture_binary, True, ["--config", str(config)]), work,
              pixels=True, managed=True, env_extra=env) as ui:
         capture(ui)
-        fixed = capture(ui, b"ff")
+        fixed = capture(ui, b"fff")
         value = "3599 s (config)"
         assert bitmap_matches(fixed, "Sign-out timeout", 20, 93, font)
         assert bitmap_matches(fixed, value, 293 - (len(value) * 6 - 1), 93, font)

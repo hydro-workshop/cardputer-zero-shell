@@ -9,8 +9,10 @@ usage() {
     cat <<'HELP'
 Usage: extras/install.sh --root PATH [--build-dir PATH] [--staging]
                          [--with-drm-uaccess] [--with-fbdev-uaccess]
+       extras/install.sh --root PATH --build-dir PATH --update-bootstrap
 Root is required. Pass / explicitly for the live machine.
 --staging assembles a non-live package tree with the caller's ownership.
+--update-bootstrap installs only the updater and UI on a mounted 1.0-alpha root.
 Optional access rules are off by default. An existing stock Cardputer rule
 is migrated when it still calls the retired Python panel helper.
 HELP
@@ -20,6 +22,7 @@ repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 build="$repo/prototype/rust-home/build"
 root_arg=
 staging=0
+bootstrap=0
 drm=0
 fbdev=0
 while [ "$#" -gt 0 ]; do
@@ -33,6 +36,7 @@ while [ "$#" -gt 0 ]; do
         --with-drm-uaccess) drm=1 ;;
         --with-fbdev-uaccess) fbdev=1 ;;
         --staging) staging=1 ;;
+        --update-bootstrap) bootstrap=1 ;;
         --help|-h) usage; exit 0 ;;
         *) die "unknown option $1" ;;
     esac
@@ -44,6 +48,13 @@ target=$(realpath -e -- "$root_arg") || die "target root does not exist"
 [ -d "$target" ] || die "target root must be a directory"
 [ "$target" != / ] || [ "$root_arg" = / ] || die "use --root / explicitly for a live install"
 root=$target
+if [ "$bootstrap" = 1 ]; then
+    [ "$root" != / ] && [ "$staging$drm$fbdev" = 000 ] ||
+        die "update bootstrap requires an offline root and no other install flags"
+    set -- cardputer-zero-ui-rust
+else
+    set -- cardputer-zero-ui-rust cardputer-zero-ui-process cardputer-zero-ui-panel-policy
+fi
 if [ "$target" = / ]; then
     [ "$staging" = 0 ] || die "staging requires a non-live root"
     [ "$(uname -m)" = aarch64 ] || die "the live target must be AArch64"
@@ -56,7 +67,7 @@ else
     owner="$(id -u):$(id -g)"
 fi
 
-for name in cardputer-zero-ui-rust cardputer-zero-ui-process cardputer-zero-ui-panel-policy; do
+for name do
     elf=$build/$name
     [ -f "$elf" ] && [ ! -L "$elf" ] && [ -x "$elf" ] || die "missing executable $elf; run the repository build"
     magic=$(od -An -v -tx1 -N7 -- "$elf" | tr -d '[:space:]')
@@ -83,20 +94,6 @@ inspect_dirs() {
         fi
     done
 }
-for dir in usr/local/bin usr/local/libexec/cardputer-zero-ui etc/profile.d \
-           etc/cardputer-zero-ui etc/udev/rules.d usr/local/libexec/cardputer-zero-ui/__pycache__; do
-    inspect_dirs "$dir"
-done
-
-for file in usr/local/bin/cardputer-zero-ui usr/local/bin/cardputer-zero-ui-stop \
-            usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-process \
-            usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-panel-policy \
-            etc/profile.d/cardputer-zero-ui.sh; do
-    [ -L "$root/$file" ] || [ ! -d "$root/$file" ] || die "expected a file at $root/$file"
-done
-
-old_policy=/usr/local/libexec/cardputer-zero-ui/cz_panel.py
-new_policy=/usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-panel-policy
 want_rule() {
     name=$1
     requested=$2
@@ -114,8 +111,25 @@ want_rule() {
     fi
 }
 
-drm=$(want_rule 73-cardputer-zero-drm.rules "$drm")
-fbdev=$(want_rule 72-cardputer-zero-lcd.rules "$fbdev")
+if [ "$bootstrap" = 0 ]; then
+    for dir in usr/local/bin usr/local/libexec/cardputer-zero-ui etc/profile.d \
+               etc/cardputer-zero-ui etc/udev/rules.d usr/local/libexec/cardputer-zero-ui/__pycache__; do
+        inspect_dirs "$dir"
+    done
+
+    for file in usr/local/bin/cardputer-zero-ui usr/local/bin/cardputer-zero-ui-update usr/local/bin/cardputer-zero-ui-stop \
+                usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-process \
+                usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-panel-policy \
+                etc/profile.d/cardputer-zero-ui.sh; do
+        [ -L "$root/$file" ] || [ ! -d "$root/$file" ] || die "expected a file at $root/$file"
+    done
+
+    old_policy=/usr/local/libexec/cardputer-zero-ui/cz_panel.py
+    new_policy=/usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-panel-policy
+
+    drm=$(want_rule 73-cardputer-zero-drm.rules "$drm")
+    fbdev=$(want_rule 72-cardputer-zero-lcd.rules "$fbdev")
+fi
 
 labels=none
 contexts=
@@ -163,9 +177,54 @@ put() {
     esac
 }
 
+if [ "$bootstrap" = 1 ]; then
+    inspect_dirs usr/local/bin
+    dir=$root/usr/local/bin
+    for path in "$root" "$root/usr" "$root/usr/local" "$dir"; do
+        [ "$(stat -c %u -- "$path")" = 0 ] || die "expected root ownership at $path"
+        mode=$(stat -c %a -- "$path")
+        [ "$((0$mode & 022))" = 0 ] || die "unsafe directory permissions at $path"
+    done
+    dest=$dir/cardputer-zero-ui
+    previous=$dir/.cardputer-zero-ui.previous
+    old=60301b4aa29ee1b68df7dc14a36884770e5cbecf172dc3ccef4c9359f4888c81
+    known_old() {
+        [ ! -L "$1" ] && [ -f "$1" ] &&
+            [ "$(stat -c '%a:%u:%g' -- "$1")" = 755:0:0 ] &&
+            [ "$(sha256sum < "$1" | cut -d ' ' -f 1)" = "$old" ]
+    }
+    [ ! -L "$dest" ] && [ -f "$dest" ] &&
+        [ "$(stat -c '%a:%u:%g' -- "$dest")" = 755:0:0 ] ||
+        die "expected the root-owned AArch64 UI"
+    if cmp -s -- "$build/cardputer-zero-ui-rust" "$dest"; then
+        known_old "$previous" || die "verified 1.0-alpha rollback binary is missing"
+    else
+        known_old "$dest" || die "offline bootstrap requires the published 1.0-alpha UI"
+        if [ -e "$previous" ] || [ -L "$previous" ]; then
+            known_old "$previous" || die "unexpected existing rollback binary"
+        else
+            ln -T -- "$dest" "$previous"
+            sync -f -- "$dir"
+        fi
+    fi
+    put "$repo/bin/cardputer-zero-ui-update" usr/local/bin/cardputer-zero-ui-update 755
+    if ! cmp -s -- "$build/cardputer-zero-ui-rust" "$dest"; then
+        temp=$(mktemp -- "$dir/.cz-bootstrap.XXXXXX")
+        install -o 0 -g 0 -m 0755 -- "$build/cardputer-zero-ui-rust" "$temp"
+        if [ "$labels" = offline ]; then chcon --reference="$dest" -- "$temp"; fi
+        sync -- "$temp"
+        mv -fT -- "$temp" "$dest"
+        temp=
+        sync -f -- "$dir"
+    fi
+    printf '%s\n' "Installed the offline UI bootstrap at $target."
+    exit 0
+fi
+
 put "$build/cardputer-zero-ui-process" usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-process 755
 put "$build/cardputer-zero-ui-panel-policy" usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-panel-policy 755
 put "$repo/bin/cardputer-zero-ui-stop" usr/local/bin/cardputer-zero-ui-stop 755
+put "$repo/bin/cardputer-zero-ui-update" usr/local/bin/cardputer-zero-ui-update 755
 if [ "$fbdev" = 1 ]; then
     put "$repo/extras/udev/72-cardputer-zero-lcd.rules" etc/udev/rules.d/72-cardputer-zero-lcd.rules 644
 fi

@@ -465,7 +465,7 @@ def test_timeout():
 
                 p.send(b"\t\rq")
                 p.expect("[LIST]", selected=True)
-                p.send(b"bf\rfff")
+                p.send(b"bf\rffff")
                 p.expect("Screen timeout", selected=True)
                 p.expect("1 s", selected=True)
                 p.send(b"z")
@@ -479,7 +479,7 @@ def test_timeout():
             with terminal(cols, lines, **settings) as p:
                 p.expect("Apps", selected=True)
                 assert p.read(1.2) == 0
-                p.send(b"f\rfff")
+                p.send(b"f\rffff")
                 p.expect("Screen timeout", selected=True)
                 p.expect("Off", selected=True)
                 p.send(b"c")
@@ -489,7 +489,7 @@ def test_timeout():
 
             with terminal(cols, lines, "--config", str(config), **settings) as p:
                 p.expect("Apps", selected=True)
-                p.send(b"f\rfff")
+                p.send(b"f\rffff")
                 p.expect("1 s (config)", selected=True)
                 p.send(b"c")
                 wait_blank(p)
@@ -555,7 +555,7 @@ def test_gestures():
                 p.expect("Tab then Enter")
                 p.send(b"\t\r")
                 p.expect("[GRID]", selected=True)
-                p.send(b"bf\rfff")
+                p.send(b"bf\rffff")
                 p.expect("Lock timeout", selected=True)
                 p.expect("1 s", selected=True)
                 p.send(b"z")
@@ -591,7 +591,7 @@ def test_signout():
             config.write_text("[display]\ntimeout_seconds=0\n[navigation]\nstart_screen=settings\n")
             with terminal(cols, lines, **managed) as p:
                 p.expect("Sign-out timeout")
-                p.send(b"ff")
+                p.send(b"fff")
                 p.expect("Off", selected=True)
                 p.send(b"l")
                 p.expect("Tab then Enter")
@@ -604,7 +604,7 @@ def test_signout():
             assert signout_path.read_text() == "120\n"
             with terminal(cols, lines, **managed) as p:
                 p.expect("Sign-out timeout")
-                p.send(b"ff")
+                p.send(b"fff")
                 p.expect("2 min", selected=True)
                 p.stop()
 

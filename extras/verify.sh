@@ -20,6 +20,8 @@ python3 -B tests/test_install.py
 python3 -B tests/test_stop.py
 python3 -B tests/test_getty.py
 python3 -B tests/test_pty.py
+python3 -B tests/test_updates.py
+python3 -B tests/test_update_ui.py
 PYTHONPATH=$repo/tests python3 -B - <<'PY'
 import subprocess
 import sys

@@ -1,0 +1,493 @@
+#!/usr/bin/python3 -I
+"""Manual Fedora AArch64 Cardputer Zero UI updater."""
+import base64
+import errno
+import fcntl
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import platform
+import pwd
+import re
+import signal
+import ssl
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlsplit
+
+REPO = "hydro-workshop/cardputer-zero-shell"
+RELEASES = f"/repos/{REPO}/releases?per_page=30"
+MANIFEST = "cardputer-zero-ui-update.manifest"
+SIGNATURE = MANIFEST + ".sig"
+PAYLOAD = "cardputer-zero-ui-update.bin"
+TARGET = "aarch64-linux-gnu"
+PUBLIC_KEY = b"""-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAgNP+c5cXZoz3ktUy0HqA/tCC505jHnCuzfE5swfcDkE=
+-----END PUBLIC KEY-----
+"""
+FINGERPRINT = "7f8c61989566515ccb62889753b4dae443d9a2b91f2b13e203b95bad3d64d083"
+BASELINE = "60301b4aa29ee1b68df7dc14a36884770e5cbecf172dc3ccef4c9359f4888c81"
+MARKER = b"\nCARDPUTER-ZERO-UI-VERSION="
+MAX_UI = 8 * 1024 * 1024
+LIMITS = (256, 64, MAX_UI)
+NAMES = (MANIFEST, SIGNATURE, PAYLOAD)
+CACHE = Path(".cache/cardputer-zero-ui")
+BUNDLE = "update.bundle"
+DEST = "cardputer-zero-ui"
+PREVIOUS = ".cardputer-zero-ui.previous"
+PENDING = ".cardputer-zero-ui.pending"
+LOCK = ".cardputer-zero-ui.update.lock"
+LOADER = "ld-linux-aarch64.so.1"
+LIBRARIES = frozenset(("libnm.so.0", "libglib-2.0.so.0", "libgobject-2.0.so.0",
+                       "libgio-2.0.so.0", "libgcc_s.so.1", "libc.so.6"))
+SAFE_OPEN = os.O_NOFOLLOW | os.O_NONBLOCK
+ENV = {"PATH": "/usr/bin:/usr/sbin", "LC_ALL": "C"}
+
+
+class UpdateError(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise UpdateError(message)
+
+
+def version(text):
+    match = re.fullmatch(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})-alpha", text)
+    require(match, "Unsupported version")
+    return tuple(map(int, match.groups()))
+
+
+def manifest_bytes(text, payload):
+    version(text)
+    return (f"cardputer-zero-ui-update-v1\nversion={text}\ntarget={TARGET}\n"
+            f"sha256={hashlib.sha256(payload).hexdigest()}\n").encode("ascii")
+
+
+def manifest_version(data):
+    match = re.fullmatch(rb"cardputer-zero-ui-update-v1\nversion=([0-9.]+-alpha)\n"
+                         rb"target=aarch64-linux-gnu\nsha256=[0-9a-f]{64}\n", data)
+    require(match, "Invalid manifest or target")
+    text = match[1].decode("ascii")
+    version(text)
+    return text
+
+
+def verify_manifest(work):
+    der = base64.b64decode(PUBLIC_KEY.splitlines()[1], validate=True)
+    require(der[:12] == bytes.fromhex("302a300506032b6570032100") and len(der) == 44
+            and hashlib.sha256(der).hexdigest() == FINGERPRINT, "Update key mismatch")
+    data = read_regular(work / MANIFEST, LIMITS[0], os.geteuid())
+    signature = read_regular(work / SIGNATURE, LIMITS[1], os.geteuid())
+    text = manifest_version(data)
+    require(len(signature) == 64, "Bad update signature")
+    put(work / "key.pem", PUBLIC_KEY)
+    try:
+        result = subprocess.run(
+            ["/usr/bin/openssl", "pkeyutl", "-verify", "-pubin", "-inkey", work / "key.pem",
+             "-rawin", "-in", work / MANIFEST, "-sigfile", work / SIGNATURE],
+            env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise UpdateError("OpenSSL verifier unavailable") from error
+    require(result.returncode == 0, "Bad update signature")
+    return text, data
+
+
+def inspect_elf(data, libdir, *, legacy=False):
+    """Validate the AArch64 PIE and its loader inputs without invoking it."""
+    def invalid():
+        return UpdateError("Invalid AArch64 UI executable")
+
+    def check(condition):
+        if not condition:
+            raise invalid()
+
+    def region(offset, length):
+        check(offset <= len(image) and length <= len(image) - offset)
+        return image[offset:offset + length]
+
+    if legacy and hashlib.sha256(data).hexdigest() == BASELINE:
+        text, image = "1.0-alpha", data
+    else:
+        parts = data[-96:].rpartition(MARKER)
+        check(bool(parts[1]) and parts[2].endswith(b"\n") and parts[2].isascii())
+        text = parts[2][:-1].decode("ascii")
+        version(text)
+        image = data[:-(len(MARKER) + len(parts[2]))]
+    check(image.startswith(b"\x7fELF\x02\x01\x01") and len(image) >= 64)
+    header = struct.unpack_from("<HHIQQQIHHHHHH", image, 16)
+    kind, machine, revision, entry, offset, _, flags, size, width, count, *_ = header
+    check((kind, machine, revision, flags, size, width) == (3, 183, 1, 0, 64, 56)
+          and 1 <= count <= 64 and offset >= size)
+    segments = list(struct.iter_unpack("<IIQQQQQQ", region(offset, count * width)))
+    loads = []
+    special = {}
+    mapped_end = 0
+    for kind, flags, offset, address, _, filesz, memsz, align in segments:
+        region(offset, filesz)
+        check(filesz <= memsz and flags & ~7 == 0 and flags & 3 != 3)
+        if kind == 1:
+            check(4096 <= align <= 65536 and align & (align - 1) == 0
+                  and offset % align == address % align and memsz > 0
+                  and address - address % align >= mapped_end and address + memsz <= 64 * 1024 * 1024)
+            mapped_end = (address + memsz + align - 1) // align * align
+            loads.append((address, offset, filesz, flags))
+        if kind in (2, 3, 0x6474e551):
+            check(kind not in special)
+            special[kind] = (offset, filesz, flags, address, memsz)
+    check(any(start <= entry < start + length and flags & 1 for start, _, length, flags in loads)
+          and all(kind in special for kind in (2, 3, 0x6474e551))
+          and not special[0x6474e551][2] & 1)
+    interp, length, *_ = special[3]
+    check(region(interp, length) == f"/lib/{LOADER}\0".encode("ascii"))
+    def file_offset(address, length):
+        matches = [offset + address - start for start, offset, size, _ in loads
+                   if start <= address and 0 < length <= size - (address - start)]
+        check(len(matches) == 1)
+        return matches[0]
+
+    dynamic, length, _, address, memory = special[2]
+    check(0 < length <= 4096 and length % 16 == 0 and length == memory
+          and file_offset(address, length) == dynamic)
+    tags = {}
+    # The fixed shell build has no runpaths, audit modules, auxiliary filters,
+    # text relocations, or other loader search hooks.
+    permitted = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 20, 21, 23,
+                 25, 26, 27, 28, 30, 35, 36, 37, 0x6ffffef5, 0x6ffffff0,
+                 0x6ffffff9, 0x6ffffffb, 0x6ffffffe, 0x6fffffff}
+    for tag, value in struct.iter_unpack("<qQ", region(dynamic, length)):
+        if tag == 0:
+            break
+        check(tag in permitted and (tag == 1 or tag not in tags))
+        tags.setdefault(tag, []).append(value)
+    else:
+        raise invalid()
+    check(all(tag in tags for tag in (1, 5, 10))
+          and tags.get(30, [0])[0] & ~8 == 0
+          and tags.get(0x6ffffffb, [0])[0] & ~0x08000001 == 0)
+    address, length = tags[5][0], tags[10][0]
+    check(length <= 65536)
+    strings = region(file_offset(address, length), length)
+    dependencies = []
+    for at in tags[1]:
+        end = strings.find(b"\0", at) if at < len(strings) else -1
+        check(end > at and strings[at:end].isascii())
+        dependencies.append(strings[at:end].decode("ascii"))
+    needed = set(dependencies)
+    require(len(dependencies) == len(needed) and LIBRARIES <= needed <= LIBRARIES | {LOADER},
+            "Unsupported UI dependencies")
+    for name, parent in [(LOADER, libdir.parent / "lib"), *((name, libdir) for name in sorted(LIBRARIES))]:
+        try:
+            info = (parent / name).resolve(strict=True).stat()
+        except OSError as error:
+            raise UpdateError(f"Missing {name}") from error
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+                f"Unsafe {name}")
+    return text
+
+
+def read_regular(path, limit, owner, *, directory=None, inbox=False):
+    with os.fdopen(os.open(path, os.O_RDONLY | SAFE_OPEN, dir_fd=directory), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == owner and not info.st_mode & 0o022
+                and (not inbox or info.st_nlink == 1) and 0 < info.st_size <= limit,
+                "Unsafe or oversized update file")
+        data = stream.read(limit + 1)
+        require(len(data) == info.st_size, "Update file changed or is oversized")
+        return data
+
+
+def put(path, data, mode=0o600, label=None):
+    with path.open("xb") as stream:
+        stream.write(data)
+        os.fchmod(stream.fileno(), mode)
+        if label is not None:
+            os.setxattr(stream.fileno(), "security.selinux", label)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def request(host, path, limit, *, api=False):
+    headers = {"User-Agent": "cardputer-zero-ui-update",
+               "Accept": "application/vnd.github+json" if api else "application/octet-stream"}
+    if api:
+        headers["X-GitHub-Api-Version"] = "2022-11-28"
+    conn = http.client.HTTPSConnection(host, timeout=6, context=ssl.create_default_context())
+    try:
+        conn.request("GET", path, headers=headers)
+        with conn.getresponse() as response:
+            locations = response.headers.get_all("Location", [])
+            if response.status != 200:
+                return response.status, locations, b""
+            require(response.headers.get("Content-Encoding", "identity") == "identity",
+                    "Unsupported GitHub encoding")
+            data = response.read(limit + 1)
+            require(len(data) <= limit and response.length in (None, 0), "Invalid GitHub response size")
+            return 200, locations, data
+    except (OSError, http.client.HTTPException) as error:
+        raise UpdateError("GitHub HTTPS request failed") from error
+    finally:
+        conn.close()
+
+
+def select_release(data):
+    try:
+        releases = json.loads(data)
+    except (ValueError, RecursionError) as error:
+        raise UpdateError("Invalid GitHub release list") from error
+    require(isinstance(releases, list) and len(releases) <= 30, "Invalid GitHub release list")
+    found = []
+    for release in releases:
+        require(isinstance(release, dict), "Invalid GitHub release entry")
+        if release.get("draft") is not False or release.get("prerelease") is not True:
+            continue
+        tag = release.get("tag_name")
+        if not isinstance(tag, str) or not tag.startswith("v"):
+            continue
+        text = tag[1:]
+        try:
+            score = version(text)
+        except UpdateError:
+            continue
+        assets = release.get("assets")
+        if not isinstance(assets, list):
+            continue
+        def has_asset(name, limit):
+            matches = [asset for asset in assets if isinstance(asset, dict) and asset.get("name") == name]
+            if len(matches) != 1:
+                return False
+            asset = matches[0]
+            size = asset.get("size")
+            return (asset.get("state") == "uploaded" and type(size) is int
+                    and (size == limit if name == SIGNATURE else 0 < size <= limit))
+
+        if all(has_asset(name, limit) for name, limit in zip(NAMES, LIMITS)):
+            found.append((score, text))
+    return max(found)[1] if found else None
+
+
+def fetch(text, name, limit):
+    version(text)
+    require(name in NAMES, "Unsupported update asset")
+    status, locations, data = request("github.com", f"/{REPO}/releases/download/v{text}/{name}", limit)
+    if status in (301, 302, 303, 307, 308):
+        require(len(locations) == 1, "Invalid GitHub asset redirect")
+        url = locations[0]
+        require(len(url) <= 8192 and all(33 <= ord(ch) <= 126 for ch in url)
+                and "\\" not in url and "#" not in url, "Invalid GitHub asset redirect")
+        parsed = urlsplit(url)
+        require(parsed.scheme == "https" and parsed.netloc == "release-assets.githubusercontent.com"
+                and parsed.path.startswith("/github-production-release-asset-"),
+                "Invalid GitHub asset redirect")
+        status, _, data = request(parsed.netloc, parsed.path + ("?" + parsed.query if parsed.query else ""), limit)
+    require(status == 200, "GitHub update asset unavailable")
+    return data
+
+
+def fetch_metadata(text, work):
+    for name, limit in zip(NAMES[:2], LIMITS[:2]):
+        put(work / name, fetch(text, name, limit))
+    verified, manifest = verify_manifest(work)
+    require(verified == text, "Release and manifest versions differ")
+    return manifest
+
+
+def unpack(data, work):
+    for name, limit in zip(NAMES, LIMITS):
+        require(len(data) >= 4, "Invalid staged update")
+        length = int.from_bytes(data[:4], "big")
+        require(0 < length <= limit and length <= len(data) - 4, "Invalid staged update")
+        put(work / name, data[4:4 + length])
+        data = data[4 + length:]
+    require(not data, "Invalid staged update")
+
+
+def fetch_check(current):
+    status, _, data = request("api.github.com", RELEASES, 2 * 1024 * 1024, api=True)
+    require(status == 200, "GitHub release list unavailable")
+    text = select_release(data)
+    if text is None or version(text) <= version(current):
+        return "CURRENT"
+    with tempfile.TemporaryDirectory(prefix="cz-check-") as scratch:
+        fetch_metadata(text, Path(scratch))
+    return f"AVAILABLE {text}"
+
+
+def stage(current, text, home, libdir):
+    require(version(text) > version(current), "Update version is not newer")
+    cache = home / CACHE
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".cz-stage-", dir=cache) as scratch:
+        work = Path(scratch)
+        manifest = fetch_metadata(text, work)
+        payload = fetch(text, PAYLOAD, MAX_UI)
+        require(manifest == manifest_bytes(text, payload), "Update digest mismatch")
+        require(inspect_elf(payload, libdir) == text, "Binary and manifest versions differ")
+        parts = (manifest, read_regular(work / SIGNATURE, 64, os.geteuid()), payload)
+        put(work / BUNDLE, b"".join(len(part).to_bytes(4, "big") + part for part in parts))
+        sync_dir(work)
+        os.replace(work / BUNDLE, cache / BUNDLE)
+        sync_dir(cache)
+    return f"STAGED {text}"
+
+
+def trusted_dir(path, root, owner):
+    require(path.is_relative_to(root), "Invalid update directory")
+    for parent in (path, *path.parents):
+        info = parent.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == owner and not info.st_mode & 0o022,
+                "Unsafe update directory")
+        if parent == root:
+            break
+
+
+def label_of(path):
+    try:
+        return os.getxattr(path, "security.selinux", follow_symlinks=False)
+    except OSError as error:
+        if error.errno not in (errno.ENODATA, errno.ENOTSUP) or Path("/sys/fs/selinux/enforce").exists():
+            raise UpdateError("Cannot preserve the current SELinux label") from error
+        return None
+
+
+def recover(directory, owner):
+    pending = directory / PENDING
+    try:
+        before = pending.lstat()
+    except FileNotFoundError:
+        return
+    require(stat.S_ISREG(before.st_mode) and before.st_uid == owner and not before.st_mode & 0o022,
+            "Unsafe update transaction")
+    after = (directory / DEST).lstat()
+    if os.path.samestat(before, after):
+        pending.unlink()
+    else:
+        # The UI rename happened. Establish its durability before moving the
+        # pending backup over the previous known-good binary.
+        sync_dir(directory)
+        os.replace(pending, directory / PREVIOUS)
+    sync_dir(directory)
+
+
+def replace(directory, work, payload, label, owner):
+    replacement = work / "replacement"
+    put(replacement, payload, 0o755, label)
+    sync_dir(work)
+    os.link(directory / DEST, directory / PENDING, follow_symlinks=False)
+    sync_dir(directory)
+    os.replace(replacement, directory / DEST)
+    sync_dir(directory)
+    recover(directory, owner)
+
+
+def tx(action, root, owner, home, user, confirm):
+    directory = root / "usr/local/bin"
+    trusted_dir(directory, root, owner)
+    fd = os.open(directory / LOCK, os.O_RDWR | os.O_CREAT | SAFE_OPEN, 0o600)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == owner and info.st_nlink == 1
+                and not info.st_mode & 0o077, "Unsafe update lock")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise UpdateError("Another UI update is running") from error
+        current_path = directory / DEST
+        running = read_regular(current_path, MAX_UI, owner)
+        recover(directory, owner)
+        libdir = root / "usr/lib64"
+        old = inspect_elf(running, libdir, legacy=True)
+        with tempfile.TemporaryDirectory(dir=directory, prefix=".cz-update-") as scratch:
+            work = Path(scratch)
+            if action == "install":
+                fd_in = os.open(home / CACHE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    info = os.fstat(fd_in)
+                    require(info.st_uid == user and not info.st_mode & 0o022, "Unsafe staging directory")
+                    packed = read_regular(BUNDLE, sum(LIMITS) + 12, user, directory=fd_in, inbox=True)
+                finally:
+                    os.close(fd_in)
+                unpack(packed, work)
+                new, manifest = verify_manifest(work)
+                payload = read_regular(work / PAYLOAD, MAX_UI, owner)
+                require(manifest == manifest_bytes(new, payload), "Update digest mismatch")
+                require(inspect_elf(payload, libdir) == new, "Binary and manifest versions differ")
+                require(version(new) > version(old), "Update version is not newer")
+            else:
+                payload = read_regular(directory / PREVIOUS, MAX_UI, owner)
+                new = inspect_elf(payload, libdir, legacy=True)
+                require(payload != running, "Previous UI already installed")
+            confirm(action, old, new)
+            replace(directory, work, payload, label_of(current_path), owner)
+        return f"Installed UI {new}"
+    finally:
+        os.close(fd)
+
+
+def confirm_tty(action, old, new):
+    print(f"Current UI {old}. Proposed UI {new}.")
+    print(f"Type {action} to continue: ", end="", flush=True)
+    require(sys.stdin.readline(32).strip() == action, "Update cancelled")
+
+
+def time_limit(_signum, _frame):
+    raise UpdateError("GitHub request timed out")
+
+
+def run(args):
+    require(platform.machine() == "aarch64", "AArch64 device required")
+    root = Path("/")
+    if len(args) == 1 and args[0] in ("install", "rollback"):
+        require(os.geteuid() == 0 and os.environ.get("SUDO_TTY") == "/dev/tty2"
+                and all(os.isatty(fd) for fd in (0, 1)),
+                "Run with sudo from local tty2")
+        uid = os.environ.get("SUDO_UID", "")
+        require(uid.isascii() and uid.isdecimal() and int(uid) > 0, "Use your normal sudo login")
+        user = int(uid)
+        return tx(args[0], root, 0, Path(pwd.getpwuid(user).pw_dir), user, confirm_tty)
+    require(os.getuid() == os.geteuid() != 0, "Run check and download unprivileged")
+    signal.signal(signal.SIGALRM, time_limit)
+    signal.alarm(45)
+    try:
+        if len(args) == 2 and args[0] == "check":
+            version(args[1])
+            return fetch_check(args[1])
+        if len(args) == 3 and args[0] == "stage":
+            return stage(args[1], args[2], Path(pwd.getpwuid(os.getuid()).pw_dir), root / "usr/lib64")
+        raise UpdateError("Use check VERSION, stage CURRENT VERSION, install, or rollback")
+    finally:
+        signal.alarm(0)
+
+
+def main():
+    try:
+        print(run(sys.argv[1:]))
+    except UpdateError as error:
+        print(error)
+        return 1
+    except (OSError, KeyError, ValueError, OverflowError) as error:
+        if os.geteuid() == 0:
+            print(f"Local update failed ({error})")
+        else:
+            print("Local update files unavailable")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

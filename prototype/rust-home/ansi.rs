@@ -166,9 +166,12 @@ impl Canvas {
         let values = state.values(cfg);
         let len = values.len();
         let body = self.h - 4 - usize::from(!state.notice.is_empty());
-        for (i, (name, value)) in values.into_iter().enumerate() {
-            let top = 2 + body * i / len;
-            let bottom = 2 + body * (i + 1) / len;
+        let visible = len.min(body);
+        let first = state.settings.saturating_sub(visible / 2).min(len - visible);
+        for (slot, (name, value)) in values.into_iter().skip(first).take(visible).enumerate() {
+            let i = first + slot;
+            let top = 2 + body * slot / visible;
+            let bottom = 2 + body * (slot + 1) / visible;
             let y = (top + bottom - 1) / 2;
             let selected = i == state.settings;
             let style = if selected { SELECTED } else { BASE };
@@ -183,8 +186,18 @@ impl Canvas {
             self.text(self.w - 2 - value.len(), y, &value, style);
         }
         if !state.notice.is_empty() { self.text(2, self.h - 3, &state.notice, BASE); }
-        let action = if state.settings + 1 == len { "Open" } else { "Change" };
+        let action = if state.settings + 2 >= len { "Open" } else { "Change" };
         self.footer(&[(&cfg.movement(), "Move"), ("Enter", action), ("Esc", "Back")]);
+    }
+    fn updates(&mut self, f: &Frame<'_>) {
+        self.header("Updates", "");
+        for (i, line) in f.state.updates.rows().iter().enumerate() {
+            self.text(1, 2 + i * 2, line, if i == 0 { DIM } else { BASE });
+        }
+        let mut keys = Vec::new();
+        if let Some(action) = f.state.updates.action() { keys.push(("Enter", action)); }
+        keys.push(("Esc", "Back"));
+        self.footer(&keys);
     }
     fn wifi(&mut self, cfg: &Config, f: &Frame<'_>) {
         let Some(view) = &f.wifi else { return; };
@@ -268,6 +281,7 @@ impl Ansi {
                 Screen::System => c.system(cfg, f),
                 Screen::Settings => c.settings(cfg, f),
                 Screen::Wifi => c.wifi(cfg, f),
+                Screen::Updates => c.updates(f),
                 Screen::Lock(armed) => c.lock(cfg, f, armed),
                 Screen::Sleep => unreachable!(),
             }

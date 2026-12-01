@@ -42,6 +42,7 @@ This is a password-free privacy screen inside an already authenticated session. 
 ## Versioning
 
 Run `cardputer-zero-ui --version` to print the installed version and exit.
+See [UI updates](UPDATES.md) for Settings, tty2 rollback, and the one-time offline bootstrap.
 The build embeds the value from [VERSION](VERSION). Update that file when
 bumping the UI version.
 
@@ -208,6 +209,7 @@ helper, so an administrator can review it before replacement.
 | Source under this checkout | Installed path | Mode |
 |---|---|---:|
 | **prototype/rust-home/build/cardputer-zero-ui-rust** | **/usr/local/bin/cardputer-zero-ui** | 0755 |
+| **bin/cardputer-zero-ui-update** | **/usr/local/bin/cardputer-zero-ui-update** | 0755 |
 | **bin/cardputer-zero-ui-stop** | **/usr/local/bin/cardputer-zero-ui-stop** | 0755 |
 | **prototype/rust-home/build/cardputer-zero-ui-process** | **/usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-process** | 0755 |
 | **prototype/rust-home/build/cardputer-zero-ui-panel-policy** | **/usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-panel-policy** | 0755 |
@@ -215,7 +217,7 @@ helper, so an administrator can review it before replacement.
 | **extras/udev/72-cardputer-zero-lcd.rules**, optional | **/etc/udev/rules.d/72-cardputer-zero-lcd.rules** | 0644 |
 | **extras/udev/73-cardputer-zero-drm.rules**, optional | **/etc/udev/rules.d/73-cardputer-zero-drm.rules** | 0644 |
 
-| Pi4 release artifact | SHA-256 |
+| Earlier Pi4 prototype artifact | SHA-256 |
 |---|---|
 | UI executable | **b6c92804285ebfb1c84fa9aa182914fc4332f7fcc4941b81e14f7062d0ebb7ac** |
 | Process helper | **e55c7ecfdc61a344470a69d52e81cca5dfe9cb17c1a2fc0fcf3feeb1df615289** |
@@ -287,6 +289,7 @@ Rust runtime. The verification script runs the Rust ABI and policy fixtures,
 compares native images and ANSI frames, checks offline staging and upgrades,
 and exercises both graceful stop and managed sign-out through a disposable
 stock profile. Getty tests use a fake login program and no real account.
+The updater tests use OpenSSL with local fixture keys and exercise both renderers.
 
 See the [Rust runtime results and reproduction notes](prototype/rust-home/README.md)
 for Pi4 software timings. Verify the normal stock login, actual DRM or fbdev

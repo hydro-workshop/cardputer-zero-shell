@@ -1,0 +1,95 @@
+"""Drive Settings → Updates through the actual ANSI and pixel entry points."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import struct
+import zlib
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "prototype/rust-home"
+sys.path.insert(0, str(SOURCE))
+from verify import Pty, bitmap_matches, memory_argv, png_rgb
+
+BUILD = SOURCE / "build"
+CURRENT = (ROOT / "VERSION").read_text().strip()
+FONT = json.loads((SOURCE / "assets/bitmap.json").read_text())["font"]
+
+
+def run(work, pixels):
+    helper = work / "updater-fixture"
+    helper.write_text("""#!/bin/sh
+echo "$*" >> helper-arguments
+/usr/bin/sleep 0.15
+case "$1" in
+    check)
+        if [ ! -e retry ]; then
+            : > retry
+            echo "GitHub HTTPS request failed"
+            exit 1
+        fi
+        echo "AVAILABLE 1.8-alpha"
+        ;;
+    stage) echo "STAGED 1.8-alpha" ;;
+    *) exit 99 ;;
+esac
+""")
+    helper.chmod(0o755)
+    config = work / "settings.ini"
+    config.write_text("[navigation]\nstart_screen=settings\n")
+    image = work / "current.png"
+    env = {"CZ_TEST_UPDATE_HELPER": str(helper), "CZ_TEST_MEMORY_IMAGE": str(image)}
+    argv = [str(BUILD / "candidate-fixture"), "--config", str(config)]
+    argv = memory_argv(argv[0], True, argv[1:]) if pixels else argv + ["--renderer", "ansi"]
+    with Pty(argv, work, size=(40, 14), pixels=pixels, env_extra=env) as ui:
+        def display(text, row=None):
+            if not pixels:
+                return ui.until(text.encode())
+            end = time.monotonic() + 3
+            while time.monotonic() < end:
+                if image.exists():
+                    try:
+                        frame = png_rgb(image)
+                        if bitmap_matches(frame, text, 8, row, FONT):
+                            return frame
+                    except (OSError, AssertionError, struct.error, zlib.error):
+                        # The fixture rewrites whole frames; retry a partial read.
+                        pass
+                ui.receive(max(0, end - time.monotonic()))
+            raise AssertionError(text)
+
+        if pixels:
+            ui.receive()
+        else:
+            display("Settings")
+        ui.send(b"ff\r")
+        display(f"Installed {CURRENT}", 27)
+        assert not (work / "helper-arguments").exists()
+        ui.send(b"\r")
+        display("GitHub HTTPS request failed", 49)
+        ui.send(b"\r")
+        display("Available 1.8-alpha", 49)
+        ui.send(b"\r")
+        display("Ready to install 1.8-alpha", 49)
+        if pixels:
+            display("sudo ./cardputer-zero-ui-update install", 115)
+        ui.send(b"\x1b")
+        if pixels:
+            ui.receive()
+        else:
+            display("Settings")
+    assert (work / "helper-arguments").read_text().splitlines() == [
+        f"check {CURRENT}", f"check {CURRENT}", f"stage {CURRENT} 1.8-alpha",
+    ]
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as scratch:
+        for kind in ("ansi", "pixel"):
+            work = Path(scratch) / kind
+            work.mkdir()
+            run(work, kind == "pixel")
+        subprocess.run([BUILD / "cardputer-zero-ui-rust", "--version"], check=True)
+    print("Settings check, network failure and download passed through ANSI and pixel")

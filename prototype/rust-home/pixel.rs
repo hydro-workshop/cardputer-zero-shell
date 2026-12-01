@@ -311,8 +311,22 @@ impl Pixel {
         self.scroll_rail(LIST_TOP, LIST_ROW * LIST_VISIBLE as u16, first, count, LIST_VISIBLE);
         let notice = &f.state.notice;
         self.zone(10, [2, 143, 316, 8], notice, |p| p.text(5, 144, notice, p.ink, 1));
-        let action = if focus + 1 == count { "Open" } else { "Change" };
+        let action = if focus + 2 >= count { "Open" } else { "Change" };
         self.footer(&[(&cfg.movement(), "Move"), ("Enter", action), ("Esc", "Back")], "");
+    }
+    fn updates(&mut self, f: &Frame<'_>) {
+        self.header("Updates", "");
+        let rows = f.state.updates.rows();
+        for (slot, y) in [27, 49, 72, 93, 115].into_iter().enumerate() {
+            let line = rows.get(slot).map_or("", String::as_str);
+            self.zone(slot, [2, y, 316, 16], line, |p| {
+                p.text(8, y, line, if slot == 0 { p.quiet } else { p.ink }, 1);
+            });
+        }
+        let mut keys = Vec::new();
+        if let Some(action) = f.state.updates.action() { keys.push(("Enter", action)); }
+        keys.push(("Esc", "Back"));
+        self.footer(&keys, "");
     }
     fn wifi(&mut self, cfg: &Config, f: &Frame<'_>) {
         let Some(view) = &f.wifi else { return; };
@@ -401,6 +415,7 @@ impl Pixel {
             Screen::System => self.system(cfg, frame),
             Screen::Settings => self.settings(cfg, frame),
             Screen::Wifi => self.wifi(cfg, frame),
+            Screen::Updates => self.updates(frame),
             Screen::Lock(armed) => self.lock(cfg, frame, armed),
             Screen::Sleep => {}
         }
