@@ -1,156 +1,152 @@
-# Rust Home prototype
+# Cardputer Zero Rust runtime candidate
 
-This branch evaluates the Rust runtime against Python at b4a1ac8. The prototype is
-an independent executable, with no edits to the Python launcher, rasterizer,
-getty/profile, access rules, backlight, kernel, or installed files. Enter on a
-Home row opens a scope placeholder and Escape returns. The pocket lock supports
-Tab then Enter and the Home and lock idle thresholds. Apps, Files, System,
-editing preferences, the physical hold gesture and managed sign-out stay in
-the Python application. The prototype reads relevant existing Home settings
-and preferences. It writes no preferences.
+This branch ports the Python runtime from b4a1ac8, starting from Rust Home at
+f74ce4a. The Python launcher, stock Fedora login and enrollment, device access
+rules, and rasterizer stay in place. Runtime drawing calls the same AArch64
+rectangle routine. Build-time Python generates tables from the baseline glyphs,
+icons, palette, and clock digits. The Rust runtime has no Cargo dependencies.
+It uses the system C library and only loads libdrm and libsystemd for KMS.
 
-## Build and run
+## Build and exercise
 
-On AArch64 Linux with Python 3, GNU binutils, Rust 1.85 or later, and a working
-system C linker driver, run the following from the prototype worktree root.
+Build on AArch64 Linux with Rust 1.85 or later, GNU binutils, Python 3, and a C
+linker driver. Run from the branch worktree.
 
 ~~~sh
 prototype/rust-home/build.sh
-prototype/rust-home/build/cardputer-zero-ui-rust --demo home --renderer ansi
-prototype/rust-home/build/cardputer-zero-ui-rust --demo home --snapshot /tmp/rust-home.ppm
+r="$PWD/prototype/rust-home"
+"$r/build/cardputer-zero-ui-rust" --demo home --renderer ansi
+"$r/build/cardputer-zero-ui-rust" --demo lock --snapshot /tmp/cardputer-lock.png
 ~~~
 
-Use F/X or Up/Down to move, Enter to open a placeholder, and Esc to return.
-Ctrl+C or SIGTERM restores the terminal and exits. A normal run uses local time
-and live battery and Wi-Fi data at the same configured cadence as the baseline.
-The default status tick is 30 seconds. The display makes no status wakeups while
-blank. A bare Escape has the same short disambiguation timer as Python.
+The candidate is the stripped binary in the build folder. All six demo screens,
+apps fixture lists, custom INI configuration, and native 320×170 PNGs are
+available. Snapshots have deterministic pixels and can use different PNG
+compression from Python.
 
-The pixel renderer uses the exact baseline AArch64 rectangle routine
-(`libexec/cardputer-zero-ui/raster-aarch64.s`). Its generated tables come from
-the baseline pixel glyphs and icons. Home uses the same RGB565 surface, damage
-zone geometry, clipped copies, and DRM dirty rectangles. There is no new
-animation or timer for the Home clock. The memory proxy and snapshots require
-no graphical session or device privileges.
+## Parity matrix
 
-The experimental direct KMS path, selected by `--renderer pixel`, checks the
-authenticated foreground tty1 context, local seat0 logind session, exact
-Cardputer V5 SPI/DT binding, device number, and native 320×170 mode. It tries
-RGB565 before XRGB8888. At a VT switch it restores the console CRTC and closes
-the scanout before acknowledging release. On return it retries transient
-activation, ACL and master failures on a bounded deadline, then redraws.
-Ordinary incompatibilities fall back to ANSI. A failed console restore is
-reported as an error. This prototype does not try fbdev. The existing Python
-launch path is the production entry.
+| Behavior | Verification |
+|---|---|
+| Home split, live status, glyphs, key mappings | RGB pixels compared in two configurations, ANSI at 64×21, 63×20 and 40×14, and the live Home cadence in the software A/B. |
+| Apps grid and list | PTY navigation, view toggle and restart. Grid/list interaction compared in the pixel fixture. |
+| Files | PTY navigation, controls, special entries, empty states and return to launcher. Pixel comparison for directories and preview. Regular files are pinned and checked before reading. |
+| System | Battery, Wi-Fi and uptime layouts compared on ANSI and pixels. |
+| Settings | Both renderers, theme switching, restart using existing XDG state files, and explicit-config overrides. |
+| Lock and sleep | PTY blanking, wake-key consumption, Tab then Enter, wrong keys and restoring the previous page. Pixel comparison for visible lock and return. |
+| Built-in Tab hold | Inotify with a trusted disposable marker in a managed fixture. The release uses the fixed root-owned directory. Physical keyboard service remains a handheld check. |
+| Managed sign-out and login | Existing profile exercised in a disposable tty fixture including confirmation, timeout and status 75. Standalone sessions use the privacy lock. Production profile and getty are unchanged. Actual PAM and enrollment were not run. |
+| Renderer fallback | Release entry falls back to ANSI on PTY. Native tests cover ABI, exact panel matching and framebuffer mode validation. Live DRM/fbdev handoff remains a handheld check. |
+| CLI and recovery | Actual entry snapshots, fixture options, terminal restoration and no Quit hotkey. The optional selector preserves argv and status 75. |
 
-## Reproduce the comparison
+The candidate uses the same eight preference files in the existing XDG state
+directory, with file sync, atomic rename and directory sync. Python and Rust
+can both read the preferences, so no data conversion is needed.
 
-Extract the baseline to a separate directory to keep its checkout pristine,
-then build its native helper using the same assembler.
+## Staging and rollback
+
+These are packaging instructions for a separately approved deployment. Python
+remains the default. Keep its libexec modules and the existing udev access
+rules.
+
+| Source | Installed path | Mode |
+|---|---|---:|
+| Unchanged Python entry, `bin/cardputer-zero-ui` | `/usr/local/bin/cardputer-zero-ui-python` | `0755` |
+| `prototype/rust-home/build/cardputer-zero-ui-rust` | `/usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-rust` | `0755` |
+| `extras/rust-runtime-launcher.sh` | `/usr/local/bin/cardputer-zero-ui` | `0755` |
+
+Install all three as root:root. Verify the Rust binary in a development
+terminal with `--demo home --renderer ansi`. A root-created regular marker at
+`/etc/cardputer-zero-ui/rust-runtime` selects it on the next launch. Removing
+that marker or omitting the executable selects Python on the next launch.
+Keep a recovery VT during the handheld checkout. The selector uses exec,
+preserves status 75 for the existing profile and avoids launching a second
+process after runtime or terminal restore failure. For complete removal,
+restore the original Python entry at `/usr/local/bin/cardputer-zero-ui`.
+Stock getty and account enrollment require no changes.
+
+The display order is verified SPI DRM, verified tty1-mapped fbdev, then ANSI.
+Native rendering remains restricted to authenticated unprivileged tty1. DRM
+also validates the logind session and retries transient active-seat, ACL and
+master failures on a bounded deadline. Restoration failures are surfaced
+before the UI can draw over an uncertain VT.
+
+## Reproduce tests and software timings
 
 ~~~sh
-BASELINE=$(mktemp -d)
-git archive b4a1ac8 | tar -x -C "$BASELINE"
-"$BASELINE/extras/build-pixel.sh"
-prototype/rust-home/build.sh
-BASELINE_ENTRY="$BASELINE/bin/cardputer-zero-ui"
-RUST_ENTRY="$PWD/prototype/rust-home/build/cardputer-zero-ui-rust"
-python3 -B prototype/rust-home/verify.py "$BASELINE_ENTRY" "$RUST_ENTRY"
-python3 -B prototype/rust-home/benchmark.py "$BASELINE_ENTRY" "$RUST_ENTRY"
+r="$PWD/prototype/rust-home"
+base=$(mktemp -d)
+git archive b4a1ac8 | tar -x -C "$base"
+"$base/extras/build-pixel.sh"
+"$r/build.sh"
+export CZ_ASSETS="$r/build/assets.rs" CZ_CASEFOLD="$r/build/casefold.rs"
+rustc --edition=2024 --cfg cz_test -C opt-level=1 \
+  -C "link-arg=$r/build/raster.o" "$r/main.rs" -o "$r/build/candidate-fixture"
+rustc --edition=2024 --test -C "link-arg=$r/build/raster.o" "$r/main.rs" -o "$r/build/unit-tests"
+"$r/build/unit-tests"
+python3 -B "$r/verify.py" "$base/bin/cardputer-zero-ui" \
+  "$r/build/cardputer-zero-ui-rust" "$r/build/candidate-fixture"
+CZ_RUST_ENTRY="$r/build/cardputer-zero-ui-rust" \
+CZ_RUST_MANAGED_FIXTURE="$r/build/candidate-fixture" python3 -B tests/test_pty.py
+python3 -B tests/test_getty.py
+python3 -B "$r/test_selector.py"
+python3 -B "$r/benchmark.py" "$base/bin/cardputer-zero-ui" "$r/build/cardputer-zero-ui-rust"
+python3 -B "$r/benchmark.py" "$base/bin/cardputer-zero-ui" "$r/build/cardputer-zero-ui-rust" --screen files
 ~~~
 
-For the KMS ABI and exact compatible tests, after the build run the following.
+The fixture executable must stay out of the packaging manifest. Its explicit
+test-only build flag enables a disposable terminal and gesture marker, and an
+interactive RAM image export. Release builds compile out those substitutions.
 
-~~~sh
-dir="$PWD/prototype/rust-home"
-CZ_ASSETS="$dir/build/assets.rs" rustc --edition=2024 --test \
-  -C "link-arg=$dir/build/raster.o" "$dir/main.rs" -o "$dir/build/unit-tests"
-"$dir/build/unit-tests"
-~~~
+The benchmark uses a 64×21 PTY, equivalent settings, identical inputs, and
+alternating runtime order. Home samples live status with five-second refresh.
+Files opens and closes the same text preview. RSS/PSS come from
+`smaps_rollup`. CPU time comes from `schedstat` and voluntary switches are a
+wakeup proxy. ANSI timing observes PTY output and pixel timing observes the
+completed RGB565 RAM dirty copy. The Python pixel path uses its ordinary
+renderer and buffer-copy code with a small fixture wrapper. That wrapper
+contributes to startup and memory on the Python pixel path.
 
-The benchmark alternates runtime order. Both runtimes use a 64×21 PTY,
-identical status refresh (5 seconds for a short sampling window), live data,
-Home timeout off, and the same alternating X/Up sequence. It records medians of
-three runs per runtime and path, with 40 input events per run. Settled RSS/PSS
-come from the child process’s `smaps_rollup`. CPU time comes from `schedstat`;
-idle voluntary context switches and scheduled quanta are wakeup proxies.
-The harness keeps the processes on the same Pi and does not change CPU governor,
-task affinity, or host services.
+## Pi4 comparison
 
-The ANSI path runs the ordinary launchers and observes bytes at the PTY master.
-The RGB565 path uses an in-process RAM target and notifies after a dirty copy.
-Python invokes the actual launcher and its KMS buffer-copy code with a small
-fixture wrapper replacing only scanout. That wrapper and its imports contribute
-to the RAM path’s Python startup and memory and should be included when
-interpreting the delta. The ANSI startup endpoint observes the first complete
-footer. For navigation events the ANSI endpoint observes the first changed PTY
-output; the pixel endpoint observes the completed RAM dirty copy. Both timings
-include harness scheduling. No kernel KMS ioctl, SPI transfer, or panel response
-is timed by either proxy.
+AArch64 Pi4, Fedora kernel 7.3.4, Python 3.15.2 and Rust 1.91.1.
+The stripped Rust build was 660,704 bytes. Each row summarizes three runs
+per runtime with a 5.3-second idle window and 40 navigation inputs. The table
+reports Python → Rust. The files-opening benchmark used a clean temporary
+home. The same native assembly handled both pixel paths.
 
-## Pi4 results
+| Workload | Path | PSS (KiB) | RSS (KiB) | Startup (ms) | CPU / 40 keys (ms) | Present p50 (ms) | Present p95 (ms) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Home | ANSI PTY | 14,336 → 820 | 20,012 → 2,396 | 184.464 → 6.311 | 62.270 → 7.812 | 1.697 → 0.353 | 2.039 → 0.586 |
+| Home | RGB565 RAM | 15,498 → 2,982 | 21,180 → 4,564 | 244.863 → 7.277 | 90.541 → 7.696 | 2.462 → 0.330 | 2.718 → 0.419 |
+| Files | ANSI PTY | 13,818 → 830 | 19,248 → 2,412 | 160.801 → 5.931 | 87.023 → 14.167 | 2.432 → 0.580 | 3.186 → 0.886 |
+| Files | RGB565 RAM | 15,146 → 1,034 | 20,748 → 2,616 | 232.845 → 6.082 | 446.753 → 19.845 | 9.963 → 0.715 | 16.442 → 1.070 |
 
-Measured on AArch64 Pi4, Fedora kernel 7.3.4, Python 3.15.2 and a stripped
-Rust 1.91.1 release build with fat LTO. The Rust executable was 464,096 bytes.
-Both pixel paths used the shared native rasterizer. Each idle sample lasted
-15.3 seconds. CPU times are summed per window, then compared as run medians.
+Home recorded one voluntary switch during each median idle window in both
+runtimes and both paths. Files recorded zero. Home idle CPU was 2.394 → 0.974 ms
+on ANSI and 2.080 → 0.907 ms on RGB565 RAM. Files idle CPU was 0 ms across the
+reported medians. A Home selection move copied 24,320 RGB565 bytes. Opening
+the test text preview copied 98,592 bytes in both runtimes. The interactive
+fixture also compared rendered pixels and damage after the same key sequence.
 
-| Metric | Python ANSI | Rust ANSI | Python RGB565 RAM | Rust RGB565 RAM |
-|---|---:|---:|---:|---:|
-| Settled RSS (KiB) | 19,288 | 2,228 | 22,388 | 2,416 |
-| Settled PSS (KiB) | 13,571 | 636 | 16,630 | 805 |
-| Launch → first software present (ms) | 189.477 | 5.879 | 343.883 | 7.155 |
-| Idle CPU time (ms) | 6.704 | 2.997 | 8.485 | 4.187 |
-| Idle voluntary context switches | 3 | 3 | 3 | 3 |
-| Idle involuntary context switches | 0 | 0 | 0 | 3 |
-| CPU time for 40 inputs (ms) | 61.351 | 7.547 | 103.252 | 11.646 |
-| Input → software present p50 (ms) | 1.703 | 0.347 | 2.772 | 0.572 |
-| Input → software present p95 (ms) | 2.106 | 0.565 | 4.408 | 1.670 |
+These are software-path measurements on Pi4. The final candidate was tested
+through its interactive launcher, managed PTY profile fixture, snapshots and
+RAM presenter. The Rust KMS ABI and fbdev mode validators passed. Neither
+system QEMU nor the Cardputer panel was available for this run, so physical VT
+handoff, SPI traffic, LCD timing, and battery impact remain unmeasured.
 
-Rust used about 95% less PSS, about 88–89% less CPU time for the input
-sequence, and about 79–80% less software latency at p50. There were three
-voluntary idle switches per 15.3-second window in all four cases, consistent
-with the matching refresh schedule. The extra involuntary switches on the Rust
-RAM path reflect scheduler preemption in these samples. Both pixel paths copied
-108,800 bytes at initial paint and 24,320 bytes for each selection change.
-A key without a UI effect produced no damage. There were no SPI or battery
-readings in this comparison.
+## Handheld checks
 
-The tests exercised both Home entry points, byte-identical rendered RGB pixels,
-ANSI Home parity at 64×21, 63×20 and 40×14, damage accounting, ANSI fallback,
-lock flow, and restoration of PTY termios on SIGTERM. KMS checks covered the
-ABI layouts, library symbols and exact Cardputer compatible matching. Pi4 did
-not have system QEMU or the Cardputer DRM panel available. The KMS ioctl and
-VT round-trip paths remain to be exercised on a suitable guest or the handheld.
+In a separately approved handheld session, retain a recovery VT and check
+tty1 → tty2 → tty1 with live DRM and, if exposed, verified fbdev. Confirm ANSI
+fallback on capability failure and text restoration on signal and confirmed
+sign-out. Test the built-in hold gesture and a subsequent stock Fedora login.
+Use matched status conditions, brightness and inputs for the comparison.
 
-## Physical A/B follow-up
-
-On a separately authorized handheld test, use the same authenticated tty1 login
-context and existing panel access for both binaries. Keep stock login and a
-working recovery VT. Compare binaries sequentially with the same settings,
-backlight, network state and input script. Confirm both really acquired the same
-Cardputer DRM display and mode before recording. Include an idle interval,
-selection moves, and a tty1 → tty2 → tty1 round trip. Check that text mode
-returns after the stop signal. Use an external high-speed camera if LCD latency
-is the metric.
-
-The panel's SPI counter is optional. Validate that the DRM card resolves to the
-real built-in device and driver before reading it. For example, with N replaced
-by the already verified card number, resolve both paths and require them to
-agree. Confirm the exact pair of compatibles and the panel module.
-
-~~~sh
-card=/sys/class/drm/cardN
-panel=$(readlink -f /sys/bus/spi/devices/spi0.0)
-test -n "$panel" && test "$(readlink -f "$card/device")" = "$panel" &&
-  test "$(readlink -f "$panel/driver/module")" = /sys/module/panel_mipi_dbi_m &&
-  tr '\000' '\n' < "$panel/of_node/compatible"
-~~~
-
-If that prints `cardputerzero,st7789v_lcd` and `panel-mipi-dbi-m5stack` and
-`$panel/statistics/bytes_tx` is readable, record its value before and after
-each matched workload and idle control. Skip the counter if unavailable.
-Take the delta without resetting the counter. A 320×170 RGB565 frame is
-108,800 payload bytes before overhead. The driver's combined damage and SPI
-command traffic can make SPI traffic differ from RAM copy bytes. The counter
-does not measure battery life or LCD latency.
+For optional read-only SPI evidence, verify the DRM device resolves to
+`/sys/bus/spi/devices/spi0.0`, its driver module is
+`/sys/module/panel_mipi_dbi_m` and the DT compatibility starts with
+`cardputerzero,st7789v_lcd` and `panel-mipi-dbi-m5stack`. Read
+`statistics/bytes_tx` before and after the same workload if the identified
+panel exposes that counter. A 320×170 RGB565 frame is 108,800 payload bytes
+before overhead. LCD latency requires a separate physical timing measurement.
