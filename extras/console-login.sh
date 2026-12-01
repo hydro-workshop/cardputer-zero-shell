@@ -3,7 +3,7 @@
 case $- in
     *i*)
         if [ -t 0 ] && [ -t 1 ] && [ "$(tty)" = /dev/tty1 ] && [ -z "${SSH_CONNECTION-}" ]; then
-            cardputer_ui="$HOME/Projects/cardputer-zero-ui/bin/cardputer-zero-ui"
+            cardputer_ui="/usr/local/bin/cardputer-zero-ui"
             if [ -z "${CARDPUTER_UI_SESSION_STARTED-}" ] && [ -x "$cardputer_ui" ]; then
                 CARDPUTER_UI_SESSION_STARTED=1
                 export CARDPUTER_UI_SESSION_STARTED

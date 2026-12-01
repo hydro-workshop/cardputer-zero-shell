@@ -16,12 +16,9 @@ import termios
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-ENTRY = ROOT / "bin/cardputer-zero-ui"
-RUST_ENTRY = os.environ.get("CZ_RUST_ENTRY")
-RUST_MANAGED_FIXTURE = os.environ.get("CZ_RUST_MANAGED_FIXTURE")
-if RUST_ENTRY:
-    ENTRY = Path(RUST_ENTRY).resolve()
-
+BUILD = ROOT / "prototype/rust-home/build"
+ENTRY = Path(os.environ.get("CZ_RUST_ENTRY", BUILD / "cardputer-zero-ui-rust")).resolve()
+RUST_MANAGED_FIXTURE = Path(os.environ.get("CZ_RUST_MANAGED_FIXTURE", BUILD / "candidate-fixture")).resolve()
 CSI = re.compile(rb"\x1b\[([0-?]*)([ -/]*)([@-~])")
 
 
@@ -85,22 +82,11 @@ class Session:
                    XDG_STATE_HOME=str(state_home))
         env["CARDPUTER_UI_TTY1_SESSION"] = "1"
         entry = ENTRY
-        if managed_fixture is not None and RUST_MANAGED_FIXTURE:
-            entry = Path(RUST_MANAGED_FIXTURE).resolve()
+        if managed_fixture is not None:
+            entry = RUST_MANAGED_FIXTURE
             env["CZ_TEST_TTY"] = os.ttyname(self.slave)
             if gesture_fixture is not None:
                 env["CZ_TEST_GESTURE"] = str(gesture_fixture)
-        elif managed_fixture is not None:
-            # Exercise the executable with only the device path changed to the test PTY.
-            entry = managed_fixture
-            source = ENTRY.read_text().replace('MANAGED_TTY = "/dev/tty1"',
-                                               f"MANAGED_TTY = {os.ttyname(self.slave)!r}")
-            if gesture_fixture is not None:
-                source = source.replace('GESTURE_DIRECTORY = "/run/cardputer-gestures"',
-                                        f"GESTURE_DIRECTORY = {str(gesture_fixture)!r}")
-                source = source.replace("GESTURE_OWNER = 0", f"GESTURE_OWNER = {os.geteuid()}")
-            entry.write_text(source, encoding="utf-8")
-            entry.chmod(0o700)
         command = [str(entry), *args]
         if profile_fixture:
             profile = ROOT / "extras/profile.d/cardputer-zero-ui.sh"

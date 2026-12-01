@@ -1,4 +1,4 @@
 # Optional active-seat ACL for the exact Cardputer V5 SPI DRM primary node.
 ACTION=="add|change", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ENV{MAJOR}=="226", \
-  PROGRAM=="/usr/bin/python3 -IS /usr/local/libexec/cardputer-zero-ui/cz_panel.py drm %k %M %m", \
+  PROGRAM=="/usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-panel-policy drm %k %M %m", \
   RESULT=="cardputer-v5-drm", TAG+="uaccess"
