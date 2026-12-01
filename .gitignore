@@ -2,3 +2,5 @@ __pycache__/
 *.pyc
 /libexec/cardputer-zero-ui/pixel-native.so
 /libexec/cardputer-zero-ui/.pixel-build.*/
+
+/prototype/rust-home/build/

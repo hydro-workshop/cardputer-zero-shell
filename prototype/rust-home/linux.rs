@@ -1,0 +1,147 @@
+use std::{ffi::{c_char, c_long, c_ulong}, io, os::fd::{AsRawFd, FromRawFd, OwnedFd},
+          sync::atomic::{AtomicI32, Ordering}, time::Instant};
+
+pub const RELEASE: u8 = 10;
+pub const ACQUIRE: u8 = 12;
+pub const RESIZE: u8 = 28;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Termios {
+    input: u32, output: u32, control: u32, local: u32, line: u8, keys: [u8; 32],
+    input_speed: u32, output_speed: u32,
+}
+
+#[repr(C)]
+struct PollFd { fd: i32, events: i16, ready: i16 }
+#[repr(C)]
+#[derive(Default)]
+struct Tm { fields: [i32; 9], offset: c_long, zone: *const c_char }
+
+unsafe extern "C" {
+    pub fn ioctl(fd: i32, request: c_ulong, ...) -> i32;
+    pub fn getuid() -> u32;
+    pub fn geteuid() -> u32;
+    pub fn getpgrp() -> i32;
+    pub fn tcgetpgrp(fd: i32) -> i32;
+    pub fn tcflush(fd: i32, queue: i32) -> i32;
+    pub fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
+    fn tcgetattr(fd: i32, term: *mut Termios) -> i32;
+    fn tcsetattr(fd: i32, action: i32, term: *const Termios) -> i32;
+    fn ttyname_r(fd: i32, name: *mut u8, len: usize) -> i32;
+    fn read(fd: i32, data: *mut u8, len: usize) -> isize;
+    fn write(fd: i32, data: *const u8, len: usize) -> isize;
+    fn poll(fds: *mut PollFd, count: c_ulong, millis: i32) -> i32;
+    fn pipe2(fds: *mut i32, flags: i32) -> i32;
+    fn signal(number: i32, handler: usize) -> usize;
+    fn __errno_location() -> *mut i32;
+    fn time(result: *mut c_long) -> c_long;
+    fn gmtime_r(value: *const c_long, result: *mut Tm) -> *mut Tm;
+    fn localtime_r(value: *const c_long, result: *mut Tm) -> *mut Tm;
+    fn strftime(data: *mut u8, size: usize, format: *const c_char, time: *const Tm) -> usize;
+}
+
+pub fn checked(result: i32) -> io::Result<()> {
+    if result < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+pub fn update<T>(fd: i32, request: c_ulong, value: &mut T) -> io::Result<()> {
+    checked(unsafe { ioctl(fd, request, value as *mut T) })
+}
+pub fn tty1(fd: i32) -> bool {
+    let mut name = [0; 256];
+    (unsafe { ttyname_r(fd, name.as_mut_ptr(), name.len()) }) == 0 && &name[..10] == b"/dev/tty1\0"
+}
+pub fn size() -> io::Result<(usize, usize)> {
+    let mut dimensions = [0_u16; 4];
+    update(1, 0x5413, &mut dimensions)?;
+    Ok((dimensions[1].into(), dimensions[0].into()))
+}
+pub fn bytes(fd: i32, output: &mut [u8]) -> io::Result<usize> {
+    let result = unsafe { read(fd, output.as_mut_ptr(), output.len()) };
+    if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result as usize) }
+}
+
+pub struct Terminal(Termios);
+impl Terminal {
+    pub fn enter() -> io::Result<Self> {
+        let mut original = Termios::default();
+        checked(unsafe { tcgetattr(0, &mut original) })?;
+        let mut raw = original;
+        raw.input &= !0x400; // IXON
+        raw.local &= !(0x2 | 0x8 | 0x8000); // ICANON, ECHO, IEXTEN
+        raw.keys[10] = 0; // VSUSP
+        raw.keys[6] = 1; // VMIN
+        raw.keys[5] = 0; // VTIME
+        checked(unsafe { tcsetattr(0, 2, &raw) })?;
+        Ok(Self(original))
+    }
+}
+impl Drop for Terminal {
+    fn drop(&mut self) { unsafe { tcsetattr(0, 2, &self.0); } }
+}
+
+static SIGNAL_OUT: AtomicI32 = AtomicI32::new(-1);
+extern "C" fn wake(number: i32) {
+    let byte = number as u8;
+    let fd = SIGNAL_OUT.load(Ordering::Relaxed);
+    unsafe {
+        let errno = __errno_location();
+        let saved = *errno;
+        write(fd, &byte, 1);
+        *errno = saved;
+    }
+}
+pub struct Signals { input: OwnedFd, _output: OwnedFd, handlers: Vec<(i32, usize)> }
+impl Signals {
+    pub fn open() -> io::Result<Self> {
+        let mut pipe = [-1; 2];
+        checked(unsafe { pipe2(pipe.as_mut_ptr(), 0x80800) })?; // NONBLOCK | CLOEXEC
+        let mut signals = Self { input: unsafe { OwnedFd::from_raw_fd(pipe[0]) },
+                                 _output: unsafe { OwnedFd::from_raw_fd(pipe[1]) }, handlers: Vec::new() };
+        SIGNAL_OUT.store(pipe[1], Ordering::Relaxed);
+        for number in [1, 2, 3, 15, 20, RELEASE, ACQUIRE, RESIZE] {
+            let previous = unsafe { signal(number.into(), wake as *const () as usize) };
+            if previous == usize::MAX { return Err(io::Error::last_os_error()); }
+            signals.handlers.push((number.into(), previous));
+        }
+        Ok(signals)
+    }
+    pub fn fd(&self) -> i32 { self.input.as_raw_fd() }
+}
+impl Drop for Signals {
+    fn drop(&mut self) {
+        for &(number, previous) in &self.handlers { unsafe { signal(number, previous); } }
+        SIGNAL_OUT.store(-1, Ordering::Relaxed);
+    }
+}
+
+pub fn wait<const N: usize>(fds: [i32; N], due: Option<Instant>) -> io::Result<[bool; N]> {
+    let mut poll_fds = fds.map(|fd| PollFd { fd, events: 1, ready: 0 });
+    loop {
+        let millis = due.map_or(-1, |end| {
+            end.saturating_duration_since(Instant::now()).as_nanos()
+                .div_ceil(1_000_000).min(i32::MAX as u128) as i32
+        });
+        if unsafe { poll(poll_fds.as_mut_ptr(), N as c_ulong, millis) } >= 0 {
+            return Ok(poll_fds.map(|fd| fd.ready != 0));
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted { return Err(error); }
+    }
+}
+
+pub fn clock(demo: bool, twelve: bool) -> (String, String) {
+    let mut tm = Tm::default();
+    let mut now = 1_737_425_700;
+    unsafe {
+        if demo { gmtime_r(&now, &mut tm); }
+        else { time(&mut now); localtime_r(&now, &mut tm); }
+    }
+    let format = |code: &std::ffi::CStr| {
+        let mut buf = [0; 48];
+        let n = unsafe { strftime(buf.as_mut_ptr(), buf.len(), code.as_ptr(), &tm) };
+        String::from_utf8_lossy(&buf[..n]).into_owned()
+    };
+    (if twelve { format(c"%I:%M %p") }
+     else { format(c"%H:%M") }, format(c"%d %b %Y"))
+}
