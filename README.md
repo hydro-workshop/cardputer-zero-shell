@@ -2,19 +2,22 @@
 
 A local terminal UI for Fedora Ground Zero on the Cardputer Zero. It uses the existing Linux console, Spleentt 5x8 font and keyboard layers. The viewport fits the 64×21 and 63×20 console variants and centers itself on larger terminals. A 40×14 terminal is the minimum.
 
-![Home, lock, settings and empty apps grid, rendered from the demo](extras/preview.png)
+![Home, lock, settings and apps, rendered from the demo](extras/preview.png)
 
 The preview renders the UI's character cells at 2× using a substitute monospace font and simulated console colours. It includes both 63×20 and 64×21. The layout uses the outer console cells for selection, status and key hints.
 
 ## Run
 
-Use Linux with Python 3.9 or later, GNU env and an interactive ANSI terminal. No packages beyond the standard Python runtime are needed.
+Build on AArch64 Linux with Rust 1.85 or later, GNU binutils, a C linker
+driver, and Python 3 for asset generation. The installed UI and its two
+native helpers run without Python or a Rust toolchain.
 
 ~~~sh
-./bin/cardputer-zero-ui
-./bin/cardputer-zero-ui --config config.example.ini
-./bin/cardputer-zero-ui --demo lock
-./bin/cardputer-zero-ui --demo apps --fixture tests/apps.txt
+./extras/build.sh
+ui=./prototype/rust-home/build/cardputer-zero-ui-rust
+"$ui" --config config.example.ini
+"$ui" --demo lock
+"$ui" --demo apps --fixture tests/apps.txt
 ~~~
 
 | Key | Action |
@@ -75,57 +78,21 @@ The user preference is stored in **$XDG_STATE_HOME/cardputer-zero-ui/signout-tim
 
 ANSI remains the default. The pixel renderer uses a 320×170 RGB565 surface, hand-set bitmap glyphs and icons, and the same keyboard, settings, lock and sign-out state as ANSI. It tracks changed regions and leaves the display buffer untouched on a visually unchanged update. The bright-text setting changes the foreground intensity. The renderer does not alter the backlight level.
 
-Run this from the checkout for a quick test on any Linux host:
+Create a native preview with the same executable.
 
 ~~~sh
-./bin/cardputer-zero-ui --demo home --snapshot ./home.png
+./prototype/rust-home/build/cardputer-zero-ui-rust --demo home --snapshot ./home.png
 ~~~
 
-Use **lock**, **settings**, **apps** or **system** for a different screen. The [pixel preview](extras/pixel-preview.png) is made from four such snapshots at native resolution. The snapshot needs Python only. An optional AArch64 native raster helper uses the same commands and output. Build it with GNU assembler and linker, without installing it on the build host:
+Use lock, settings, apps, files or system for a different screen. The
+[pixel preview](extras/pixel-preview.png) shows the existing layout. The
+AArch64 rasterizer is linked into the UI. There are no desktop, SDL, or browser
+dependencies.
 
-~~~sh
-./extras/build-pixel.sh
-~~~
-
-The helper is loaded when present. The portable rasterizer handles a missing or incompatible helper. There are no desktop, SDL, or browser dependencies.
-
-### Install on an offline target
-
-Use the verified target root and the same admin maintenance shell described in [Boot flow and offline install](#boot-flow-and-offline-install). For a newly flashed image, install the launcher and login profile in that section as well. The existing tty1 enrollment hook and PAM sign-in run before the pixel renderer is eligible. Install the new files **in addition to** the existing tty1 enrollment hook and UI login profile. All installed files are root-owned.
-
-| Repository source | Installed path | Mode |
-| --- | --- | --- |
-| **bin/cardputer-zero-ui** | **/usr/local/bin/cardputer-zero-ui** | 0755 |
-| **libexec/cardputer-zero-ui/cz_pixel.py** | **/usr/local/libexec/cardputer-zero-ui/cz_pixel.py** | 0644 |
-| **libexec/cardputer-zero-ui/cz_drm.py** | **/usr/local/libexec/cardputer-zero-ui/cz_drm.py** | 0644 |
-| **libexec/cardputer-zero-ui/cz_fbdev.py** | **/usr/local/libexec/cardputer-zero-ui/cz_fbdev.py** | 0644 |
-| **libexec/cardputer-zero-ui/cz_panel.py** | **/usr/local/libexec/cardputer-zero-ui/cz_panel.py** | 0644 |
-| **extras/udev/72-cardputer-zero-lcd.rules**, optional active-seat access | **/etc/udev/rules.d/72-cardputer-zero-lcd.rules** | 0644 |
-| **extras/udev/73-cardputer-zero-drm.rules**, optional active-seat access | **/etc/udev/rules.d/73-cardputer-zero-drm.rules** | 0644 |
-| **libexec/cardputer-zero-ui/pixel-native.so**, optional build output | **/usr/local/libexec/cardputer-zero-ui/pixel-native.so** | 0644 |
-
-~~~sh
-install -D -o 0 -g 0 -m 0755 bin/cardputer-zero-ui "$TARGET/usr/local/bin/cardputer-zero-ui"
-install -D -o 0 -g 0 -m 0644 libexec/cardputer-zero-ui/cz_pixel.py "$TARGET/usr/local/libexec/cardputer-zero-ui/cz_pixel.py"
-install -D -o 0 -g 0 -m 0644 libexec/cardputer-zero-ui/cz_drm.py "$TARGET/usr/local/libexec/cardputer-zero-ui/cz_drm.py"
-install -D -o 0 -g 0 -m 0644 libexec/cardputer-zero-ui/cz_fbdev.py "$TARGET/usr/local/libexec/cardputer-zero-ui/cz_fbdev.py"
-install -D -o 0 -g 0 -m 0644 libexec/cardputer-zero-ui/cz_panel.py "$TARGET/usr/local/libexec/cardputer-zero-ui/cz_panel.py"
-# Optional if a distribution needs an explicit uaccess tag for the V5 DRM card:
-install -D -o 0 -g 0 -m 0644 extras/udev/73-cardputer-zero-drm.rules "$TARGET/etc/udev/rules.d/73-cardputer-zero-drm.rules"
-# Optional for logind active-seat access on kernels with fbdev device nodes:
-install -D -o 0 -g 0 -m 0644 extras/udev/72-cardputer-zero-lcd.rules "$TARGET/etc/udev/rules.d/72-cardputer-zero-lcd.rules"
-# If the AArch64 helper was built:
-install -D -o 0 -g 0 -m 0644 libexec/cardputer-zero-ui/pixel-native.so "$TARGET/usr/local/libexec/cardputer-zero-ui/pixel-native.so"
-~~~
-
-On the Cardputer, complete enrollment and sign in on tty1. Sign into a stock shell on tty2 as the same user and set **renderer = pixel** in the existing **[display]** section of the per-user config. By default the config path is **~/.config/cardputer-zero-ui/config.ini**. Create it with the following contents if it is absent. Log out and sign in again on tty1 to run through the installed profile.
-
-~~~ini
-[display]
-renderer = pixel
-~~~
-
-**--renderer pixel** or **--renderer ansi** overrides the INI when supplied to the executable. For normal use with the stock profile, edit the INI. Use **renderer = ansi** or remove the renderer line to return to ANSI. Recovery tty stays available. While testing pixel mode, verify a round trip to the recovery VT and confirmed sign-out back to the stock tty1 login before relying on it.
+Set **renderer = pixel** under **[display]** in the existing per-user INI
+to use pixel mode when the authenticated tty1 session qualifies. Set
+**renderer = ansi** or remove the setting to use text mode.
+**--renderer pixel** and **--renderer ansi** override the setting for one launch.
 
 ### Display eligibility and recovery
 
@@ -141,26 +108,89 @@ On release the DRM backend restores the saved console scanout and closes its dev
 
 See the [Linux framebuffer API](https://docs.kernel.org/fb/api.html) for the fbdev format contract.
 
-## Boot flow and offline install
+## Install and autostart
 
-Ground Zero's existing **90-local-admin.conf** runs **/usr/local/libexec/cardputer-enroll-user** as **ExecStartPre** on tty1. Setup must succeed before stock agetty displays its plain login prompt on that boot. On later boots Ground Zero skips completed setup. Stock login and Fedora PAM authenticate the user, and the installed profile opens the UI from the authenticated shell. Keep tty2 available for recovery.
+[extras/install.sh](extras/install.sh) installs the locally built Rust UI,
+the stop command, and the existing authenticated tty1 profile. Ground Zero's
+existing **90-local-admin.conf** runs **/usr/local/libexec/cardputer-enroll-user**
+as **ExecStartPre**. Account setup must succeed before the stock agetty prompt.
+Fedora PAM authenticates the user, then the profile opens the UI. The installer
+leaves those getty and PAM files, enablement, SELinux policy and user settings
+in place. Keep tty2 available for recovery.
 
-For offline installation, set **TARGET** to the verified target root. Preserve the existing getty enablement, **90-local-admin.conf**, the enrollment helper, other drop-ins, and PAM configuration.
+Build as an ordinary user. Run the install command as root with an explicit
+target, after stopping any previous UI session. Pass **--root /** explicitly
+for a live AArch64 machine, or provide a verified mounted target root for an
+offline install.
 
 ~~~sh
-TARGET=/path/to/verified/target-root
-install -D -o 0 -g 0 -m 0755 bin/cardputer-zero-ui "$TARGET/usr/local/bin/cardputer-zero-ui"
-install -D -o 0 -g 0 -m 0644 extras/profile.d/cardputer-zero-ui.sh "$TARGET/etc/profile.d/cardputer-zero-ui.sh"
+./extras/build.sh
+./extras/install.sh --root /path/to/verified/target-root
 ~~~
 
-For an existing image with the old UI welcome screen, remove exactly these two legacy files from the target before boot:
+There are no downloads, package changes, daemon reloads, service starts or
+device triggers. Installation uses atomic file replacement and leaves identical
+files in place. Live labeling uses **restorecon** when available. A labeled
+offline target uses **setfiles** with its own policy's file contexts. An
+explicit **--staging** builds a non-live package tree under caller ownership
+without labeling. This is useful for reviewing the exact output and testing
+an upgrade before a root-owned install. Do not boot an unlabeled staging tree.
+
+### Runtime manifest
+
+All actual installed files are owned by root:root. The two optional rules
+tag only their existing Cardputer V5 nodes. Use **--with-drm-uaccess** or
+**--with-fbdev-uaccess** when the corresponding rule is needed. The installer
+migrates an existing, unchanged legacy rule without enabling the other one.
+It flags a customized legacy rule that still invokes the retired Python
+helper, so an administrator can review it before replacement.
+
+| Source under this checkout | Installed path | Mode |
+|---|---|---:|
+| **prototype/rust-home/build/cardputer-zero-ui-rust** | **/usr/local/bin/cardputer-zero-ui** | 0755 |
+| **bin/cardputer-zero-ui-stop** | **/usr/local/bin/cardputer-zero-ui-stop** | 0755 |
+| **prototype/rust-home/build/cardputer-zero-ui-process** | **/usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-process** | 0755 |
+| **prototype/rust-home/build/cardputer-zero-ui-panel-policy** | **/usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-panel-policy** | 0755 |
+| **extras/profile.d/cardputer-zero-ui.sh** | **/etc/profile.d/cardputer-zero-ui.sh** | 0644 |
+| **extras/udev/72-cardputer-zero-lcd.rules**, optional | **/etc/udev/rules.d/72-cardputer-zero-lcd.rules** | 0644 |
+| **extras/udev/73-cardputer-zero-drm.rules**, optional | **/etc/udev/rules.d/73-cardputer-zero-drm.rules** | 0644 |
+
+The installed Rust runtime is the ELF executable at **/usr/local/bin/cardputer-zero-ui**.
+The installer replaces the old Python entry or selector there and removes
+these retired project files if present.
+
+- **/usr/local/bin/cardputer-zero-ui-python**
+- **/etc/cardputer-zero-ui/rust-runtime**
+- **/usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-rust**
+- **/usr/local/libexec/cardputer-zero-ui/cz_pixel.py**
+- **/usr/local/libexec/cardputer-zero-ui/cz_drm.py**
+- **/usr/local/libexec/cardputer-zero-ui/cz_fbdev.py**
+- **/usr/local/libexec/cardputer-zero-ui/cz_panel.py**
+- **/usr/local/libexec/cardputer-zero-ui/pixel-native.so**
+
+It also removes only those four modules' cached CPython bytecode. The new
+optional rules use the native policy helper, with the same device checks and
+uaccess tags. Fedora's Python remains installed. To turn off autostart,
+remove **/etc/profile.d/cardputer-zero-ui.sh** from the target. For the much
+older branded-login migration, the two legacy files are
+**/etc/systemd/system/getty@tty1.service.d/95-cardputer-welcome.conf** and
+**/usr/local/share/cardputer-zero-ui/tty1.issue**. The installer leaves getty
+alone, including the enrollment drop-in.
+
+### Stop the UI from another local VT
+
+Switch to tty2 or another numbered local VT, log in as the same non-root user,
+and run the following at its shell.
 
 ~~~sh
-rm -f -- "$TARGET/etc/systemd/system/getty@tty1.service.d/95-cardputer-welcome.conf" \\
-         "$TARGET/usr/local/share/cardputer-zero-ui/tty1.issue"
+/usr/local/bin/cardputer-zero-ui-stop
 ~~~
 
-Keep **/etc/profile.d/cardputer-zero-ui.sh** installed to retain automatic UI launch after login. To disable automatic launch, remove that profile file. The profile applies to an interactive, non-root tty1 login and returns to the shell when the UI exits or fails. Offline changes take effect on the next boot. The installation uses the existing getty service and its current enablement.
+The helper matches the exact canonical executable and command on tty1, checks
+the effective UID, and sends only SIGTERM through a kernel process descriptor.
+It rejects SSH, pseudo-terminals, root, tty1 callers, and ambiguous matches.
+Return to tty1 for the existing authenticated shell after the UI restores text
+mode. Use Shift+S and Enter inside the UI for sign-out to Fedora login.
 
 ## Personal post-login launcher
 
@@ -177,56 +207,19 @@ For a systemd-managed launch, set **CARDPUTER_UI_USER_SERVICE=1** in that profil
 ## Verify
 
 ~~~sh
-python3 tests/test_pty.py
-python3 tests/test_getty.py
-python3 tests/test_pixel.py
-python3 tests/test_pixel.py --measure
-python3 tests/test_pty.py --measure
-python3 tests/test_pty.py --measure-fast-refresh
-python3 extras/render-preview.py  # optional, requires ImageMagick and Noto Sans Mono
+./extras/verify.sh
+python3 tests/test_pixel.py   # historical Python pixel and kernel fixtures
 ~~~
 
-The [QEMU KMS probe](tests/kms-vt-qemu-probe.py) exercises the running kernel's real KMS and VT ioctls. It requires the exact Fedora ARM64 kernel and a disposable QEMU virt DT with two built-in simpledrm framebuffers. The second one is 320×170 RGB565 at **0x60000000**, has a reserved memory region, and owns fbcon through **fbcon=map:1,nodefer**. The Ground Zero repository describes that topology in **ground-zero/fedora-kernel/console-recovery/README.md**.
+The production build uses maintained bitmap and filename case-fold assets.
+Parity tests extract the historical Python baseline at **b4a1ac8** from Git.
+The kernel QEMU probe in **tests/kms-vt-qemu-probe.py** also uses that baseline
+and a disposable Fedora ARM64 simpledrm guest. The probe does not boot the
+Rust runtime. The verification script runs the Rust ABI and policy fixtures,
+compares native images and ANSI frames, checks offline staging and upgrades,
+and exercises both graceful stop and managed sign-out through a disposable
+stock profile. Getty tests use a fake login program and no real account.
 
-Put the probe at **/probe/probe.py**, the UI executable at **/probe/bin/cardputer-zero-ui**, and the Python modules at **/probe/libexec/cardputer-zero-ui/** in a disposable initramfs with ARM64 Python, libdrm, libsystemd and their runtime dependencies. In the initramfs **/init**, mount devtmpfs on **/dev**, proc on **/proc**, sysfs on **/sys**, and cgroup2 on **/sys/fs/cgroup**, then exec **/usr/bin/python3 -u -B -S /probe/probe.py**. Boot with no drives and no network.
-
-~~~sh
-qemu-system-aarch64 -M virt -cpu cortex-a53 -m 1024 -display none -monitor none \
-  -serial stdio -no-reboot -nic none -device virtio-rng-pci \
-  -dtb panel-model.dtb -kernel Image -initrd kms-probe-initramfs.gz \
-  -append 'console=ttyAMA0,115200 fbcon=map:1,nodefer video=HDMI-A-1:d rdinit=/init loglevel=5 panic=1'
-~~~
-
-Require **STOCK_FEDORA_DRM_VT_PROBE_PASS** on the serial console. The probe uses a simpledrm stand-in for the SPI connector and supplies test session metadata for the real libsystemd calls. It verifies the unprivileged backend selector, full and partial updates, an unchanged frame, VT away and back with delayed activation and DRM device access, and restoration while a second process keeps an independent DRM descriptor open. It also injects a failure after setting the mode. The handheld check covers real SPI transfer, display colours, PAM and logind seat ACLs under SELinux, and recovery after switching VTs.
-
-The PTY tests exercise the executable at both target sizes, 40×14, and a larger terminal. They cover navigation, both Apps layouts, file browsing, text previews, and fixture paging, configuration, independent screen and lock timeouts, trusted gesture events, wake and lock key order, sign-out while blanked or receiving lock input, persisted preferences, resize and terminal restoration.
-
-On systemd-based Fedora, run the getty test as an unprivileged user. It verifies a temporary copy of the unit and its drop-in, then runs the installed **agetty** in PTYs with a fake login executable. It covers initial enrollment ordering, success and cancellation, another boot with enrollment complete, the plain recovery path, and the username argv and terminal mode at handoff. It also checks that the profile launches once on the chosen interactive login terminal and leaves other or noninteractive sessions alone. It exercises no real account or PAM login. On physical hardware, verify the font and brightness in reflective light, the Tab and Enter keyboard layers, battery and Wi-Fi reporting, pre-login boot and account enrollment, password and session startup, and recovery or rollback through the plain VT.
-
-The runtime waits on terminal input and only the next applicable deadline. Home and System sample status at the configured interval when visible. Lock also wakes at the next minute boundary. A blanked display has no periodic refresh deadlines. Managed tty1 can still wake once for the configured sign-out deadline. The renderer batches changes and only emits changed rows during normal operation.
-
-### Pi4 measurements
-
-The following launch measurements are from milestone 1 on aarch64 pi4 with Python 3.15.2. Two 12-second samples started after the initial Home frame in a 63×20 PTY, using the live Linux status path.
-
-| Status interval | CPU ticks at 100 Hz | RSS, start → end | Display bytes after initial frame |
-| --- | ---: | ---: | ---: |
-| Default, 30 s | 0 | 13,204 → 13,204 KiB | 0 |
-| Configured, 5 s | 1 | 16,100 → 16,132 KiB | 81 |
-
-The default window ended before a timed status refresh. The 5-second run covered two scheduled samples. These measurements describe the pi4 process only. Device power draw and battery life require physical measurements.
-
-After the layout and timer updates, the same default 12-second Home sample recorded zero CPU ticks, zero display bytes, and 15,556 KiB RSS on pi4.
-
-### Pixel measurement on pi4
-
-The AArch64 helper built to 66,184 bytes with 116 bytes of machine code and no dynamic library dependencies. The working surface is 108,800 bytes (106.25 KiB). The 32-bit backend converts one scanline at a time.
-
-The same unprivileged PTY harness ran each renderer with a frozen demo clock. It includes test Python modules in both RSS figures and uses a disposable mmap file in place of a panel.
-
-| Renderer | RSS | CPU ticks at 100 Hz over 12 s idle | Idle display bytes | Median Home move, 31 inputs |
-| --- | ---: | ---: | ---: | --- |
-| ANSI | 30,192 KiB | 0 | 0 | 1.12 ms and 778 PTY bytes |
-| Pixel with native helper | 31,988 KiB | 0 | 0 | 2.30 ms and 24,320 framebuffer bytes |
-
-A Home move repainted about 22% of the RGB565 surface. Rendering the movement alone took a median 0.477 ms of process CPU time with the native helper versus 0.776 ms with the portable helper over 501 moves. The harness timings include PTY dispatch. Framebuffer bytes describe memory damage and may differ from SPI transfer size and physical latency.
+See the [Rust runtime results and reproduction notes](prototype/rust-home/README.md)
+for Pi4 software timings. Verify the normal stock login, actual DRM or fbdev
+VT round trip, and stop from tty2 on the handheld after a separate deployment.

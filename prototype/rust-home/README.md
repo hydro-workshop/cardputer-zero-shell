@@ -1,28 +1,12 @@
 # Cardputer Zero Rust runtime candidate
 
-This branch ports the Python runtime from b4a1ac8, starting from Rust Home at
-f74ce4a. The Python launcher, stock Fedora login and enrollment, device access
-rules, and rasterizer stay in place. Runtime drawing calls the same AArch64
-rectangle routine. Build-time Python generates tables from the baseline glyphs,
-icons, palette, and clock digits. The Rust runtime has no Cargo dependencies.
-It uses the system C library and only loads libdrm and libsystemd for KMS.
-
-## Build and exercise
-
-Build on AArch64 Linux with Rust 1.85 or later, GNU binutils, Python 3, and a C
-linker driver. Run from the branch worktree.
-
-~~~sh
-prototype/rust-home/build.sh
-r="$PWD/prototype/rust-home"
-"$r/build/cardputer-zero-ui-rust" --demo home --renderer ansi
-"$r/build/cardputer-zero-ui-rust" --demo lock --snapshot /tmp/cardputer-lock.png
-~~~
-
-The candidate is the stripped binary in the build folder. All six demo screens,
-apps fixture lists, custom INI configuration, and native 320×170 PNGs are
-available. Snapshots have deterministic pixels and can use different PNG
-compression from Python.
+The Rust runtime at **307eb9d** was tested by the owner on the handheld.
+The production cutover keeps its screen, input and display source unchanged.
+The installed runtime uses no Python. The build's glyphs and fixed case-fold
+table are in [assets/](assets/README.md), with the existing linked AArch64
+rasterizer. Use [the installer and verification workflow](../../README.md)
+from a fresh checkout. The measurements below compare the Rust release
+with archived Python at **b4a1ac8**.
 
 ## Parity matrix
 
@@ -37,59 +21,20 @@ compression from Python.
 | Built-in Tab hold | Inotify with a trusted disposable marker in a managed fixture. The release uses the fixed root-owned directory. Physical keyboard service remains a handheld check. |
 | Managed sign-out and login | Existing profile exercised in a disposable tty fixture including confirmation, timeout and status 75. Standalone sessions use the privacy lock. Production profile and getty are unchanged. Actual PAM and enrollment were not run. |
 | Renderer fallback | Release entry falls back to ANSI on PTY. Native tests cover ABI, exact panel matching and framebuffer mode validation. Live DRM/fbdev handoff remains a handheld check. |
-| CLI and recovery | Actual entry snapshots, fixture options, terminal restoration and no Quit hotkey. The optional selector preserves argv and status 75. |
+| CLI and recovery | Actual entry snapshots, fixture options, terminal restoration and no Quit hotkey. The unchanged stock profile preserves status 75. |
 
 The candidate uses the same eight preference files in the existing XDG state
 directory, with file sync, atomic rename and directory sync. Python and Rust
 can both read the preferences, so no data conversion is needed.
 
-## Staging and rollback
-
-These are packaging instructions for a separately approved deployment. Python
-remains the default. Keep its libexec modules and the existing udev access
-rules.
-
-| Source | Installed path | Mode |
-|---|---|---:|
-| Unchanged Python entry, `bin/cardputer-zero-ui` | `/usr/local/bin/cardputer-zero-ui-python` | `0755` |
-| `prototype/rust-home/build/cardputer-zero-ui-rust` | `/usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-rust` | `0755` |
-| `extras/rust-runtime-launcher.sh` | `/usr/local/bin/cardputer-zero-ui` | `0755` |
-
-Install all three as root:root. Verify the Rust binary in a development
-terminal with `--demo home --renderer ansi`. A root-created regular marker at
-`/etc/cardputer-zero-ui/rust-runtime` selects it on the next launch. Removing
-that marker or omitting the executable selects Python on the next launch.
-Keep a recovery VT during the handheld checkout. The selector uses exec,
-preserves status 75 for the existing profile and avoids launching a second
-process after runtime or terminal restore failure. For complete removal,
-restore the original Python entry at `/usr/local/bin/cardputer-zero-ui`.
-Stock getty and account enrollment require no changes.
-
-The display order is verified SPI DRM, verified tty1-mapped fbdev, then ANSI.
-Native rendering remains restricted to authenticated unprivileged tty1. DRM
-also validates the logind session and retries transient active-seat, ACL and
-master failures on a bounded deadline. Restoration failures are surfaced
-before the UI can draw over an uncertain VT.
-
 ## Reproduce tests and software timings
 
 ~~~sh
+./extras/verify.sh
 r="$PWD/prototype/rust-home"
 base=$(mktemp -d)
 git archive b4a1ac8 | tar -x -C "$base"
 "$base/extras/build-pixel.sh"
-"$r/build.sh"
-export CZ_ASSETS="$r/build/assets.rs" CZ_CASEFOLD="$r/build/casefold.rs"
-rustc --edition=2024 --cfg cz_test -C opt-level=1 \
-  -C "link-arg=$r/build/raster.o" "$r/main.rs" -o "$r/build/candidate-fixture"
-rustc --edition=2024 --test -C "link-arg=$r/build/raster.o" "$r/main.rs" -o "$r/build/unit-tests"
-"$r/build/unit-tests"
-python3 -B "$r/verify.py" "$base/bin/cardputer-zero-ui" \
-  "$r/build/cardputer-zero-ui-rust" "$r/build/candidate-fixture"
-CZ_RUST_ENTRY="$r/build/cardputer-zero-ui-rust" \
-CZ_RUST_MANAGED_FIXTURE="$r/build/candidate-fixture" python3 -B tests/test_pty.py
-python3 -B tests/test_getty.py
-python3 -B "$r/test_selector.py"
 python3 -B "$r/benchmark.py" "$base/bin/cardputer-zero-ui" "$r/build/cardputer-zero-ui-rust"
 python3 -B "$r/benchmark.py" "$base/bin/cardputer-zero-ui" "$r/build/cardputer-zero-ui-rust" --screen files
 ~~~

@@ -1,0 +1,187 @@
+#!/bin/sh
+# Install locally built Cardputer UI artifacts to a verified live or offline root.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+die() { printf '%s\n' "cardputer-zero-ui install: $*" >&2; exit 1; }
+usage() {
+    cat <<'HELP'
+Usage: extras/install.sh --root PATH [--build-dir PATH] [--staging]
+                         [--with-drm-uaccess] [--with-fbdev-uaccess]
+Root is required. Pass / explicitly for the live machine.
+--staging assembles a non-live package tree with the caller's ownership.
+Optional access rules are off by default. An existing stock Cardputer rule
+is migrated when it still calls the retired Python panel helper.
+HELP
+}
+
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+build="$repo/prototype/rust-home/build"
+root_arg=
+staging=0
+drm=0
+fbdev=0
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        --root|--build-dir)
+            [ "$#" -ge 2 ] || die "missing path after $1"
+            [ -n "$2" ] || die "empty path after $1"
+            if [ "$1" = --root ]; then root_arg=$2; else build=$2; fi
+            shift
+            ;;
+        --with-drm-uaccess) drm=1 ;;
+        --with-fbdev-uaccess) fbdev=1 ;;
+        --staging) staging=1 ;;
+        --help|-h) usage; exit 0 ;;
+        *) die "unknown option $1" ;;
+    esac
+    shift
+done
+
+[ -n "$root_arg" ] || die "specify --root PATH"
+target=$(realpath -e -- "$root_arg") || die "target root does not exist"
+[ -d "$target" ] || die "target root must be a directory"
+[ "$target" != / ] || [ "$root_arg" = / ] || die "use --root / explicitly for a live install"
+root=$target
+if [ "$target" = / ]; then
+    [ "$staging" = 0 ] || die "staging requires a non-live root"
+    [ "$(uname -m)" = aarch64 ] || die "the live target must be AArch64"
+    root=
+fi
+if [ "$staging" = 0 ]; then
+    [ "$(id -u)" -eq 0 ] || die "install as root, or use --staging for an unprivileged package tree"
+    owner=0:0
+else
+    owner="$(id -u):$(id -g)"
+fi
+
+for name in cardputer-zero-ui-rust cardputer-zero-ui-process cardputer-zero-ui-panel-policy; do
+    elf=$build/$name
+    [ -f "$elf" ] && [ ! -L "$elf" ] && [ -x "$elf" ] || die "missing executable $elf; run the repository build"
+    magic=$(od -An -v -tx1 -N7 -- "$elf" | tr -d '[:space:]')
+    machine=$(od -An -v -tx1 -j16 -N4 -- "$elf" | tr -d '[:space:]')
+    [ "$magic" = 7f454c46020101 ] || die "$elf is not a little-endian ELF64 binary"
+    case $machine in 0200b700|0300b700) ;; *) die "$elf is not an AArch64 executable" ;; esac
+done
+
+# Fixed destination paths, with each existing directory checked before writing.
+inspect_dirs() {
+    local dir rest part
+    dir=$root
+    rest=$1
+    while [ -n "$rest" ]; do
+        part=${rest%%/*}
+        if [ "$rest" = "$part" ]; then rest=; else rest=${rest#*/}; fi
+        dir=$dir/$part
+        [ ! -L "$dir" ] || die "symbolic-link target directory $dir"
+        if [ -e "$dir" ]; then
+            [ -d "$dir" ] || die "expected target directory $dir"
+        elif [ "${2:-}" = create ]; then
+            if [ "$staging" = 1 ]; then install -d -m 0755 -- "$dir"
+            else install -d -o 0 -g 0 -m 0755 -- "$dir"; fi
+        fi
+    done
+}
+for dir in usr/local/bin usr/local/libexec/cardputer-zero-ui etc/profile.d \
+           etc/cardputer-zero-ui etc/udev/rules.d usr/local/libexec/cardputer-zero-ui/__pycache__; do
+    inspect_dirs "$dir"
+done
+
+old_policy=/usr/local/libexec/cardputer-zero-ui/cz_panel.py
+new_policy=/usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-panel-policy
+want_rule() {
+    name=$1
+    requested=$2
+    dest="$root/etc/udev/rules.d/$name"
+    [ ! -L "$dest" ] || die "symbolic-link udev rule $dest"
+    [ ! -e "$dest" ] || [ -f "$dest" ] || die "expected regular udev rule $dest"
+    if [ "$requested" = 1 ]; then printf 1; return; fi
+    if [ -f "$dest" ] && grep -Fq -- "$old_policy" "$dest"; then
+        original=$(sed "s|$new_policy|/usr/bin/python3 -IS $old_policy|" "$repo/extras/udev/$name")
+        [ "$(cat -- "$dest")" = "$original" ] ||
+            die "review customized legacy rule $dest, then opt in to its replacement if appropriate"
+        printf 1
+    else
+        printf 0
+    fi
+}
+
+drm=$(want_rule 73-cardputer-zero-drm.rules "$drm")
+fbdev=$(want_rule 72-cardputer-zero-lcd.rules "$fbdev")
+
+labels=none
+contexts=
+if [ "$staging" = 0 ]; then
+    if [ "$target" = / ]; then
+        if command -v restorecon >/dev/null; then labels=live
+        elif [ -e /sys/fs/selinux/enforce ]; then die "restorecon is required for the live SELinux target"
+        fi
+    elif [ -f "$root/etc/selinux/config" ]; then
+        type=$(sed -n 's/^[[:space:]]*SELINUXTYPE[[:space:]]*=[[:space:]]*\([A-Za-z0-9_-]*\)[[:space:]]*$/\1/p' \
+            "$root/etc/selinux/config")
+        [ -n "$type" ] || type=targeted
+        case $type in *[!A-Za-z0-9_-]*) die "invalid SELINUXTYPE in the target" ;; esac
+        contexts="$root/etc/selinux/$type/contexts/files/file_contexts"
+        if [ -f "$contexts" ]; then
+            command -v setfiles >/dev/null || die "setfiles is required for the offline SELinux target"
+            labels=offline
+        elif grep -Eq '^[[:space:]]*SELINUX[[:space:]]*=[[:space:]]*(enforcing|permissive)[[:space:]]*$' \
+            "$root/etc/selinux/config"; then
+            die "missing file contexts for the offline SELinux target"
+        fi
+    fi
+fi
+
+temp=
+trap '[ -z "$temp" ] || rm -f -- "$temp"' EXIT
+trap 'exit 1' HUP INT TERM
+
+put() {
+    local source=$1 path=$2 mode=$3 dest dir
+    dest=$root/$path
+    dir=${path%/*}
+    inspect_dirs "$dir" create
+    if [ -L "$dest" ] || [ ! -f "$dest" ] || ! cmp -s -- "$source" "$dest" ||
+        [ "$(stat -c '%a:%u:%g' -- "$dest")" != "$mode:$owner" ]; then
+        temp=$(mktemp -- "$root/$dir/.cz-install.XXXXXX")
+        if [ "$staging" = 1 ]; then install -m "$mode" -- "$source" "$temp"
+        else install -o 0 -g 0 -m "$mode" -- "$source" "$temp"; fi
+        mv -fT -- "$temp" "$dest"
+        temp=
+    fi
+    case $labels in
+        live) restorecon -F "$dest" ;;
+        offline) setfiles -F -r "$root" "$contexts" "$dest" ;;
+    esac
+}
+
+put "$build/cardputer-zero-ui-process" usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-process 755
+put "$build/cardputer-zero-ui-panel-policy" usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-panel-policy 755
+put "$repo/bin/cardputer-zero-ui-stop" usr/local/bin/cardputer-zero-ui-stop 755
+if [ "$fbdev" = 1 ]; then
+    put "$repo/extras/udev/72-cardputer-zero-lcd.rules" etc/udev/rules.d/72-cardputer-zero-lcd.rules 644
+fi
+if [ "$drm" = 1 ]; then
+    put "$repo/extras/udev/73-cardputer-zero-drm.rules" etc/udev/rules.d/73-cardputer-zero-drm.rules 644
+fi
+put "$build/cardputer-zero-ui-rust" usr/local/bin/cardputer-zero-ui 755
+put "$repo/extras/profile.d/cardputer-zero-ui.sh" etc/profile.d/cardputer-zero-ui.sh 644
+
+# Exact retired project-owned files. The account, getty and all other rules stay intact.
+lib="$root/usr/local/libexec/cardputer-zero-ui"
+rm -f -- "$root/usr/local/bin/cardputer-zero-ui-python" "$root/etc/cardputer-zero-ui/rust-runtime" \
+    "$lib/cardputer-zero-ui-rust" "$lib/cz_pixel.py" "$lib/cz_drm.py" "$lib/cz_fbdev.py" \
+    "$lib/cz_panel.py" "$lib/pixel-native.so"
+for module in cz_pixel cz_drm cz_fbdev cz_panel; do
+    # Clear only the four retired modules' bytecode, leaving unrelated entries alone.
+    for cached in "$lib/__pycache__/$module".cpython-*.pyc; do
+        [ ! -f "$cached" ] && [ ! -L "$cached" ] || rm -f -- "$cached"
+    done
+done
+
+if [ "$staging" = 1 ]; then
+    printf '%s\n' "Staged Cardputer Rust UI, local stop helper and tty1 profile at $target (caller ownership)."
+else
+    printf '%s\n' "Installed Cardputer Rust UI, local stop helper and tty1 profile at $target."
+fi
