@@ -17,6 +17,11 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = ROOT / "bin/cardputer-zero-ui"
+RUST_ENTRY = os.environ.get("CZ_RUST_ENTRY")
+RUST_MANAGED_FIXTURE = os.environ.get("CZ_RUST_MANAGED_FIXTURE")
+if RUST_ENTRY:
+    ENTRY = Path(RUST_ENTRY).resolve()
+
 CSI = re.compile(rb"\x1b\[([0-?]*)([ -/]*)([@-~])")
 
 
@@ -80,7 +85,12 @@ class Session:
                    XDG_STATE_HOME=str(state_home))
         env["CARDPUTER_UI_TTY1_SESSION"] = "1"
         entry = ENTRY
-        if managed_fixture is not None:
+        if managed_fixture is not None and RUST_MANAGED_FIXTURE:
+            entry = Path(RUST_MANAGED_FIXTURE).resolve()
+            env["CZ_TEST_TTY"] = os.ttyname(self.slave)
+            if gesture_fixture is not None:
+                env["CZ_TEST_GESTURE"] = str(gesture_fixture)
+        elif managed_fixture is not None:
             # Exercise the executable with only the device path changed to the test PTY.
             entry = managed_fixture
             source = ENTRY.read_text().replace('MANAGED_TTY = "/dev/tty1"',

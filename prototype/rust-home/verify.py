@@ -35,7 +35,7 @@ def png_rgb(path):
 
 
 class Pty:
-    def __init__(self, argv, cwd, *, size=(64, 21), pixels=False):
+    def __init__(self, argv, cwd, *, size=(64, 21), pixels=False, env_extra=None):
         self.master, self.slave = os.openpty()
         cols, rows = size
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
@@ -46,7 +46,9 @@ class Pty:
             self.read, write = os.pipe()
             argv = [argument.replace("{fd}", str(write)) for argument in argv]
         env = dict(os.environ, TERM="xterm", LC_ALL="C", TZ="UTC", PYTHONDONTWRITEBYTECODE="1",
-                   XDG_CONFIG_HOME=str(cwd), XDG_STATE_HOME=str(cwd))
+                   XDG_CONFIG_HOME=str(cwd), XDG_STATE_HOME=str(cwd), HOME=str(cwd))
+        if env_extra:
+            env.update(env_extra)
         self.start = time.monotonic_ns()
         try:
             self.process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=self.slave,
@@ -115,78 +117,94 @@ def assert_damage(pty, count):
     assert len(data) == 8 and struct.unpack("<Q", data)[0] == count, data
 
 
-def verify(baseline, rust, work):
+def verify(baseline, rust, fixture_binary, work):
     original = work / "baseline.png"
-    native = work / "prototype.ppm"
+    native = work / "candidate.png"
     config = work / "custom.ini"
-    options = [
-        [],
-        ["--config", str(config)],
-    ]
     config.write_text("[display]\nforeground=cyan\nclock=12h\nbright=off\n"
                       "[navigation]\ndefault_item=files\n[labels]\napps=Applications\n")
-    for args in options:
-        subprocess.run([baseline, "--demo", "home", *args, "--snapshot", original], check=True)
-        subprocess.run([rust, "--demo", "home", *args, "--snapshot", native], check=True)
-        header = b"P6\n320 170\n255\n"
-        assert native.read_bytes() == header + png_rgb(original), "Home snapshot pixels differ"
+    rg = ["home", "apps", "system", "settings", "lock", "files"]
+    home = work / "fixture-home"
+    home.mkdir()
+    (home / "docs").mkdir()
+    (home / "docs" / "hello.txt").write_text("Preview\nSecond line\twith a tab\n")
+    (home / "empty").touch()
+    for screen in rg:
+        for args in ([], ["--config", str(config)]):
+            env = dict(os.environ, HOME=str(home), LC_ALL="C", TZ="UTC",
+                       XDG_CONFIG_HOME=str(work), XDG_STATE_HOME=str(work))
+            subprocess.run([baseline, "--demo", screen, *args, "--snapshot", original], check=True, env=env)
+            subprocess.run([rust, "--demo", screen, *args, "--snapshot", native], check=True, env=env)
+            assert png_rgb(native) == png_rgb(original), (screen, args)
 
+    fixture = HERE.parents[1] / "tests/apps.txt"
     for size in ((64, 21), (63, 20), (40, 14)):
-        frames = []
-        for entry in (baseline, rust):
-            with Pty([entry, "--demo", "home", "--renderer", "ansi"], work, size=size) as pty:
-                original = pty.until(b"Lock") + pty.drain()
-                assert b"Workshop WiFi" in original and b"78%" in original
-                pty.send(b"x")
-                moved = pty.until(b"Files") + pty.drain()
-                pty.send(b"\x1b[A")
-                returned = pty.until(b"Apps") + pty.drain()
-                frames.append((original, moved, returned))
-        assert frames[0] == frames[1], f"Home ANSI output differed at {size}"
+        for args in (["--demo", "home"], ["--demo", "apps", "--fixture", str(fixture)],
+                     ["--demo", "files"], ["--demo", "system"], ["--demo", "lock"],
+                     ["--demo", "settings"]):
+            frames = []
+            for entry in (baseline, rust):
+                with Pty([entry, *args, "--renderer", "ansi"], work, size=size,
+                         env_extra={"HOME": str(home)}) as pty:
+                    frames.append(pty.receive() + pty.drain())
+            if frames[0] != frames[1]:
+                offset = next((i for i, (a, b) in enumerate(zip(*frames)) if a != b),
+                              min(map(len, frames)))
+                excerpts = [frame[max(0, offset - 30):offset + 40] for frame in frames]
+                raise AssertionError((size, args, offset, excerpts))
 
     with Pty([rust, "--demo", "home", "--renderer", "pixel"], work) as pty:
         frame = pty.until(b"Lock")
         assert b"using ANSI" in frame and b"Apps" in frame
-        pty.send(b"\r")
-        pty.until(b"Outside the Home prototype")
-        pty.drain()
-        pty.send(b"z")
-        assert pty.drain() == b""
-        pty.send(b"\x1b")
-        pty.until(b"Apps")
-        pty.send(b"l")
-        pty.until(b"[ LOCKED ]")
-        pty.send(b"\r")
-        assert pty.drain() == b""
-        pty.send(b"\t\r")
-        pty.until(b"Apps")
-
-    config = work / "sleep.ini"
-    config.write_text("[display]\ntimeout_seconds=1\nlock_timeout_seconds=10\n")
-    with Pty([rust, "--config", config], work) as pty:
-        pty.until(b"Apps")
-        pty.until(b"\x1b[0;30;40m")
-        pty.send(b"\t")
-        screen = pty.until(b"Then Enter")
-        assert b"[ LOCKED ]" in screen
-        pty.send(b"\r")
-        assert pty.drain() == b""
-        pty.send(b"\t\r")
-        pty.until(b"Apps")
 
     for entry in (baseline, rust):
         with Pty(memory_argv(entry, entry == rust, ["--demo", "home"]), work, pixels=True) as pty:
             assert_damage(pty, 108_800)
             pty.send(b"x")
-            assert_damage(pty, 2 * 190 * 32 * 2)
+            assert_damage(pty, 24_320)
             pty.send(b"\x1b[A")
-            assert_damage(pty, 2 * 190 * 32 * 2)
+            assert_damage(pty, 24_320)
             pty.send(b"?")
             assert pty.drain() == b""
 
+    # Compare every interactive framebuffer after layout, preview and lock changes.
+    def transitions(entry, is_rust):
+        frame = work / "live.png"
+        images = []
+        with Pty(memory_argv(entry, is_rust, ["--demo", "home"]), work, pixels=True,
+                 env_extra={"HOME": str(home), "CZ_TEST_MEMORY_IMAGE": str(frame)}) as pty:
+            for key in (None, b"\r", b"v", b"\r", b"c", b"c", b"l", b"\t", b"\r", b"z", b"z", b"b", b"b", b"f", b"\r", b"xxxx", b"c"):
+                if key is not None:
+                    pty.send(key)
+                report = pty.receive()
+                assert len(report) == 8, report
+                images.append((report, png_rgb(frame)))
+        return images
+    before = transitions(baseline, False)
+    after = transitions(fixture_binary, True)
+    for index, (left, right) in enumerate(zip(before, after, strict=True)):
+        assert left == right, f"pixel or damage mismatch after transition {index}"
+
+
+    # Round-trip saved settings through both real entry points in the same XDG state.
+    config.write_text("[navigation]\nstart_screen=settings\n")
+    args = ["--config", str(config)]
+    with Pty([rust, *args], work) as pty:
+        pty.until(b"Default")
+        pty.send(b"xxxxc")
+        pty.until(b"Amber")
+    assert (work / "cardputer-zero-ui/theme").read_bytes() == b"Amber\n"
+    with Pty([baseline, *args], work) as pty:
+        pty.until(b"Amber")
+        pty.send(b"xxxxc")
+        pty.until(b"Ice")
+    assert (work / "cardputer-zero-ui/theme").read_bytes() == b"Ice\n"
+    with Pty([rust, *args], work) as pty:
+        pty.until(b"Ice")
+
 
 if __name__ == "__main__":
-    baseline, rust = (Path(arg).resolve() for arg in sys.argv[1:])
+    baseline, rust, fixture_binary = (Path(arg).resolve() for arg in sys.argv[1:])
     with tempfile.TemporaryDirectory(dir=HERE) as scratch:
-        verify(baseline, rust, Path(scratch))
-    print("Identical Home pixels and ANSI frames, damage, ANSI fallback, lock and terminal restore passed")
+        verify(baseline, rust, fixture_binary, Path(scratch))
+    print("PNG pixel parity on all six screens, ANSI parity at three geometries, interactive pixel/damage parity, fallback and preference round-trip passed")

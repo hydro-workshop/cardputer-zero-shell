@@ -11,7 +11,7 @@ notification = int(sys.argv[2])
 sys.argv = [str(entry), *sys.argv[3:], "--renderer", "pixel"]
 sys.path.insert(0, str(entry.parent.parent / "libexec/cardputer-zero-ui"))
 from cz_drm import Buffer
-from cz_pixel import Renderer, WIDTH, HEIGHT
+from cz_pixel import Renderer, WIDTH, HEIGHT, write_png
 
 class Dirty:
     @staticmethod
@@ -36,7 +36,10 @@ class Memory:
         self.buffer.api = Dirty()
 
     def draw(self, ui, clock):
-        return self.buffer.present(self.renderer.surface, self.renderer.draw(ui, clock))
+        damage = self.renderer.draw(ui, clock)
+        if damage and (destination := os.environ.get("CZ_TEST_MEMORY_IMAGE")):
+            write_png(destination, self.renderer.surface)
+        return self.buffer.present(self.renderer.surface, damage)
 
     def blank(self):
         return self.buffer.present(self.renderer.surface, self.renderer.blank())

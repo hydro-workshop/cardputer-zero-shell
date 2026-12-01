@@ -23,7 +23,7 @@ def stats(pid):
                 cpu_ns=cpu, quanta=quanta)
 
 
-def event(pty, pixels, startup=False):
+def event(pty, pixels, startup=False, screen='home'):
     if pixels:
         data = pty.receive()
         assert len(data) == 8, data
@@ -32,18 +32,16 @@ def event(pty, pixels, startup=False):
             assert count == 108_800, count
         return time.monotonic_ns(), count
     # First present is complete once the footer reaches the master PTY.
-    data = pty.until(b"Lock") if startup else pty.receive()
+    data = pty.until(b"Lock" if screen == "home" else b"Esc") if startup else pty.receive()
     observed = time.monotonic_ns()
     return observed, len(data)
 
 
-def experiment(argv, work, pixels, idle, inputs):
+def experiment(argv, work, pixels, idle, inputs, screen):
     with Pty(argv, work, pixels=pixels) as pty:
-        ready, _ = event(pty, pixels, startup=True)
+        ready, _ = event(pty, pixels, startup=True, screen=screen)
         pty.drain()
         result = dict(start_ms=(ready - pty.start) / 1e6)
-        if not idle:
-            return result
         time.sleep(0.2)
         before = stats(pty.process.pid)
         time.sleep(idle)
@@ -53,11 +51,12 @@ def experiment(argv, work, pixels, idle, inputs):
         latencies, payloads = [], []
         for i in range(inputs):
             sent = time.monotonic_ns()
-            pty.send((b"x", b"\x1b[A")[i % 2])
+            keys = (b"x", b"\x1b[A") if screen == "home" else (b"\r", b"z")
+            pty.send(keys[i % 2])
             shown, payload = event(pty, pixels)
             latencies.append((shown - sent) / 1e6)
             if pixels:
-                assert payload == 24_320, payload
+                assert screen != "home" or payload == 24_320, payload
                 payloads.append(payload)
             else:
                 assert payload, payload
@@ -73,6 +72,7 @@ def experiment(argv, work, pixels, idle, inputs):
             input_cpu_ms=(active_after["cpu_ns"] - active_before["cpu_ns"]) / 1e6,
             latency_ms=latencies,
             dirty_bytes=payloads[0] if payloads else None,
+            damage=payloads,
         )
         return result
 
@@ -85,7 +85,7 @@ def summarize(samples):
             inputs = sorted(x for values_for_run in values for x in values_for_run)
             result["present_p50_ms"] = round(statistics.median(inputs), 3)
             result["present_p95_ms"] = round(inputs[int(0.95 * (len(inputs) - 1))], 3)
-        elif values:
+        elif key != "damage" and values:
             result[key] = round(statistics.median(values), 3)
     return result
 
@@ -94,6 +94,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("baseline", type=Path)
     parser.add_argument("prototype", type=Path)
+    parser.add_argument("--screen", choices=("home", "files"), default="home")
     parser.add_argument("--idle", type=float, default=15.3)
     parser.add_argument("--inputs", type=int, default=40)
     parser.add_argument("--repeats", type=int, default=3)
@@ -105,7 +106,10 @@ def main():
     with tempfile.TemporaryDirectory(dir=HERE) as temp:
         work = Path(temp)
         config = work / "benchmark.ini"
-        config.write_text("[display]\ntimeout_seconds = 0\n[status]\nrefresh_seconds = 5\n")
+        config.write_text(f"[display]\ntimeout_seconds = 0\n[status]\nrefresh_seconds = 5\n"
+                          f"[navigation]\nstart_screen={options.screen}\n")
+        if options.screen == "files":
+            (work / "aaa-readme.txt").write_text("Example preview\n" * 20)
         for pixels in (False, True):
             samples = [[], []]
             for run in range(options.repeats):
@@ -113,7 +117,10 @@ def main():
                     args = ["--config", str(config)]
                     argv = (memory_argv(entries[i], i == 1, args) if pixels else
                             [str(entries[i]), *args, "--renderer", "ansi"])
-                    samples[i].append(experiment(argv, work, pixels, options.idle, options.inputs))
+                    samples[i].append(experiment(argv, work, pixels, options.idle, options.inputs, options.screen))
+            if pixels:
+                expected = samples[0][0]["damage"]
+                assert all(run["damage"] == expected for runs in samples for run in runs), samples
             results["rgb565_ram" if pixels else "ansi_pty"] = dict(
                 zip(("python", "rust"), map(summarize, samples)))
     print(json.dumps(results, indent=2, sort_keys=True))
