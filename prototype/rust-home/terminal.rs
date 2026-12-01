@@ -58,7 +58,10 @@ impl Terminal {
         }
     }
 
-    pub fn viewport(&mut self, cols: usize, rows: usize) {
+    pub fn viewport(&mut self, size: (usize, usize), pixels: bool) {
+        let (cols, rows) = if pixels { (52, 15) }
+            else if size.0 >= 40 && size.1 >= 14 { (size.0.min(64), (size.1 - 4).min(16)) }
+            else { return; };
         if self.dims != Some((cols, rows)) {
             self.dims = Some((cols, rows));
             self.send(format!("V {cols} {rows}").as_bytes());
@@ -66,6 +69,7 @@ impl Terminal {
     }
 
     pub fn input(&mut self, input: &[u8]) {
+        if self.dims.is_none() { return; } // The app opens the PTY on its first viewport.
         for bytes in input.split_inclusive(|byte| matches!(byte, 0x1c | 0x1f)) {
             let mut packet = Vec::with_capacity(bytes.len() + 1);
             packet.push(b'I');

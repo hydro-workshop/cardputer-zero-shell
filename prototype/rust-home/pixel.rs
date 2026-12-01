@@ -76,6 +76,17 @@ impl Pixel {
             x += 6 * scale;
         }
     }
+    fn terminal_text(&mut self, mut x: u16, y: u16, value: &str) {
+        for byte in value.bytes() {
+            let glyph = match byte {
+                b'a'..=b'z' => TERMINAL_LOWERCASE[usize::from(byte - b'a')],
+                32..=126 => GLYPHS[usize::from(byte - 32)],
+                _ => GLYPHS[usize::from(b'?' - 32)],
+            };
+            self.spans(x, y, glyph, 1, self.ink);
+            x += 6;
+        }
+    }
     fn center(&mut self, y: u16, value: &str, color: u16, scale: u16) {
         self.text(320_u16.saturating_sub(Self::width(value, scale)) / 2, y, value, color, scale);
     }
@@ -274,7 +285,7 @@ impl Pixel {
             let text = pane.lines.get(row).map_or(empty, String::as_str);
             let cursor = pane.cursor.filter(|&(at, col)| at == row && col < 52).map(|(_, col)| col);
             self.zone(row, [3, y, 313, 8], &format!("{cursor:?}:{text}"), |p| {
-                p.text(3, y, &text[..text.len().min(52)], p.ink, 1);
+                p.terminal_text(3, y, &text[..text.len().min(52)]);
                 if let Some(col) = cursor { p.rect(3 + 6 * col as u16, y + 7, 5, 1, p.accent); }
             });
         }

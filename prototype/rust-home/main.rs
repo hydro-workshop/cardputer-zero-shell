@@ -197,8 +197,7 @@ impl<'a> Frame<'a> {
             true
         } else { false };
         if let Some(pane) = state.terminal.as_mut().filter(|_| state.screen == Screen::Terminal) {
-            if pixels { pane.viewport(52, 15); }
-            else if size.0 >= 40 && size.1 >= 14 { pane.viewport(size.0.min(64), (size.1 - 4).min(16)); }
+            pane.viewport(size, pixels);
         }
         if let Some(pane) = state.store.as_mut().filter(|_| state.screen == Screen::Store) {
             if pixels { pane.viewport(49, pixel::LIST_VISIBLE); }
@@ -228,34 +227,32 @@ enum Key { Up, Down, Left, Right, Back, Enter, Tab, Lock, View, Signout, Byte(u8
 #[derive(Default)]
 struct Input { data: Vec<u8>, deadline: Option<Instant> }
 impl Input {
-    fn read(&mut self, bytes: &[u8]) -> Vec<Key> {
+    fn read(&mut self, bytes: &[u8]) -> Vec<(Key, usize)> {
+        let pending = self.data.len();
         self.data.extend_from_slice(bytes);
         let mut actions = Vec::new();
-        let mut at = 0;
+        let mut at = 0_usize;
         while at < self.data.len() {
             let remaining = &self.data[at..];
-            if remaining[0] != 27 {
-                let key = match remaining[0] {
+            let (key, consumed) = if remaining[0] != 27 {
+                (match remaining[0] {
                     b'\r' | b'\n' => Key::Enter, b'\t' => Key::Tab,
                     byte => Key::Byte(byte),
-                };
-                actions.push(key);
-                at += 1;
+                }, 1)
             } else if remaining.len() < 2 {
                 break;
             } else if !matches!(remaining[1], b'[' | b'O') {
-                actions.push(Key::Back);
-                at += 1;
+                (Key::Back, 1)
             } else if let Some(end) = remaining.iter().take(32).skip(2).position(|b| (64..=126).contains(b)) {
-                actions.push(match remaining[2 + end] {
+                (match remaining[2 + end] {
                     b'A' => Key::Up, b'B' => Key::Down, b'D' => Key::Left, b'C' => Key::Right,
                     _ => Key::Other,
-                });
-                at += 3 + end;
+                }, 3 + end)
             } else if remaining.len() >= 32 {
-                actions.push(Key::Other);
-                at += 32;
-            } else { break; }
+                (Key::Other, 32)
+            } else { break; };
+            at += consumed;
+            actions.push((key, at.saturating_sub(pending)));
         }
         self.data[..at].fill(0);
         self.data.drain(..at);
@@ -526,25 +523,35 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                 state.lock();
                 continue;
             }
-            if state.screen == Screen::Terminal {
+            let mut terminal_start = (state.screen == Screen::Terminal).then_some(0);
+            if terminal_start.is_none() {
+                for (key, consumed) in input.read(&buffer[..n]) {
+                    let reset = state.interact(key, &mut cfg, size.0);
+                    if state.signout { buffer[..n].fill(0); return Ok(75); }
+                    if reset { input = Input::default(); break; }
+                    if state.screen == Screen::Terminal {
+                        // The rest of this read belongs to the newly focused PTY.
+                        terminal_start = Some(consumed);
+                        input = Input::default();
+                        break;
+                    }
+                }
+            }
+            if let Some(start) = terminal_start.filter(|&start| start < n) {
                 state.last_session = last_input;
-                let first_shortcut = buffer[..n].iter().position(|byte| matches!(byte, 0x1d | 0x1e));
-                if let Some(pane) = &mut state.terminal { pane.input(&buffer[..first_shortcut.unwrap_or(n)]); }
-                if let Some(at) = first_shortcut {
-                    if buffer[at] == 0x1d { state.close_terminal(); }
+                let bytes = &buffer[start..n];
+                let shortcut = bytes.iter().position(|byte| matches!(byte, 0x1d | 0x1e));
+                if let Some(pane) = &mut state.terminal {
+                    pane.viewport(size, !matches!(display, Display::Ansi(_)));
+                    pane.input(&bytes[..shortcut.unwrap_or(bytes.len())]);
+                }
+                if let Some(at) = shortcut {
+                    if bytes[at] == 0x1d { state.close_terminal(); }
                     else { state.lock(); }
                     input = Input::default();
                 }
-                buffer[..n].fill(0);
-                continue;
             }
-            let keys = input.read(&buffer[..n]);
             buffer[..n].fill(0);
-            for key in keys {
-                let reset = state.interact(key, &mut cfg, size.0);
-                if state.signout { return Ok(75); }
-                if reset { input = Input::default(); break; }
-            }
         }
     })();
     if let Display::Native(backend, _) = &mut display { backend.close()?; }

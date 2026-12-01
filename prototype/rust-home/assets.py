@@ -17,9 +17,9 @@ def spans(row):
         start = end
 
 
-def glyph(columns):
+def glyph(columns, height=7):
     bits = bytes.fromhex(columns)
-    return [[x, y, length] for y in range(7)
+    return [[x, y, length] for y in range(height)
             for x, length in spans("".join("1" if column & (1 << y) else "0" for column in bits))]
 
 
@@ -38,6 +38,8 @@ with open(sys.argv[1], "w", encoding="ascii") as out:
         print("];", file=out)
 
     rows("GLYPHS", [glyph(font.get(chr(b).upper(), font["?"])) for b in range(32, 127)])
+    rows("TERMINAL_LOWERCASE", [glyph(data["terminal_lowercase"][letter], 8)
+                                for letter in "abcdefghijklmnopqrstuvwxyz"])
     rows("ICONS", [icon(rows) for rows in (data["home_apps_icon"], *icons[1:])])
     print(f"const TERMINAL_ICON: &[[u16; 3]] = &{icon(icons[0])};", file=out)
     print("pub const DIGITS: [[&str; 5]; 11] = [", file=out)

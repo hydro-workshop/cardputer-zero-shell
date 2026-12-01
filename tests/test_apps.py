@@ -20,7 +20,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "prototype/rust-home"))
 from test_pty import Screen
-from verify import Pty, bitmap_matches, memory_argv, png_rgb, verify_files
+from verify import Pty, memory_argv, png_rgb, verify_files
 
 SHELL = Path(sys.argv[1]).resolve()
 APPS = Path(os.environ["CZ_TEST_APPS_DIR"]).resolve()
@@ -106,9 +106,10 @@ def test_terminal(work):
         expect("10 42")
         ui.send(b"\x1e")
         expect("Tab then Enter")
-        ui.send(b"\t\r")
+        # The lock-screen reset discards queued bytes before the PTY resumes.
+        ui.send(b"\t\rx")
         expect("Ctrl-]")
-        ui.send(b"exit\r")
+        ui.send(b"\x04")
         expect("[GRID]")
         ui.send(b"\r")
         expect("Ctrl-]")
@@ -135,13 +136,29 @@ def test_terminal(work):
         assert not running, f"Terminal left running tasks: {running}"
 
     frame = work / "terminal.png"
-    font = json.loads((ROOT / "prototype/rust-home/assets/bitmap.json").read_text())["font"]
+    assets = json.loads((ROOT / "prototype/rust-home/assets/bitmap.json").read_text())
+    font = assets["font"] | assets["terminal_lowercase"]
+    text = "Aa gypZz"
+    assert all(font[ch] != font[ch.upper()] for ch in text if ch.islower())
+
+    def renders(pixels):
+        for index, ch in enumerate(text):
+            x = 3 + index * 6
+            for y in range(8):
+                left = ((25 + y) * 320 + x) * 3
+                background = pixels[left + 15:left + 18]
+                for column, mask in enumerate(bytes.fromhex(font[ch])):
+                    cell = pixels[left + column * 3:left + column * 3 + 3]
+                    if (cell != background) != bool(mask & (1 << y)):
+                        return False
+        return True
+
     with Pty(memory_argv(SHELL, True, ["--demo", "apps"]), work, pixels=True,
              env_extra={"CZ_TEST_MEMORY_IMAGE": str(frame)}) as ui:
         ui.receive()
         ui.send(b"c\r")
         ui.receive()
-        ui.send(b"printf '\\033[2J\\033[HPIXEL-PTY'\r")
+        ui.send(b"printf '\\033[2J\\033[H%s' 'Aa gypZz'\r")
         found = False
         end = time.monotonic() + 3
         while not found and time.monotonic() < end:
@@ -151,8 +168,86 @@ def test_terminal(work):
             except (AssertionError, struct.error, zlib.error):
                 # The UI can start writing the next frame before this read.
                 continue
-            found = bitmap_matches(pixels, "PIXEL-PTY", 3, 25, font)
-        assert found, "Terminal text was not painted on the 320×170 framebuffer"
+            found = renders(pixels)
+        assert found, "Terminal did not paint distinct lowercase glyphs"
+
+
+def test_terminal_ctrl_d(work):
+    work.mkdir()
+    config = work / "apps.ini"
+    config.write_text("[navigation]\nstart_screen=apps\n")
+    prompt = b"cz-prompt>"
+    (work / ".bashrc").write_text("PS1='cz-prompt> '\nset +o ignoreeof\n")
+    (work / "reader.py").write_text("""import os
+import sys
+import termios
+import tty
+
+mode = sys.argv[1]
+original = termios.tcgetattr(0)
+try:
+    if mode == "raw":
+        tty.setraw(0)
+    else:
+        assert original[3] & termios.ICANON
+        assert original[6][termios.VEOF] == b"\\x04"
+    print("ready:" + mode, flush=True)
+    received = os.read(0, 1)
+finally:
+    termios.tcsetattr(0, termios.TCSANOW, original)
+print("read:" + (received.hex() or "eof"), flush=True)
+""")
+    command = [str(SHELL), "--config", str(config), "--renderer", "ansi"]
+    for managed in (False, True):
+        with Pty(command, work, managed=managed,
+                 env_extra={"TERM": "linux" if managed else "xterm"}) as ui:
+            ui.until(b"Terminal")
+            ui.send(b"c\r")
+            shown = ui.until(b"Ctrl-]")
+            if prompt not in shown:
+                ui.until(prompt)
+            for mode, output in (("raw", b"read:04"), ("canonical", b"read:eof")):
+                ui.send(f"python3 reader.py {mode}\r".encode())
+                ui.until(f"ready:{mode}".encode())
+                ui.send(b"\x04")
+                shown = ui.until(output)
+                if prompt not in shown[shown.index(output):]:
+                    ui.until(prompt)
+            ui.send(b"\x04")
+            ui.until(b"[GRID]")
+            # Ctrl-D outside Terminal leaves the Shell running.
+            ui.send(b"\x04\x1b")
+            ui.until(b"Settings")
+
+
+def test_terminal_launch_input(work):
+    work.mkdir()
+    executable = work / "cardputer-zero-terminal"
+    executable.write_text("""#!/usr/bin/python3 -I
+from pathlib import Path
+import socket
+
+link = socket.socket(fileno=0)
+link.sendall(b"CZAPP 1 terminal 1.0-alpha")
+assert link.recv(256).startswith(b"V ")
+link.sendall(b"T -1 -1 0\\n \\n")
+record = Path(__file__).with_name("receiving")
+record.write_bytes(link.recv(256))
+record.rename(record.with_name("received"))
+link.recv(256)
+""")
+    executable.chmod(0o755)
+    with Pty([SHELL, "--demo", "apps", "--renderer", "ansi"], work,
+             env_extra={"CZ_TEST_APPS_DIR": str(work)}) as ui:
+        ui.until(b"Terminal")
+        # A single write deliberately queues the launch key and PTY bytes together.
+        ui.send(b"c\r\x04\x1b[AaA")
+        received = work / "received"
+        deadline = time.monotonic() + 3
+        while not received.is_file() and time.monotonic() < deadline:
+            time.sleep(.01)
+        assert received.exists(), "Shell dropped the input after the Terminal launch key"
+        assert received.read_bytes() == b"I\x04\x1b[AaA"
 
 
 def test_terminal_idle(work):
@@ -316,6 +411,8 @@ if __name__ == "__main__":
         files.mkdir()
         verify_files(SHELL, SHELL, files)
         test_terminal(work / "terminal")
+        test_terminal_ctrl_d(work / "ctrl-d")
+        test_terminal_launch_input(work / "launch-input")
         test_terminal_idle(work / "idle")
         test_updates(work / "updates")
     print("App process isolation, Files renderers, Terminal PTY and signed app transactions passed")

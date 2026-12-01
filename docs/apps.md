@@ -72,9 +72,10 @@ provisioned separately through the trusted system image or authorized setup.
 
 Ctrl-] closes the session and returns to Apps. Ctrl-^ locks the Shell while
 retaining the session. Ctrl-underscore and Ctrl-backslash page through
-history in opposite directions. Escape, letter keys and Ctrl-C reach the
-PTY. The display uses the Shell's monochrome font. Unsupported Unicode
-glyphs appear as question marks. ANSI terminals need at least 40×14.
+history in opposite directions. Escape, letter keys, Ctrl-C and Ctrl-D reach
+the PTY. Ctrl-D produces EOF on empty canonical input. Raw programs receive
+byte 0x04. Terminal uses a case-sensitive monospace bitmap in pixel mode.
+Unsupported Unicode glyphs appear as question marks. ANSI terminals need at least 40×14.
 
 ## Local protocol 1
 
