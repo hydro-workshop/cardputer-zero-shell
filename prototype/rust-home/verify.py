@@ -190,12 +190,12 @@ def verify_apps(rust, fixture_binary, work):
         assert sample(scrolled, 110, 89) == accent
         assert sample(scrolled, 310, 26) != sample(top, 310, 26)
         listing = capture(ui, b"v")
-        assert bitmap_matches(listing, long_label, 20, 34, font)
-        assert bitmap_matches(listing, "App 08", 20, 76, font, 2)
-        assert sample(listing, 8, 76) == accent
+        assert bitmap_matches(listing, long_label, 20, 33, font)
+        assert bitmap_matches(listing, "App 08", 20, 90, font, 2)
+        assert sample(listing, 8, 90) == accent
         last = capture(ui, b"x" * 20)
-        assert bitmap_matches(last, "App 20", 20, 122, font, 2)
-        assert sample(last, 8, 122) == accent
+        assert bitmap_matches(last, "App 20", 20, 120, font, 2)
+        assert sample(last, 8, 120) == accent
         ui.send(b"\r")
         assert ui.drain() == b"", "Apps demo fixture must remain display-only"
 
@@ -232,10 +232,15 @@ def verify_apps(rust, fixture_binary, work):
              env_extra={"CZ_TEST_MEMORY_IMAGE": str(png)}) as ui:
         listed = capture(ui)
         assert bitmap_matches(listed, "Files", 20, 30, font, 2)
-        opened = capture(ui, b"\r")
-        assert any(bitmap_matches(opened, "[+] Documents", 3, 36 + 10 * row, font) for row in range(11))
-        assert capture(ui, b"\x1b") == listed
-        assert capture(ui, b"\x1b") != listed
+        for app_screen in (listed, None):
+            if app_screen is None:
+                app_screen = capture(ui, b"v")
+                grid_label(app_screen, 0, "Files", 2)
+            opened = capture(ui, b"\r")
+            assert any(bitmap_matches(opened, "[+] Documents", 3, 36 + 10 * row, font) for row in range(11))
+            assert capture(ui, b"\x1b") == app_screen
+        assert capture(ui, b"\x1b") != app_screen
+    assert (work / "cardputer-zero-ui/view").read_bytes() == b"grid\n"
 
 
 def verify_settings(rust, fixture_binary, work):
@@ -262,35 +267,34 @@ def verify_settings(rust, fixture_binary, work):
             at = (320 * y + x) * 3
             return frame[at:at + 3]
 
-        background = sample(3, 30)
+        background = sample(0, 30)
+        accent = sample(3, 156)
         marks = []
         for row, label in enumerate(labels):
-            y = 30 + row * 23
+            y = 30 + row * 30
             assert bitmap_matches(frame, label, 20, y, font, 2), (row, label)
-            if sample(8, y) != sample(12, y):
+            if sample(8, y) != background:
                 marks.append(row)
+                assert sample(8, y) == sample(300, y) == accent
+                assert sample(8, y - 7) == sample(8, y + 20) == accent
         assert marks == [focus]
-        assert sample(160, 26 + focus * 23 + 2) != background
 
     with Pty(memory_argv(fixture_binary, True, ["--demo", "settings"]), work, pixels=True,
              env_extra=env) as ui:
         top = capture(ui)
         assert top == snapshots["settings"]
-        check(top, ("Apps view", "Clock", "Home / lock status", "Bright text", "Theme"), 0)
+        check(top, ("Apps view", "Clock", "Home / lock status", "Bright text"), 0)
         middle = capture(ui, b"xxxx")
-        check(middle, ("Home / lock status", "Bright text", "Theme", "Screen timeout", "Lock timeout"), 2)
+        check(middle, ("Home / lock status", "Bright text", "Theme", "Screen timeout"), 2)
         bottom = capture(ui, b"xxx")
-        check(bottom, ("Bright text", "Theme", "Screen timeout", "Lock timeout", "Wi-Fi"), 4)
+        check(bottom, ("Theme", "Screen timeout", "Lock timeout", "Wi-Fi"), 3)
         assert capture(ui, b"\r") == snapshots["wifi"]
         assert capture(ui, b"\x1b") == bottom
         assert capture(ui, b"\x1b") == snapshots["home"]
 
-    def thumb_start(frame, selected_slot):
-        at = (320 * (30 + selected_slot * 23) + 12) * 3
-        tint = frame[at:at + 3]
-        # The selected row and the quiet part of the rail use the same tint.
-        return next(y for y in range(26, 141)
-                    if frame[(320 * y + 310) * 3:(320 * y + 310) * 3 + 3] != tint)
+    def thumb_start(frame, quiet):
+        return next(y for y in range(22, 142)
+                    if frame[(320 * y + 310) * 3:(320 * y + 310) * 3 + 3] == quiet)
 
     # A managed tty session includes Sign-out timeout, as on the handheld.
     config = work / "settings.ini"
@@ -298,12 +302,14 @@ def verify_settings(rust, fixture_binary, work):
     with Pty(memory_argv(fixture_binary, True, ["--config", str(config)]), work,
              pixels=True, managed=True, env_extra=env) as ui:
         top = capture(ui)
-        check(top, ("Apps view", "Clock", "Home / lock status", "Bright text", "Theme"), 0)
+        check(top, ("Apps view", "Clock", "Home / lock status", "Bright text"), 0)
         middle = capture(ui, b"xxxx")
-        check(middle, ("Home / lock status", "Bright text", "Theme", "Screen timeout", "Lock timeout"), 2)
+        check(middle, ("Home / lock status", "Bright text", "Theme", "Screen timeout"), 2)
         bottom = capture(ui, b"xxxx")
-        check(bottom, ("Theme", "Screen timeout", "Lock timeout", "Sign-out timeout", "Wi-Fi"), 4)
-        assert thumb_start(top, 0) == 26 < thumb_start(middle, 2) < thumb_start(bottom, 4)
+        check(bottom, ("Screen timeout", "Lock timeout", "Sign-out timeout", "Wi-Fi"), 3)
+        at = (320 * 22 + 310) * 3
+        quiet = top[at:at + 3]
+        assert thumb_start(top, quiet) == 22 < thumb_start(middle, quiet) < thumb_start(bottom, quiet)
         assert capture(ui, b"x") == top
 
     config.write_text("[navigation]\nstart_screen=settings\n[session]\nsignout_seconds=3599\n")
@@ -312,8 +318,8 @@ def verify_settings(rust, fixture_binary, work):
         capture(ui)
         fixed = capture(ui, b"ff")
         value = "3599 s (config)"
-        assert bitmap_matches(fixed, "Sign-out timeout", 20, 103, font)
-        assert bitmap_matches(fixed, value, 293 - (len(value) * 6 - 1), 103, font)
+        assert bitmap_matches(fixed, "Sign-out timeout", 20, 93, font)
+        assert bitmap_matches(fixed, value, 293 - (len(value) * 6 - 1), 93, font)
 
 
 def verify_wifi(rust, fixture_binary, work):

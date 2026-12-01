@@ -69,6 +69,9 @@ class Fixture:
         }
         if mode != "nearby":
             self.profiles = {TRAVEL: self.profiles[TRAVEL], WIRED: self.profiles[WIRED]}
+        if mode == "many":
+            self.profiles = {f"{SETTINGS_PATH}/{100+n}": (f"Saved {n:02}", f"Away {n:02}", False)
+                             for n in range(1, 13)}
         self.versions = dict.fromkeys(self.profiles, 1)
         self.last_scan = 1
         self.register(ROOT, OM, method("GetManagedObjects", outs=["a{oa{sa{sv}}}"]))
@@ -119,6 +122,15 @@ class Fixture:
                                        "Unsaved": V("b", False), "VersionId": V("t", self.versions[path])}}
         if self.mode != "nearby":
             del objects[AP_PATH]
+        if self.mode == "many":
+            access_points = []
+            for n in range(1, 13):
+                path = f"{MANAGER}/AccessPoint/{n}"
+                access_points.append(path)
+                objects[path] = {AP: {"Ssid": V("ay", f"Nearby {n:02}".encode()), "Mode": V("u", 2),
+                                      "HwAddress": V("s", f"00:00:00:00:00:{n:02x}"),
+                                      "Strength": V("y", 95 - n)}}
+            objects[DEVICE_PATH][WIRELESS]["AccessPoints"] = V("ao", access_points)
         if active:
             objects[ACTIVE_PATH] = {ACTIVE: self.active_properties()}
         return objects
@@ -324,23 +336,23 @@ def pixel(entry, work, env, fixture):
     with pixel_view(entry, work, env) as (ui, present, has_text):
         present()
         ui.send(b"f\rf\r")
-        initial = present("Fixture Wi-Fi", y=41)
-        assert has_text(initial, "Saved Networks", 5, 27, 1)
+        initial = present("Fixture Wi-Fi", 20, 60, 2)
+        assert has_text(initial, "Saved Networks", 20, 30, 2)
         ui.send(b"x")
-        networks = present("Fixture Wi-Fi", y=41)
+        networks = present("Fixture Wi-Fi", 20, 60, 2)
         ui.send(b"\r")
         confirmation = present("Disconnect from")
         assert confirmation != networks
         ui.send(b"\x1b")
-        assert present("Fixture Wi-Fi", y=41) == networks
+        assert present("Fixture Wi-Fi", 20, 60, 2) == networks
         ui.send(b"\r\r")
         present("Disconnected", 3, 144)
         assert fixture.blocked
         ui.send(b"f\r")
-        saved = present("Duplicate")
+        saved = present("Duplicate", 20, 33)
         assert has_text(saved, "Saved Networks", 3, 3, 2)
         ui.send(b"\r")
-        profile = present(uuid(HOME), y=41)
+        profile = present(uuid(HOME), 20, 31)
         assert profile != saved
         ui.send(b"\r")
         present("Connected", 3, 144)
@@ -349,7 +361,7 @@ def pixel(entry, work, env, fixture):
         forget = present("Forget saved profile?")
         assert has_text(forget, uuid(TRAVEL), 5, 55, 1)
         ui.send(b"\x1b")
-        assert present("Duplicate") != forget and TRAVEL in fixture.profiles
+        assert present("Duplicate", 20, 23) != forget and TRAVEL in fixture.profiles
         ui.send(b"\r\r")
         present("Forgot saved profile", 3, 144)
         assert TRAVEL not in fixture.profiles
@@ -360,26 +372,26 @@ def offline_actions(ui, expect, fixture):
     expect("Settings", 3, 3, 2)
     ui.send(b"f\r")
     status = {
-        "no-ap": ("No nearby networks", 5, 41),
+        "no-ap": ("No nearby networks", 20, 60, 2),
         "scan-failed": ("Wi-Fi scan unavailable", 3, 144),
         "radio-off": ("Wi-Fi is off", 3, 144),
-        "scanning": ("Scanning for nearby networks...", 5, 41),
+        "scanning": ("Scanning for nearby networks...", 20, 63),
     }
     expect(*status[fixture.mode])
     if fixture.mode == "scanning":
         assert fixture.scan_started.wait(2)
     # Saved Networks is selected by default in all of these states.
     ui.send(b"\r")
-    expect("Duplicate")
+    expect("Duplicate", 20, 30, 2)
     ui.send(b"\r")
-    expect("Connect unavailable", 5, 55)
+    expect("Connect unavailable", 20, 65, 2)
     ui.send(b"\r")
     expect("Auto-join on", 3, 144)
     assert fixture.calls == [("toggle", TRAVEL)]
     ui.send(b"\rx\r")
     expect("Forget saved profile?")
     ui.send(b"\x1b")
-    expect("Connect unavailable", 5, 55)
+    expect("Connect unavailable", 20, 65, 2)
     assert TRAVEL in fixture.profiles
     ui.send(b"\r\r")
     expect("Forgot saved profile", 3, 144)
@@ -399,6 +411,48 @@ def offline_pixel(entry, work, env, fixture):
     config.write_text("[navigation]\nstart_screen=settings\n")
     with pixel_view(entry, work, env, ["--config", str(config)]) as (ui, present, _):
         offline_actions(ui, present, fixture)
+
+
+def long_lists(ui, expect, fixture):
+    ui.send(b"f\r")
+    expect("Nearby 01", 20, 60, 2)
+    ui.send(b"x" * 12)
+    nearby = expect("Nearby 12", 20, 120, 2)
+    ui.send(b"x")
+    expect("Nearby 01", 20, 60, 2)
+    ui.send(b"\r")
+    expect("Saved 01", 20, 30, 2)
+    ui.send(b"x" * 11)
+    saved = expect("Saved 12", 20, 120, 2)
+    ui.send(b"\r")
+    expect(uuid(f"{SETTINGS_PATH}/112"), 20, 31)
+    ui.send(b"\r")
+    expect("Auto-join on", 3, 144)
+    assert fixture.calls == [("toggle", f"{SETTINGS_PATH}/112")]
+    return nearby, saved
+
+
+def long_ansi(entry, work, env, fixture):
+    config = work / "settings.ini"
+    config.write_text("[navigation]\nstart_screen=settings\n")
+    with Pty([entry, "--config", config, "--renderer", "ansi"], work, size=(40, 14), env_extra=env) as ui:
+        ui.until(b"Settings")
+        long_lists(ui, lambda text, *_: ui.until(text.encode()), fixture)
+
+
+def long_pixel(entry, work, env, fixture):
+    config = work / "settings.ini"
+    config.write_text("[navigation]\nstart_screen=settings\n")
+    with pixel_view(entry, work, env, ["--config", str(config)]) as (ui, present, has_text):
+        present("Settings", 3, 3, 2)
+        nearby, saved = long_lists(ui, present, fixture)
+        assert has_text(nearby, "Saved Networks", 20, 30, 2)
+        for frame in (nearby, saved):
+            def sample(x, y):
+                at = (y * 320 + x) * 3
+                return frame[at:at + 3]
+            assert sample(8, 120) == sample(3, 156)
+            assert sample(310, 140) != sample(310, 55 if frame is saved else 54)
 
 
 def run(entry, drive, mode="nearby"):
@@ -444,4 +498,6 @@ if __name__ == "__main__":
     for mode in ("no-ap", "scan-failed", "radio-off", "scanning"):
         run(args[0], offline_ansi, mode)
         run(args[1], offline_pixel, mode)
-    print("Private D-Bus Wi-Fi checks passed in ANSI and pixel, including unreachable saved profiles")
+    run(args[0], long_ansi, "many")
+    run(args[1], long_pixel, "many")
+    print("Private D-Bus Wi-Fi checks passed in ANSI and pixel, including scrolling and unreachable profiles")

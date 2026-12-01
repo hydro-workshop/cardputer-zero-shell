@@ -164,7 +164,16 @@ pub struct Wifi {
     demo_attempts: usize,
 }
 
+// Layout metadata for the pixel renderer. ANSI keeps the compact text rows.
+#[derive(Clone, Copy)]
+pub enum Layout {
+    Compact,
+    List { first: usize, count: usize, pinned: usize, label_columns: usize },
+    Menu { lead: usize },
+}
+
 pub struct View {
+    pub layout: Layout,
     pub title: &'static str,
     pub rows: Vec<(String, bool)>,
     pub notice: &'static str,
@@ -472,7 +481,8 @@ impl Wifi {
     }
 
     pub fn view(&self, width: usize, height: usize) -> View {
-        let mut view = View { title: "Wi-Fi", rows: Vec::new(), notice: self.notice, actions: Vec::new(), movement: false };
+        let mut view = View { title: "Wi-Fi", rows: Vec::new(), notice: self.notice, actions: Vec::new(),
+                              movement: false, layout: Layout::Compact };
         let selected = || self.networks[self.selected].label();
         match &self.page {
             Page::Connect(_) => {
@@ -509,6 +519,7 @@ impl Wifi {
                 view.title = "Saved Networks";
                 let start = self.saved_index.saturating_sub(height - 1);
                 let columns = width - 16;
+                view.layout = Layout::List { first: start, count: self.saved.len(), pinned: 0, label_columns: columns };
                 for (i, profile) in self.saved.iter().enumerate().skip(start).take(height) {
                     let mut name = profile.label();
                     name.truncate(columns);
@@ -544,6 +555,7 @@ impl Wifi {
                     if profile.active { view.rows.push(("Forgetting may disconnect Wi-Fi".into(), false)); }
                     view.actions = vec![("Enter", "Forget"), ("Esc", "Cancel")];
                 } else {
+                    view.layout = Layout::Menu { lead: view.rows.len() };
                     let connect = if profile.active { "Connected" } else if profile.available { "Connect" } else { "Connect unavailable" };
                     for (i, action) in [connect.into(), format!("Auto-join {}", profile.autojoin()), "Forget".into()].into_iter().enumerate() {
                         view.rows.push((action, self.action == i));
@@ -557,6 +569,7 @@ impl Wifi {
                 view.rows.push(("Saved Networks".into(), saved_selected));
                 let slots = height - 1;
                 let start = if saved_selected { 0 } else { self.selected.saturating_sub(slots - 1) };
+                view.layout = Layout::List { first: start, count: self.networks.len(), pinned: 1, label_columns: width - 12 };
                 for (i, network) in self.networks.iter().enumerate().skip(start).take(slots) {
                     let mut label = network.label();
                     label.truncate(width - 14);

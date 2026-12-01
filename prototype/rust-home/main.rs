@@ -190,7 +190,7 @@ impl<'a> Frame<'a> {
             })
         } else { None };
         let wifi = (state.screen == Screen::Wifi && (pixels || (size.0 >= 40 && size.1 >= 14)))
-            .then(|| if pixels { state.wifi.view(51, 8) }
+            .then(|| if pixels { state.wifi.view(45, pixel::LIST_VISIBLE) }
                   else { state.wifi.view(size.0.min(64) - 2, size.1.min(21) - 5) });
         Self { screen: state.screen, selected: state.selected, status, clock, date,
                lock_clock, lock_date, state, files, wifi }

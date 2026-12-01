@@ -2,6 +2,14 @@ use crate::{Config, Frame, Screen};
 
 pub const W: usize = 320;
 pub const H: usize = 170;
+pub const LIST_VISIBLE: usize = 4;
+const LIST_TOP: u16 = 22;
+const LIST_ROW: u16 = 30;
+const LIST_LABEL_X: u16 = 20;
+const LIST_VALUE_RIGHT: u16 = 293;
+const MENU_TOP: u16 = 58;
+const MENU_ROW: u16 = 28;
+
 pub type Rect = [u16; 4];
 const FULL: Rect = [0, 0, W as u16, H as u16];
 include!(env!("CZ_ASSETS"));
@@ -22,7 +30,7 @@ pub struct Pixel {
     pub damage: Vec<Rect>,
     batch: Vec<[u16; 5]>,
     cache: [String; 42],
-    layout: Option<(Screen, usize, usize, bool, bool)>,
+    layout: Option<(Screen, usize, usize, bool, u8)>,
     clip: Rect,
     full: bool,
     bg: u16, ink: u16, quiet: u16, accent: u16,
@@ -104,10 +112,7 @@ impl Pixel {
             let y = 3 + 37 * index as u16;
             let selected = index == frame.selected;
             self.zone(index, [2, y, menu, 32], if selected { "1" } else { "0" }, |p| {
-                let color = if selected {
-                    p.rect(2, y, menu, 32, p.accent);
-                    p.bg
-                } else { p.ink };
+                let color = p.selection([2, y, menu, 32], selected);
                 p.spans(10, y + 7, icon, 2, color);
                 let label = &cfg.labels[index];
                 let scale = if Self::width(label, 2) > menu - 44 { 1 } else { 2 };
@@ -150,6 +155,26 @@ impl Pixel {
             p.rect(2, 20, 316, 1, p.quiet);
         });
     }
+    fn selection(&mut self, [x, y, width, height]: Rect, selected: bool) -> u16 {
+        if selected {
+            self.rect(x, y, width, height, self.accent);
+            self.bg
+        } else { self.ink }
+    }
+    fn list_row(&mut self, slot: usize, y: u16, height: u16, label: &str, value: &str, selected: bool) {
+        self.zone(slot, [2, y, 302, height], &format!("{selected}\n{label}\n{value}"), |p| {
+            let color = p.selection([2, y + 1, 302, height - 2], selected);
+            // Preserve longer values while keeping short labels and values at double size.
+            let room = LIST_VALUE_RIGHT - LIST_LABEL_X;
+            let gap = if value.is_empty() { 0 } else { 12 };
+            let label_width = Self::width(label, 2);
+            let value_scale = if label_width + gap + Self::width(value, 2) <= room { 2 } else { 1 };
+            let label_scale = if label_width + gap + Self::width(value, value_scale) <= room { 2 } else { 1 };
+            let text_y = |scale| y + (height - 7 * scale) / 2;
+            p.text(LIST_LABEL_X, text_y(label_scale), label, color, label_scale);
+            p.right(LIST_VALUE_RIGHT, text_y(value_scale), value, color, value_scale);
+        });
+    }
     fn selection_tint(&self) -> u16 {
         let bg = rgb888(self.bg);
         let accent = rgb888(self.accent);
@@ -176,39 +201,43 @@ impl Pixel {
                 p.center(91, "No apps installed", p.ink, 1);
             });
         } else {
-            const TOP: u16 = 26;
-            let (columns, rows, width, height) = if cfg.grid { (3, 2, 102, 59) } else { (1, 5, 296, 23) };
+            let (columns, rows) = if cfg.grid { (3, 2) } else { (1, LIST_VISIBLE) };
             let first = app_start(state.app, state.apps.len(), columns, rows);
-            for slot in 0..columns * rows {
-                let x = 5 + (slot % columns) as u16 * width;
-                let y = TOP + (slot / columns) as u16 * height;
-                let name = state.apps.get(first + slot);
-                let selected = first + slot == state.app;
-                let bounds = [x, y, if cfg.grid { width - 5 } else { width }, height];
-                self.zone(slot, bounds, &format!("{selected}\n{}", name.map_or("", String::as_str)), |p| {
-                    let Some(name) = name else { return; };
-                    if selected {
-                        p.rect(x, y + 1, bounds[2], height - 3, p.selection_tint());
-                        p.rect(x + 3, y + 4, 3, height - 8, p.accent);
-                    }
-                    let color = if selected { p.accent } else { p.ink };
-                    if cfg.grid {
+            if cfg.grid {
+                const GRID_TOP: u16 = 26;
+                const CELL_W: u16 = 102;
+                const CELL_H: u16 = 59;
+                const TILE_W: u16 = CELL_W - 5;
+                for slot in 0..columns * rows {
+                    let x = 5 + (slot % columns) as u16 * CELL_W;
+                    let y = GRID_TOP + (slot / columns) as u16 * CELL_H;
+                    let name = state.apps.get(first + slot);
+                    let selected = first + slot == state.app;
+                    self.zone(slot, [x, y, TILE_W, CELL_H], &format!("{selected}\n{}", name.map_or("", String::as_str)), |p| {
+                        let Some(name) = name else { return; };
+                        if selected {
+                            p.rect(x, y + 1, TILE_W, CELL_H - 3, p.selection_tint());
+                            p.rect(x + 3, y + 4, 3, CELL_H - 8, p.accent);
+                        }
+                        let color = if selected { p.accent } else { p.ink };
                         let icon = if state.installed { ICONS[1] } else { TERMINAL_ICON };
-                        p.spans(x + (bounds[2] - 33) / 2, y + 7, icon, 3, color);
-                        let room = bounds[2] - 16;
+                        p.spans(x + (TILE_W - 33) / 2, y + 7, icon, 3, color);
+                        let room = TILE_W - 16;
                         let label = app_label(name, usize::from((room + 1) / 6));
                         let scale = if Self::width(&label, 2) <= room { 2 } else { 1 };
-                        p.text(x + (bounds[2] - Self::width(&label, scale)) / 2,
+                        p.text(x + (TILE_W - Self::width(&label, scale)) / 2,
                             y + 37 + 7 * (2 - scale) / 2, &label, color, scale);
-                    } else {
-                        let room = bounds[2] - 29;
-                        let label = app_label(name, usize::from((room + 1) / 6));
-                        let scale = if Self::width(&label, 2) <= room { 2 } else { 1 };
-                        p.text(x + 15, y + (height - 7 * scale) / 2, &label, color, scale);
-                    }
-                });
+                    });
+                }
+                self.scroll_rail(GRID_TOP, CELL_H * rows as u16, first / columns, state.apps.len().div_ceil(columns), rows);
+            } else {
+                for slot in 0..rows {
+                    let name = state.apps.get(first + slot).map_or("", String::as_str);
+                    let label = app_label(name, usize::from((LIST_VALUE_RIGHT - LIST_LABEL_X + 1) / 6));
+                    self.list_row(slot, LIST_TOP + slot as u16 * LIST_ROW, LIST_ROW, &label, "", first + slot == state.app);
+                }
+                self.scroll_rail(LIST_TOP, LIST_ROW * rows as u16, first, state.apps.len(), rows);
             }
-            self.scroll_rail(TOP, height * rows as u16, first / columns, state.apps.len().div_ceil(columns), rows);
         }
         let key = cfg.key(6);
         let mut move_keys = cfg.movement();
@@ -258,37 +287,15 @@ impl Pixel {
         self.footer(&[("Esc", "Back")], "");
     }
     fn settings(&mut self, cfg: &Config, f: &Frame<'_>) {
-        const VISIBLE: usize = 5;
-        const TOP: u16 = 26;
-        const ROW: u16 = 23;
-        const LABEL_X: u16 = 20;
-        const VALUE_RIGHT: u16 = 293;
         self.header(&cfg.labels[3], "");
         let values = f.state.values(cfg);
         let count = values.len();
         let focus = f.state.settings;
-        let first = focus.saturating_sub(VISIBLE / 2).min(count.saturating_sub(VISIBLE));
-        let highlight = self.selection_tint();
-        for (slot, (label, value)) in values.into_iter().skip(first).take(VISIBLE).enumerate() {
-            let y = TOP + slot as u16 * ROW;
-            let selected = first + slot == focus;
-            self.zone(slot, [5, y, 296, ROW], &format!("{selected}\n{label}\n{value}"), |p| {
-                if selected {
-                    p.rect(5, y + 1, 296, ROW - 2, highlight);
-                    p.rect(8, y + 4, 3, ROW - 8, p.accent);
-                }
-                let color = if selected { p.accent } else { p.ink };
-                // Keep the full "(config)" value visible for long timeout overrides.
-                let room = VALUE_RIGHT - LABEL_X - 12;
-                let label_width = Self::width(label, 2);
-                let value_scale = if label_width + Self::width(&value, 2) <= room { 2 } else { 1 };
-                let label_scale = if label_width + Self::width(&value, value_scale) <= room { 2 } else { 1 };
-                let text_y = |scale| y + (ROW - 7 * scale) / 2;
-                p.text(LABEL_X, text_y(label_scale), label, color, label_scale);
-                p.right(VALUE_RIGHT, text_y(value_scale), &value, color, value_scale);
-            });
+        let first = focus.saturating_sub(LIST_VISIBLE / 2).min(count.saturating_sub(LIST_VISIBLE));
+        for (slot, (label, value)) in values.into_iter().skip(first).take(LIST_VISIBLE).enumerate() {
+            self.list_row(slot, LIST_TOP + slot as u16 * LIST_ROW, LIST_ROW, label, &value, first + slot == focus);
         }
-        self.scroll_rail(TOP, ROW * VISIBLE as u16, first, count, VISIBLE);
+        self.scroll_rail(LIST_TOP, LIST_ROW * LIST_VISIBLE as u16, first, count, LIST_VISIBLE);
         let notice = &f.state.notice;
         self.zone(10, [2, 143, 316, 8], notice, |p| p.text(5, 144, notice, p.ink, 1));
         let action = if focus + 1 == count { "Open" } else { "Change" };
@@ -297,13 +304,40 @@ impl Pixel {
     fn wifi(&mut self, cfg: &Config, f: &Frame<'_>) {
         let Some(view) = &f.wifi else { return; };
         self.header(view.title, "");
-        for i in 0..8 {
-            let (label, selected) = view.rows.get(i).map_or(("", false), |(label, selected)| (label.as_str(), *selected));
-            let y = 24 + i as u16 * 14;
-            self.zone(i, [2, y, 316, 14], &format!("{selected}\n{label}"), |p| {
-                if selected { p.rect(2, y, 316, 12, p.accent); }
-                p.text(5, y + 3, label, if selected { p.bg } else { p.ink }, 1);
-            });
+        use crate::wifi::Layout;
+        match view.layout {
+            Layout::List { first, count, pinned, label_columns } => {
+                for slot in 0..LIST_VISIBLE {
+                    let (row, selected) = view.rows.get(slot).map_or(("", false), |(label, selected)| (label.as_str(), *selected));
+                    let (label, detail) = if count != 0 && slot >= pinned && row.len() > label_columns {
+                        let (name, value) = row.split_at(label_columns);
+                        (name.trim_end(), value.trim_start())
+                    } else { (row, "") };
+                    self.list_row(slot, LIST_TOP + slot as u16 * LIST_ROW, LIST_ROW, label, detail, selected);
+                }
+                self.scroll_rail(LIST_TOP + pinned as u16 * LIST_ROW, (LIST_VISIBLE - pinned) as u16 * LIST_ROW,
+                                 first, count, LIST_VISIBLE - pinned);
+            }
+            Layout::Menu { lead } => {
+                for slot in 0..4 {
+                    let name = view.rows[..lead].get(slot).map_or("", |(label, _)| label.as_str());
+                    let y = 23 + slot as u16 * 8;
+                    self.zone(slot + 11, [2, y, 316, 8], name, |p| p.text(LIST_LABEL_X, y, name, p.ink, 1));
+                }
+                for (slot, (label, selected)) in view.rows[lead..].iter().enumerate() {
+                    self.list_row(slot, MENU_TOP + slot as u16 * MENU_ROW, MENU_ROW, label, "", *selected);
+                }
+            }
+            Layout::Compact => {
+                for i in 0..8 {
+                    let (label, selected) = view.rows.get(i).map_or(("", false), |(label, selected)| (label.as_str(), *selected));
+                    let y = 24 + i as u16 * 14;
+                    self.zone(i, [2, y, 316, 14], &format!("{selected}\n{label}"), |p| {
+                        let color = p.selection([2, y, 316, 12], selected);
+                        p.text(5, y + 3, label, color, 1);
+                    });
+                }
+            }
         }
         self.zone(10, [2, 143, 316, 8], view.notice, |p| p.text(3, 144, view.notice, p.ink, 1));
         let movement = cfg.movement();
@@ -328,7 +362,16 @@ impl Pixel {
     pub fn draw(&mut self, cfg: &Config, frame: &Frame<'_>) {
         self.damage.clear();
         let screen = if matches!(frame.screen, Screen::Lock(_)) { Screen::Lock(false) } else { frame.screen };
-        let option = match screen { Screen::Home | Screen::Lock(_) => cfg.visible, Screen::Apps => cfg.grid, _ => false };
+        let option = match screen {
+            Screen::Home | Screen::Lock(_) => u8::from(cfg.visible),
+            Screen::Apps => u8::from(cfg.grid),
+            Screen::Wifi => match frame.wifi.as_ref().map(|view| view.layout) {
+                Some(crate::wifi::Layout::List { pinned, .. }) => 1 + pinned as u8,
+                Some(crate::wifi::Layout::Menu { .. }) => 3,
+                _ => 0,
+            },
+            _ => 0,
+        };
         let key = (screen, cfg.fg, cfg.bg, cfg.bright, option);
         self.full = self.layout != Some(key);
         self.layout = Some(key);
