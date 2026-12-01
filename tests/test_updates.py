@@ -256,12 +256,53 @@ class Updates(unittest.TestCase):
         self.assertEqual(self.bundle.read_bytes(), self.pack(assets))
         self.assertEqual(self.tx(), "Installed UI 1.10-alpha")
 
+    def test_release_asset_redirect_paths(self):
+        host = "release-assets.githubusercontent.com"
+        for path in ("/github-production-release-asset-123/asset",
+                     "/github-production-release-asset/123/asset",
+                     "/future/cdn/layout/asset"):
+            target = path + "?name=cardputer%2Dzero&token=A%2FB"
+            responses = [(302, [f"https://{host}{target}"], b""), (200, [], b"asset")]
+            with self.subTest(path=path), patch.dict(G, request=unittest.mock.Mock(side_effect=responses)):
+                self.assertEqual(M["fetch"]("1.2-alpha", M["MANIFEST"], 256), b"asset")
+                self.assertEqual(G["request"].call_count, 2)
+                G["request"].assert_called_with(host, target, 256)
+
+    def test_rejects_hostile_or_malformed_redirects(self):
+        host = "release-assets.githubusercontent.com"
+        for url in (
+            "", "/asset", f"//{host}/asset", f"https://{host}", f"https://{host}?token=123",
+            f"https://{host}:443/asset", f"https://user@{host}/asset", f"https://{host}.example/asset",
+            f"https://{host}/asset#fragment", f"https://{host}/asset#",
+            f"https://{host}/asset\n", f"https://{host}/asset\x7f", f"https://{host}/asset with space",
+            f"https://{host}/asset\\more", f"https://{host}/invalid%2X", f"https://{host}/invalid[]",
+            f"https://{host}/" + "x" * 8192, "https://[invalid/asset",
+        ):
+            with self.subTest(url=url[:128]), patch.dict(G, request=unittest.mock.Mock(
+                    return_value=(302, [url], b""))):
+                with self.assertRaisesRegex(ERROR, "Invalid GitHub asset redirect"):
+                    M["fetch"]("1.2-alpha", M["MANIFEST"], 256)
+                G["request"].assert_called_once()
+
+    def test_redirect_is_followed_at_most_once(self):
+        url = "https://release-assets.githubusercontent.com/asset"
+        responses = [(302, [url], b""), (307, [url], b"")]
+        with patch.dict(G, request=unittest.mock.Mock(side_effect=responses)):
+            with self.assertRaisesRegex(ERROR, "GitHub update asset unavailable"):
+                M["fetch"]("1.2-alpha", M["MANIFEST"], 256)
+            self.assertEqual(G["request"].call_count, 2)
+        for locations in ([], [url, url]):
+            with self.subTest(locations=locations), patch.dict(G, request=unittest.mock.Mock(
+                    return_value=(302, locations, b""))):
+                with self.assertRaisesRegex(ERROR, "Invalid GitHub asset redirect"):
+                    M["fetch"]("1.2-alpha", M["MANIFEST"], 256)
+                G["request"].assert_called_once()
+
     def test_network_status_timeout_and_bad_redirect(self):
         for response in (
             (403, [], b""),
             (302, ["https://release-assets.githubusercontent.com@invalid.example/github-production-release-asset-y"], b""),
             (302, ["http://release-assets.githubusercontent.com/github-production-release-asset-y"], b""),
-            (302, ["https://release-assets.githubusercontent.com/unexpected-path"], b""),
         ):
             with self.subTest(response=response), patch.dict(G, request=lambda *_: response):
                 with self.assertRaisesRegex(ERROR, "GitHub"):

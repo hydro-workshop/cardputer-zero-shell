@@ -288,13 +288,18 @@ def fetch(text, name, limit):
     if status in (301, 302, 303, 307, 308):
         require(len(locations) == 1, "Invalid GitHub asset redirect")
         url = locations[0]
-        require(len(url) <= 8192 and all(33 <= ord(ch) <= 126 for ch in url)
+        require(0 < len(url) <= 8192 and all(33 <= ord(ch) <= 126 for ch in url)
                 and "\\" not in url and "#" not in url, "Invalid GitHub asset redirect")
-        parsed = urlsplit(url)
+        try:
+            parsed = urlsplit(url)
+        except ValueError as error:
+            raise UpdateError("Invalid GitHub asset redirect") from error
+        target = parsed.path + ("?" + parsed.query if parsed.query else "")
         require(parsed.scheme == "https" and parsed.netloc == "release-assets.githubusercontent.com"
-                and parsed.path.startswith("/github-production-release-asset-"),
+                and parsed.path.startswith("/")
+                and re.fullmatch(r"(?:[A-Za-z0-9._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})+", target),
                 "Invalid GitHub asset redirect")
-        status, _, data = request(parsed.netloc, parsed.path + ("?" + parsed.query if parsed.query else ""), limit)
+        status, _, data = request(parsed.netloc, target, limit)
     require(status == 200, "GitHub update asset unavailable")
     return data
 
