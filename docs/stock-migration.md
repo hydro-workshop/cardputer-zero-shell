@@ -1,7 +1,16 @@
 # Upgrade an existing Cardputer from Shell 1.1-alpha
 
-1. In **Settings → Updates**, check, then download **1.2-alpha**. Wait for
-   **Ready to install**.
+Devices still on 1.0-alpha should first complete the
+[1.1-alpha updater bootstrap](../UPDATES.md#one-time-offline-bootstrap-from-the-published-10-alpha).
+Use a trusted redirect-fixed updater if GitHub downloads fail.
+
+1. Stage the migration release **1.2-alpha** before moving to newer Shell
+   versions. If Settings offers a newer version, sign in on tty2 as the same
+   user and stage 1.2-alpha explicitly, without sudo.
+
+       /usr/local/bin/cardputer-zero-ui-update stage 1.1-alpha 1.2-alpha
+
+   Wait for **Ready to install** in Settings or `STAGED 1.2-alpha` on tty2.
 2. Switch to tty2 and sign in as the same Fedora account. Run the existing
    installer and type `install` at the version prompt.
 3. While still on tty2, run the stock migration and type `stock` when prompted.

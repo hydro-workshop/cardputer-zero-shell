@@ -1,7 +1,16 @@
 # Cardputer Zero UI updates
 
-For the first app-capable update from 1.1-alpha, follow the
-[1.2-alpha stock migration](docs/stock-migration.md) before restarting tty1.
+Shell 1.3-alpha fixes lowercase rendering and preserves input queued as
+Terminal opens. It updates the Shell only. On a provisioned 1.2-alpha device
+with the GitHub redirect fix, use the normal Settings update below. The
+stock Files, Terminal and Store packages remain at 1.0-alpha.
+
+On an older device, complete the [1.2-alpha stock migration](docs/stock-migration.md)
+before installing 1.3-alpha. Restore the trusted redirect-fixed updater first
+if your installed copy cannot follow GitHub's current asset redirects. The
+upgrade guide explains how to stage 1.2-alpha explicitly when Settings offers
+a newer version. Fresh devices can use the full 1.3-alpha installer tarball,
+which carries all three signed stock apps.
 
 **Settings → Updates** shows the installed version. Press **Enter / Check**
 to look for an update. If you're up to date, the screen says **You're
@@ -38,7 +47,7 @@ bundle, signature, version, payload digest, ELF and expected library files
 from locally copied bytes. The helper keeps its rollback binary and
 transaction files in the root-owned `/usr/local/bin` directory.
 
-## Build and sign the 1.1-alpha release
+## Build and sign the 1.3-alpha release
 
 Build on Fedora AArch64 with Rust, GCC, GNU binutils, Python 3, Git, GNU
 tar/gzip, `NetworkManager-libnm-devel` and `glib2-devel`. Record the generated
@@ -48,8 +57,8 @@ the release assets into a new directory.
 
 ```sh
 commit=$(git rev-parse HEAD)
-./extras/release.sh "$commit" /absolute/path/to/release-1.1-alpha
-cd /absolute/path/to/release-1.1-alpha
+./extras/release.sh "$commit" /absolute/path/to/release-1.3-alpha /absolute/path/to/signed-stock
+cd /absolute/path/to/release-1.3-alpha
 sha256sum -c SHA256SUMS
 ```
 
@@ -82,11 +91,11 @@ The device uses the three exact updater asset names.
 
 ```sh
 commit=$(sed -n '1s/^Commit //p' BUILD-PROVENANCE.txt)
-gh release create v1.1-alpha \
+gh release create v1.3-alpha \
   --repo hydro-workshop/cardputer-zero-shell --target "$commit" --prerelease \
-  --title 'Cardputer Zero Shell 1.1-alpha' \
-  --notes 'Adds manual signed UI updates in Settings and local tty2 installation and rollback. Existing 1.0-alpha devices need the one-time offline bootstrap described in UPDATES.md inside the package.' \
-  cardputer-zero-ui-1.1-alpha-aarch64.tar.gz \
+  --title 'Cardputer Zero Shell 1.3-alpha' \
+  --notes 'Fixes Terminal lowercase rendering and queued input at launch. Complete the 1.2-alpha stock migration before upgrading an older installation.' \
+  cardputer-zero-ui-1.3-alpha-aarch64.tar.gz \
   cardputer-zero-ui-update.bin cardputer-zero-ui-update.manifest \
   cardputer-zero-ui-update.manifest.sig release-signing-public.pem \
   BUILD-PROVENANCE.txt SHA256SUMS SHA256SUMS.sig
