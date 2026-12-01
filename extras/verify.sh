@@ -32,6 +32,11 @@ with baseline() as archived:
     subprocess.run([sys.executable, "-B", source / "verify.py", archived / "bin/cardputer-zero-ui",
                     source / "build/cardputer-zero-ui-rust", source / "build/candidate-fixture"], check=True)
 PY
+if command -v dbus-daemon >/dev/null && python3 -B -c 'from gi.repository import Gio, GLib' >/dev/null 2>&1; then
+    python3 -B "$src/test_wifi_bus.py" "$build/cardputer-zero-ui-rust" "$build/candidate-fixture"
+else
+    printf '%s\n' 'Private Wi-Fi bus test skipped. It needs dbus-daemon and Python GObject introspection.'
+fi
 if command -v udevadm >/dev/null; then
     udevadm verify extras/udev/72-cardputer-zero-lcd.rules extras/udev/73-cardputer-zero-drm.rules
 fi

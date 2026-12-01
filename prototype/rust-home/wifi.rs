@@ -4,6 +4,46 @@ use std::{sync::mpsc::{self, Receiver, TryRecvError}, thread};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Security { Open, Psk, Sae, Other }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct Active {
+    pub owner: String,
+    pub path: String,
+    pub uuid: String,
+}
+
+pub struct Connection {
+    pub active: Active,
+    pub message: &'static str,
+    pub saved: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct SavedNetwork {
+    pub uuid: String,
+    pub path: String,
+    pub owner: String,
+    pub version: u64,
+    pub name: String,
+    pub autojoin: bool,
+    pub active: bool,
+    pub available: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum SavedAction { Join, Toggle, Forget }
+
+fn printable(bytes: &[u8]) -> String {
+    bytes.iter().map(|&byte| if (32..=126).contains(&byte) { char::from(byte) } else { '?' }).collect()
+}
+
+impl SavedNetwork {
+    fn label(&self) -> String { printable(self.name.as_bytes()) }
+    fn status(&self) -> &'static str {
+        if self.active { "On" } else if self.available { "Nearby" } else { "Away" }
+    }
+    fn autojoin(&self) -> &'static str { if self.autojoin { "On" } else { "Off" } }
+}
+
 #[derive(Clone)]
 pub struct Network {
     pub ssid: Vec<u8>,
@@ -11,18 +51,18 @@ pub struct Network {
     pub bssid: String,
     pub security: Security,
     pub strength: u8,
-    pub connected: bool,
+    pub active: Option<Active>,
     pub profile: Option<String>,
     pub ambiguous: bool,
 }
 
 impl Network {
     fn label(&self) -> String {
-        self.ssid.iter().map(|&byte| if (32..=126).contains(&byte) { char::from(byte) } else { '?' }).collect()
+        printable(&self.ssid)
     }
 
     fn kind(&self) -> &'static str {
-        if self.connected { return "On"; }
+        if self.active.is_some() { return "On"; }
         if self.ambiguous { return "Saved?"; }
         if self.profile.is_some() { return "Saved"; }
         match self.security {
@@ -94,12 +134,21 @@ fn ready<T>(receive: &Receiver<Result<T>>) -> Option<Result<T>> {
     }
 }
 
+type SavedUpdate = (Result<&'static str>, Result<Vec<SavedNetwork>>);
+
 enum Page {
     List,
     Scan(Receiver<Result<Vec<Network>>>),
     Password(Password),
-    Connect(Receiver<Result<&'static str>>),
+    Connect(Receiver<Result<Connection>>),
     Failed,
+    Disconnect,
+    Disconnecting(Receiver<Result<&'static str>>),
+    SavedLoad(Receiver<Result<Vec<SavedNetwork>>>),
+    Saved,
+    Profile,
+    Forget,
+    SavedWork(Receiver<Result<SavedUpdate>>),
 }
 
 pub struct Wifi {
@@ -107,11 +156,15 @@ pub struct Wifi {
     page: Page,
     networks: Vec<Network>,
     selected: usize,
+    saved: Vec<SavedNetwork>,
+    saved_index: usize,
+    action: usize,
     notice: &'static str,
     demo_attempts: usize,
 }
 
 pub struct View {
+    pub title: &'static str,
     pub rows: Vec<(String, bool)>,
     pub notice: &'static str,
     pub actions: Vec<(&'static str, &'static str)>,
@@ -120,7 +173,8 @@ pub struct View {
 
 impl Wifi {
     pub fn new(demo: bool) -> Self {
-        Self { demo, page: Page::List, networks: Vec::new(), selected: 0,
+        let (networks, saved) = if demo { fixture() } else { (Vec::new(), Vec::new()) };
+        Self { demo, page: Page::List, networks, selected: 0, saved, saved_index: 0, action: 0,
                notice: "", demo_attempts: 0 }
     }
 
@@ -128,7 +182,6 @@ impl Wifi {
         if self.busy() { return; }
         self.notice = "";
         if self.demo {
-            self.networks = fixture();
             self.selected = 0;
             self.page = Page::List;
         } else {
@@ -136,14 +189,19 @@ impl Wifi {
         }
     }
 
-    pub fn busy(&self) -> bool { matches!(self.page, Page::Scan(_) | Page::Connect(_)) }
+    pub fn busy(&self) -> bool {
+        matches!(self.page, Page::Scan(_) | Page::Connect(_) | Page::Disconnecting(_) |
+                  Page::SavedLoad(_) | Page::SavedWork(_))
+    }
     pub fn typing(&self) -> bool { matches!(self.page, Page::Password(_)) }
 
     pub fn conceal(&mut self) {
-        if self.typing() {
-            self.page = Page::List;
-            self.notice = "";
-        }
+        self.page = match self.page {
+            Page::Password(_) | Page::Disconnect => Page::List,
+            Page::Forget => Page::Profile,
+            _ => return,
+        };
+        self.notice = "";
     }
 
     pub fn poll(&mut self) {
@@ -160,30 +218,53 @@ impl Wifi {
             Page::Connect(receive) => if let Some(result) = ready(receive) {
                 self.finish(result);
             },
+            Page::Disconnecting(receive) => if let Some(result) = ready(receive) {
+                self.finish_disconnect(result);
+            },
+            Page::SavedLoad(receive) => if let Some(result) = ready(receive) {
+                self.replace_saved(result);
+                self.page = Page::Saved;
+            },
+            Page::SavedWork(receive) => if let Some(result) = ready(receive) {
+                self.page = Page::Saved;
+                self.notice = match result {
+                    Ok((operation, profiles)) => {
+                        let load_error = self.replace_saved(profiles);
+                        match operation {
+                            Ok(message) if load_error.is_none() => message,
+                            Ok(_) => "Action completed. Refresh saved networks.",
+                            Err(message) => message,
+                        }
+                    }
+                    Err(message) => message,
+                };
+            },
             _ => {}
         }
     }
 
-    fn finish(&mut self, result: Result<&'static str>) {
+    fn finish(&mut self, result: Result<Connection>) {
         self.notice = match result {
-            Ok(message) => {
+            Ok(connection) => {
                 let device = self.networks[self.selected].device.clone();
                 for network in &mut self.networks {
-                    if network.device == device { network.connected = false; }
+                    if network.device == device { network.active = None; }
                 }
-                self.networks[self.selected].connected = true;
+                let network = &mut self.networks[self.selected];
+                network.active = Some(connection.active);
+                network.profile = connection.saved;
                 self.page = Page::List;
-                message
+                connection.message
             }
             Err(message) => { self.page = Page::Failed; message }
         };
     }
 
     fn choose(&mut self) {
-        let Some(network) = self.networks.get(self.selected) else { self.scan(); return; };
-        if network.connected {
-            self.page = Page::List;
-            self.notice = "Already connected";
+        let Some(network) = self.networks.get(self.selected) else { self.open_saved(); return; };
+        if network.active.is_some() {
+            self.page = Page::Disconnect;
+            self.notice = "";
         } else if network.ambiguous {
             self.notice = "Multiple matching saved profiles";
         } else if network.profile.is_some() || network.security == Security::Open {
@@ -203,8 +284,13 @@ impl Wifi {
                 self.demo_attempts += 1;
                 Err("Connection failed")
             } else {
-                if password.is_some() { self.networks[self.selected].profile = Some("demo".into()); }
-                Ok("Connected")
+                let network = &self.networks[self.selected];
+                let uuid = network.profile.clone().unwrap_or_else(|| demo_uuid(self.selected + 10));
+                let saved = if password.is_some() && network.profile.is_none() {
+                    self.saved.push(demo_profile(uuid.clone(), network.label(), true, true));
+                    Some(uuid.clone())
+                } else { network.profile.clone() };
+                Ok(Connection { active: demo_active(uuid), message: "Connected", saved })
             };
             self.finish(result);
         } else {
@@ -213,11 +299,136 @@ impl Wifi {
         }
     }
 
+    fn disconnect(&mut self) {
+        if self.demo { self.finish_disconnect(Ok("Disconnected")); return; }
+        let network = self.networks[self.selected].clone();
+        self.page = Page::Disconnecting(background(move || crate::network_manager::disconnect(network)));
+    }
+
+    fn finish_disconnect(&mut self, result: Result<&'static str>) {
+        self.page = Page::List;
+        self.notice = match result {
+            Ok(message) => {
+                if self.networks[self.selected].bssid.is_empty() {
+                    self.networks.remove(self.selected);
+                } else {
+                    self.networks[self.selected].active = None;
+                }
+                message
+            }
+            Err(message) => message,
+        };
+    }
+
+    fn open_saved(&mut self) {
+        self.notice = "";
+        if self.demo {
+            for profile in &mut self.saved {
+                profile.active = self.networks.iter().any(|network| network.active.as_ref()
+                    .is_some_and(|active| active.uuid == profile.uuid));
+            }
+            self.page = Page::Saved;
+        } else {
+            self.page = Page::SavedLoad(background(crate::network_manager::saved_networks));
+        }
+    }
+
+    fn replace_saved(&mut self, result: Result<Vec<SavedNetwork>>) -> Option<&'static str> {
+        let selected = self.saved.get(self.saved_index).map(|profile| profile.uuid.clone());
+        self.saved = match result {
+            Ok(profiles) => profiles,
+            Err(message) => {
+                self.saved.clear();
+                self.saved_index = 0;
+                self.notice = message;
+                return Some(message);
+            }
+        };
+        self.saved_index = self.saved.iter().position(|row| Some(&row.uuid) == selected.as_ref())
+            .unwrap_or_else(|| self.saved_index.min(self.saved.len().saturating_sub(1)));
+        None
+    }
+
+    fn manage_saved(&mut self, action: SavedAction) {
+        let selected = self.saved[self.saved_index].clone();
+        self.notice = "";
+        if self.demo {
+            self.notice = match action {
+                SavedAction::Join if selected.active => "Profile is already in use",
+                SavedAction::Join => {
+                    if let Some(index) = self.networks.iter().position(|row| row.profile.as_ref() == Some(&selected.uuid)) {
+                        for row in &mut self.networks { row.active = None; }
+                        self.networks[index].active = Some(demo_active(selected.uuid));
+                        "Connected"
+                    } else { "Network is out of range or Wi-Fi is off" }
+                }
+                SavedAction::Toggle => {
+                    self.saved[self.saved_index].autojoin = !selected.autojoin;
+                    if selected.autojoin { "Auto-join off" } else { "Auto-join on" }
+                }
+                SavedAction::Forget => {
+                    for row in &mut self.networks {
+                        if row.profile.as_ref() == Some(&selected.uuid) { row.profile = None; }
+                        if row.active.as_ref().is_some_and(|active| active.uuid == selected.uuid) {
+                            row.active = None;
+                        }
+                    }
+                    self.saved.remove(self.saved_index);
+                    self.saved_index = self.saved_index.min(self.saved.len().saturating_sub(1));
+                    "Forgot saved profile"
+                }
+            };
+            let notice = self.notice;
+            self.open_saved();
+            self.notice = notice;
+        } else {
+            self.page = Page::SavedWork(background(move || {
+                let result = crate::network_manager::manage_saved(selected, action);
+                Ok((result, crate::network_manager::saved_networks()))
+            }));
+        }
+    }
+
     // Returns false when Back should return to Settings.
     pub fn interact(&mut self, key: Key) -> bool {
         match &mut self.page {
             Page::Scan(_) => return key != Key::Back,
-            Page::Connect(_) => {}
+            Page::Connect(_) | Page::Disconnecting(_) | Page::SavedWork(_) => {}
+            Page::SavedLoad(_) => if key == Key::Back { self.page = Page::List; },
+            Page::Disconnect => match key {
+                Key::Enter => self.disconnect(),
+                Key::Back => self.page = Page::List,
+                _ => {}
+            },
+            Page::Saved => match key {
+                Key::Back => self.scan(),
+                Key::Tab => self.open_saved(),
+                Key::Enter | Key::Right if !self.saved.is_empty() => {
+                    self.action = 0;
+                    self.notice = "";
+                    self.page = Page::Profile;
+                }
+                Key::Up | Key::Down if !self.saved.is_empty() => {
+                    move_selection(&mut self.saved_index, key, self.saved.len());
+                    self.notice = "";
+                }
+                _ => {}
+            },
+            Page::Profile => match key {
+                Key::Back => { self.page = Page::Saved; self.notice = ""; }
+                Key::Up | Key::Down => move_selection(&mut self.action, key, 3),
+                Key::Enter | Key::Right => match self.action {
+                    0 => self.manage_saved(SavedAction::Join),
+                    1 => self.manage_saved(SavedAction::Toggle),
+                    _ => self.page = Page::Forget,
+                },
+                _ => {}
+            },
+            Page::Forget => match key {
+                Key::Enter => self.manage_saved(SavedAction::Forget),
+                Key::Back => { self.page = Page::Profile; self.notice = ""; }
+                _ => {}
+            },
             Page::Password(password) => {
                 match key {
                     Key::Byte(byte @ 32..=126) => { password.push(byte); self.notice = ""; }
@@ -244,10 +455,9 @@ impl Wifi {
                 Key::Back => return false,
                 Key::Tab => self.scan(),
                 Key::Enter | Key::Right => self.choose(),
-                Key::Up | Key::Down if !self.networks.is_empty() => {
+                Key::Up | Key::Down => {
                     self.notice = "";
-                    let len = self.networks.len();
-                    self.selected = (self.selected + if key == Key::Down { 1 } else { len - 1 }) % len;
+                    move_selection(&mut self.selected, key, self.networks.len() + 1);
                 }
                 _ => {}
             },
@@ -256,7 +466,7 @@ impl Wifi {
     }
 
     pub fn view(&self, width: usize, height: usize) -> View {
-        let mut view = View { rows: Vec::new(), notice: self.notice, actions: Vec::new(), movement: false };
+        let mut view = View { title: "Wi-Fi", rows: Vec::new(), notice: self.notice, actions: Vec::new(), movement: false };
         let selected = || self.networks[self.selected].label();
         match &self.page {
             Page::Scan(_) => {
@@ -276,9 +486,69 @@ impl Wifi {
                 view.rows.push((selected(), false));
                 view.actions = vec![("Enter", "Retry"), ("Esc", "Cancel")];
             }
-            Page::List if self.networks.is_empty() => {
-                if view.notice.is_empty() { view.rows.push(("No visible networks".into(), false)); }
-                view.actions = vec![("Tab", "Scan"), ("Esc", "Back")];
+            Page::Disconnect => {
+                view.rows.push(("Disconnect from".into(), false));
+                append_name(&mut view.rows, &selected(), width);
+                view.actions = vec![("Enter", "Disconnect"), ("Esc", "Cancel")];
+            }
+            Page::Disconnecting(_) => {
+                view.rows = vec![(selected(), false), ("Disconnecting...".into(), false)];
+            }
+            Page::SavedLoad(_) | Page::SavedWork(_) => {
+                view.title = "Saved Networks";
+                if matches!(self.page, Page::SavedLoad(_)) {
+                    view.rows.push(("Loading saved profiles...".into(), false));
+                    view.actions.push(("Esc", "Back"));
+                } else {
+                    view.rows.push(("Updating saved profile...".into(), false));
+                }
+            }
+            Page::Saved => {
+                view.title = "Saved Networks";
+                let start = self.saved_index.saturating_sub(height - 1);
+                let columns = width - 16;
+                for (i, profile) in self.saved.iter().enumerate().skip(start).take(height) {
+                    let mut name = profile.label();
+                    name.truncate(columns);
+                    if self.saved.iter().enumerate().any(|(j, other)| j != i &&
+                        other.label().chars().take(columns).eq(name.chars())) {
+                        let id = printable(profile.uuid.as_bytes());
+                        let suffix = &id[id.len().saturating_sub(6)..];
+                        name.truncate(columns - suffix.len() - 1);
+                        name.push(' ');
+                        name.push_str(suffix);
+                    }
+                    let label = format!("{name:<columns$} {:>6} Auto {:>3}", profile.status(), profile.autojoin());
+                    view.rows.push((label, self.saved_index == i));
+                }
+                if self.saved.is_empty() && view.notice.is_empty() {
+                    view.rows.push(("No saved Wi-Fi profiles".into(), false));
+                }
+                if !self.saved.is_empty() {
+                    view.movement = true;
+                    view.actions.push(("Enter", "Open"));
+                }
+                view.actions.extend([("Tab", "Sync"), ("Esc", "Back")]);
+            }
+            Page::Profile | Page::Forget => {
+                view.title = "Saved Networks";
+                let profile = &self.saved[self.saved_index];
+                if matches!(self.page, Page::Forget) {
+                    view.rows.push(("Forget saved profile?".into(), false));
+                }
+                append_name(&mut view.rows, &profile.label(), width);
+                view.rows.push((printable(profile.uuid.as_bytes()), false));
+                if matches!(self.page, Page::Forget) {
+                    if profile.active { view.rows.push(("Forgetting may disconnect Wi-Fi".into(), false)); }
+                    view.actions = vec![("Enter", "Forget"), ("Esc", "Cancel")];
+                } else {
+                    let connect = if profile.active { "Connected" } else if profile.available { "Connect" } else { "Connect (away)" };
+                    for (i, action) in [connect.into(), format!("Auto-join {}", profile.autojoin()), "Forget".into()].into_iter().enumerate() {
+                        view.rows.push((action, self.action == i));
+                    }
+                    view.movement = true;
+                    view.actions = vec![("Enter", "Open"), ("Esc", "Back")];
+                }
             }
             Page::List => {
                 let start = self.selected.saturating_sub(height - 1);
@@ -288,6 +558,12 @@ impl Wifi {
                     let detail = format!("{:>6} {:>3}%", network.kind(), network.strength);
                     view.rows.push((format!("{label:<columns$} {detail}", columns = width - 12), self.selected == i));
                 }
+                if self.networks.len() - start < height {
+                    view.rows.push(("Saved Networks".into(), self.selected == self.networks.len()));
+                }
+                if self.networks.is_empty() && view.notice.is_empty() {
+                    view.rows.push(("No visible networks".into(), false));
+                }
                 view.movement = true;
                 view.actions = vec![("Enter", "Open"), ("Tab", "Scan"), ("Esc", "Back")];
             }
@@ -296,15 +572,49 @@ impl Wifi {
     }
 }
 
-fn fixture() -> Vec<Network> {
-    [("Guest: Loft", Security::Open, 91, false, false),
-     ("Workshop", Security::Psk, 78, false, false),
-     ("Home", Security::Psk, 71, true, true),
-     ("Saved network", Security::Sae, 63, false, true),
-     ("Campus", Security::Other, 52, false, false)]
-        .into_iter().map(|(name, security, strength, connected, saved)| Network {
-            ssid: name.as_bytes().to_vec(), security, strength, connected,
-            profile: saved.then(|| "demo".into()), ambiguous: false,
-            device: "demo".into(), bssid: String::new(),
-        }).collect()
+fn move_selection(index: &mut usize, key: Key, count: usize) {
+    *index = (*index + if key == Key::Down { 1 } else { count - 1 }) % count;
+}
+
+fn append_name(rows: &mut Vec<(String, bool)>, label: &str, width: usize) {
+    if label.is_empty() { rows.push(("(unnamed)".into(), false)); }
+    for (i, chunk) in label.as_bytes().chunks(width).take(3).enumerate() {
+        let mut line = printable(chunk);
+        if i == 2 && label.len() > width * 3 {
+            line.truncate(width - 3);
+            line.push_str("...");
+        }
+        rows.push((line, false));
+    }
+}
+
+fn demo_uuid(i: usize) -> String { format!("00000000-0000-4000-8000-{i:012}") }
+
+fn demo_active(uuid: String) -> Active {
+    Active { uuid, owner: "demo".into(), path: "demo".into() }
+}
+
+fn demo_profile(uuid: String, name: String, autojoin: bool, available: bool) -> SavedNetwork {
+    SavedNetwork { uuid, name, autojoin, available, active: false, version: 1,
+                   path: "demo".into(), owner: "demo".into() }
+}
+
+fn fixture() -> (Vec<Network>, Vec<SavedNetwork>) {
+    let mut saved = Vec::new();
+    let networks = [("Guest: Loft", Security::Open, 91, false, false),
+                    ("Workshop", Security::Psk, 78, false, false),
+                    ("Home", Security::Psk, 71, true, true),
+                    ("Saved network", Security::Sae, 63, false, true),
+                    ("Campus", Security::Other, 52, false, false)]
+        .into_iter().enumerate().map(|(i, (name, security, strength, connected, has_profile))| {
+            let profile = has_profile.then(|| demo_uuid(i));
+            if let Some(uuid) = &profile { saved.push(demo_profile(uuid.clone(), name.into(), true, true)); }
+            Network {
+                ssid: name.as_bytes().to_vec(), security, strength, profile,
+                active: connected.then(|| demo_active(demo_uuid(i))),
+                ambiguous: false, device: "demo".into(), bssid: "demo".into(),
+            }
+        }).collect();
+    saved.push(demo_profile(demo_uuid(5), "Travel Wi-Fi".into(), false, false));
+    (networks, saved)
 }

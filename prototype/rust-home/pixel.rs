@@ -240,8 +240,8 @@ impl Pixel {
         self.footer(&[(&cfg.movement(), "Move"), ("Enter", action), ("Esc", "Back")], "");
     }
     fn wifi(&mut self, cfg: &Config, f: &Frame<'_>) {
-        self.header("Wi-Fi", "");
         let Some(view) = &f.wifi else { return; };
+        self.header(view.title, "");
         for i in 0..8 {
             let (label, selected) = view.rows.get(i).map_or(("", false), |(label, selected)| (label.as_str(), *selected));
             let y = 24 + i as u16 * 14;

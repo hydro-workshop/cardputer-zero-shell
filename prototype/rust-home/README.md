@@ -17,7 +17,7 @@ with archived Python at **b4a1ac8**.
 | Files | PTY navigation, controls, special entries, empty states and return to launcher. Pixel comparison for directories and preview. Regular files are pinned and checked before reading. |
 | System | Battery, Wi-Fi and uptime layouts compared on ANSI and pixels. |
 | Settings | Both renderers, theme switching, restart using existing XDG state files, and explicit-config overrides. |
-| Wi-Fi | ANSI and pixel entry-point fixtures cover selection, masking, retry and cancel. An isolated bus checks demo and snapshot isolation. |
+| Wi-Fi | ANSI and pixel entry-point fixtures cover joining, disconnecting and managing saved profiles. Private D-Bus coverage checks profile identity and stale selections. |
 | Lock and sleep | PTY blanking, wake-key consumption, Tab then Enter, wrong keys and restoring the previous page. Pixel comparison for visible lock and return. |
 | Built-in Tab hold | Inotify with a trusted disposable marker in a managed fixture. The release uses the fixed root-owned directory. Physical keyboard service remains a handheld check. |
 | Managed sign-out and login | Existing profile exercised in a disposable tty fixture including confirmation, timeout and status 75. Standalone sessions use the privacy lock. Production profile and getty are unchanged. Actual PAM and enrollment were not run. |
@@ -43,6 +43,9 @@ python3 -B "$r/benchmark.py" "$base/bin/cardputer-zero-ui" "$r/build/cardputer-z
 The fixture executable must stay out of the packaging manifest. Its explicit
 test-only build flag enables a disposable terminal and gesture marker, and an
 interactive RAM image export. Release builds compile out those substitutions.
+When Python GObject introspection and `dbus-daemon` are available, verification
+also exercises the real Wi-Fi worker over a private D-Bus with the ANSI
+entry point and the pixel RAM presenter.
 
 The benchmark uses a 64×21 PTY, equivalent settings, identical inputs, and
 alternating runtime order. Home samples live status with five-second refresh.
@@ -91,7 +94,10 @@ Use matched status conditions, brightness and inputs for the comparison.
 Under a signed-in account, test scanning, joining open and WPA-Personal
 networks, retrying an incorrect password, and reconnecting with a saved
 profile in both renderers. Confirm NetworkManager saves a new per-user
-profile and the same account can use it after restarting the UI.
+profile and the same account can use it after restarting the UI. Disconnect
+an active profile with auto-join enabled and confirm Wi-Fi stays disconnected
+until you explicitly reconnect. Check auto-join changes after reopening the
+UI and exercise Forget and Cancel on a disposable saved profile.
 
 For optional read-only SPI evidence, verify the DRM device resolves to
 `/sys/bus/spi/devices/spi0.0`, its driver module is

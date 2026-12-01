@@ -59,7 +59,7 @@ Optional **[display] timeout_seconds** and **lock_timeout_seconds** values in th
 
 Console brightness and device power are controlled outside the UI. System always shows the available diagnostics. Battery percentage and charging come from Linux power-supply data, Wi-Fi comes from detected wireless interfaces with carrier, and uptime comes from Linux. Missing status values appear as **--**. Wi-Fi carrier indicates a link to an access point.
 
-## Connect to Wi-Fi
+## Connect and manage Wi-Fi
 
 Open **Settings → Wi-Fi**. Use **F/X** or the arrow keys to move, **Enter**
 to select, **Tab** to scan again and **Esc** to go back. The list shows the
@@ -68,15 +68,30 @@ With several adapters, the UI prefers the one already connected to Wi-Fi.
 
 New visible open and WPA-Personal networks are supported, including WPA3-SAE.
 For a new protected network, type the password using printable ASCII. Use
-Backspace to edit it and
-press **Enter** to connect. While typing, letter shortcuts enter text and
+**Backspace** to edit it and **Enter** to connect. While typing, letter shortcuts enter text and
 **Esc** cancels. After a failed connection, **Enter** retries and **Esc**
 returns to the list. Once submitted, activation runs in the background and
 can take about a minute. For a failed saved profile, update any missing or
 outdated credentials using Fedora's NetworkManager tools. An existing
 compatible profile can also connect to a network that needs more advanced
-configuration. Hidden networks and creating enterprise profiles are outside
-this screen's scope.
+configuration.
+
+To disconnect, select the connected network marked **On**, press **Enter**,
+then choose **Disconnect**. NetworkManager holds the adapter disconnected
+until a manual connection. The saved profile keeps its auto-join setting.
+
+Open **Saved Networks** at the end of the Wi-Fi list. Press **Up** from the
+first row to reach it directly. The list includes saved Wi-Fi profiles even
+when their networks are out of range or Wi-Fi is off. **Enter** opens a
+profile and **Tab** refreshes the list.
+
+- **Connect** joins through the selected profile when a compatible access
+  point is nearby. Use this screen to choose between profiles for the same
+  network.
+- **Auto-join** toggles NetworkManager's saved preference for that profile.
+- **Forget** shows the selected profile name and its UUID. Press **Enter**
+  to delete it or **Esc** to cancel. The confirmation warns if forgetting
+  an in-use profile may disconnect Wi-Fi.
 
 NetworkManager applies the signed-in user's existing polkit permissions.
 The UI masks the password and passes it to NetworkManager without putting

@@ -168,8 +168,8 @@ impl Canvas {
         self.footer(&[(&cfg.movement(), "Move"), ("Enter", action), ("Esc", "Back")]);
     }
     fn wifi(&mut self, cfg: &Config, f: &Frame<'_>) {
-        self.header("Wi-Fi", "");
         let Some(view) = &f.wifi else { return; };
+        self.header(view.title, "");
         for (i, (label, selected)) in view.rows.iter().enumerate() {
             let row = format!("{}{label}", if *selected { "> " } else { "  " });
             self.padded(0, i + 2, self.w, &row, if *selected { SELECTED } else { BASE });

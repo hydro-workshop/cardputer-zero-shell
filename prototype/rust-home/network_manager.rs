@@ -1,6 +1,6 @@
 // Use the host's libnm on a worker with its own GLib context. The UI sees only
 // owned network descriptors and fixed messages, never daemon errors or secrets.
-use crate::wifi::{Network, Password, Security};
+use crate::wifi::{Active, Connection, Network, Password, SavedAction, SavedNetwork, Security};
 use std::{ffi::{CStr, c_char, c_int, c_uint, c_void}, ptr::null_mut,
           thread, time::{Duration, Instant}};
 
@@ -23,12 +23,20 @@ unsafe extern "C" {
     fn nm_client_get_context_busy_watcher(client: Ptr) -> Ptr;
     fn nm_client_get_nm_running(client: Ptr) -> c_int;
     fn nm_client_wireless_get_enabled(client: Ptr) -> c_int;
+    fn nm_client_get_dbus_name_owner(client: Ptr) -> *const c_char;
+    fn nm_client_get_connections(client: Ptr) -> *const PtrArray;
+    fn nm_client_get_active_connections(client: Ptr) -> *const PtrArray;
     fn nm_client_get_devices(client: Ptr) -> *const PtrArray;
     fn nm_device_get_device_type(device: Ptr) -> c_uint;
     fn nm_device_get_managed(device: Ptr) -> c_int;
     fn nm_device_get_state(device: Ptr) -> c_uint;
     fn nm_device_get_iface(device: Ptr) -> *const c_char;
+    fn nm_device_get_active_connection(device: Ptr) -> Ptr;
+    fn nm_device_connection_valid(device: Ptr, connection: Ptr) -> c_int;
+    fn nm_device_disconnect_async(device: Ptr, cancel: Ptr, callback: Callback, data: Ptr);
+    fn nm_device_disconnect_finish(device: Ptr, result: Ptr, error: *mut Error) -> c_int;
     fn nm_device_get_available_connections(device: Ptr) -> *const PtrArray;
+    fn nm_device_wifi_get_mode(device: Ptr) -> c_uint;
     fn nm_device_wifi_get_access_points(device: Ptr) -> *const PtrArray;
     fn nm_device_wifi_get_active_access_point(device: Ptr) -> Ptr;
     fn nm_device_wifi_get_last_scan(device: Ptr) -> i64;
@@ -42,8 +50,17 @@ unsafe extern "C" {
     fn nm_access_point_get_bssid(ap: Ptr) -> *const c_char;
     fn nm_access_point_get_strength(ap: Ptr) -> u8;
     fn nm_access_point_connection_valid(ap: Ptr, connection: Ptr) -> c_int;
+    fn nm_connection_get_connection_type(connection: Ptr) -> *const c_char;
+    fn nm_connection_get_id(connection: Ptr) -> *const c_char;
+    fn nm_connection_get_setting_connection(connection: Ptr) -> Ptr;
+    fn nm_connection_get_setting_wireless(connection: Ptr) -> Ptr;
+    fn nm_connection_to_dbus(connection: Ptr, flags: c_uint) -> Ptr;
     fn nm_connection_get_uuid(connection: Ptr) -> *const c_char;
     fn nm_object_get_path(object: Ptr) -> *const c_char;
+    fn nm_simple_connection_new_clone(connection: Ptr) -> Ptr;
+    fn nm_setting_wireless_get_mode(setting: Ptr) -> *const c_char;
+    fn nm_setting_wireless_get_ssid(setting: Ptr) -> Ptr;
+    fn nm_setting_connection_get_autoconnect(setting: Ptr) -> c_int;
     fn nm_simple_connection_new() -> Ptr;
     fn nm_setting_connection_new() -> Ptr;
     fn nm_setting_connection_add_permission(setting: Ptr, kind: *const c_char,
@@ -57,11 +74,20 @@ unsafe extern "C" {
                                              options: Ptr, cancel: Ptr, callback: Callback, data: Ptr);
     fn nm_client_add_and_activate_connection2_finish(client: Ptr, result: Ptr, options: *mut Ptr,
                                                     error: *mut Error) -> Ptr;
+    fn nm_active_connection_get_uuid(active: Ptr) -> *const c_char;
     fn nm_active_connection_get_state(active: Ptr) -> c_uint;
     fn nm_active_connection_get_state_reason(active: Ptr) -> c_uint;
     fn nm_active_connection_get_connection(active: Ptr) -> Ptr;
     fn nm_client_deactivate_connection_async(client: Ptr, active: Ptr, cancel: Ptr, callback: Callback, data: Ptr);
     fn nm_client_deactivate_connection_finish(client: Ptr, result: Ptr, error: *mut Error) -> c_int;
+    fn nm_remote_connection_get_flags(connection: Ptr) -> c_uint;
+    fn nm_remote_connection_get_filename(connection: Ptr) -> *const c_char;
+    fn nm_remote_connection_get_version_id(connection: Ptr) -> u64;
+    fn nm_remote_connection_update2(connection: Ptr, settings: Ptr, flags: c_uint, args: Ptr,
+                                    cancel: Ptr, callback: Callback, data: Ptr);
+    fn nm_remote_connection_update2_finish(connection: Ptr, result: Ptr, error: *mut Error) -> Ptr;
+    fn nm_remote_connection_delete_async(connection: Ptr, cancel: Ptr, callback: Callback, data: Ptr);
+    fn nm_remote_connection_delete_finish(connection: Ptr, result: Ptr, error: *mut Error) -> c_int;
     fn nm_remote_connection_save_async(connection: Ptr, cancel: Ptr, callback: Callback, data: Ptr);
     fn nm_remote_connection_save_finish(connection: Ptr, result: Ptr, error: *mut Error) -> c_int;
 }
@@ -192,7 +218,6 @@ unsafe fn client(context: &Context) -> Result<Client<'_>> {
         if client.is_null() { return Err("NetworkManager unavailable"); }
         let client = Client(client, context);
         if nm_client_get_nm_running(client.0) == 0 { return Err("NetworkManager unavailable"); }
-        if nm_client_wireless_get_enabled(client.0) == 0 { return Err("Wi-Fi is off"); }
         Ok(client)
     }
 }
@@ -222,15 +247,20 @@ unsafe fn aps(device: Ptr) -> impl Iterator<Item = Ptr> {
         .filter(|&ap| unsafe { nm_access_point_get_mode(ap) == 2 }) // Infrastructure
 }
 
-unsafe fn describe(ap: Ptr) -> Option<(Vec<u8>, Security)> {
+unsafe fn ssid_bytes(bytes: Ptr) -> Option<Vec<u8>> {
     unsafe {
-        let bytes = nm_access_point_get_ssid(ap);
         if bytes.is_null() { return None; }
         let mut len = 0;
         let data = g_bytes_get_data(bytes, &mut len);
         if !(1..=32).contains(&len) || data.is_null() { return None; }
-        let ssid = std::slice::from_raw_parts(data, len).to_vec();
-        if ssid.iter().all(|&byte| byte == 0) { return None; }
+        let ssid = std::slice::from_raw_parts(data, len);
+        ssid.iter().any(|&byte| byte != 0).then(|| ssid.to_vec())
+    }
+}
+
+unsafe fn describe(ap: Ptr) -> Option<(Vec<u8>, Security)> {
+    unsafe {
+        let ssid = ssid_bytes(nm_access_point_get_ssid(ap))?;
         let security_flags = nm_access_point_get_wpa_flags(ap) | nm_access_point_get_rsn_flags(ap);
         let security = if security_flags & 0x100 != 0 { Security::Psk }
             else if security_flags & 0x400 != 0 { Security::Sae }
@@ -250,7 +280,8 @@ pub fn scan() -> Result<Vec<Network>> {
     unsafe {
         let context = Context::open();
         let client = client(&context)?;
-        let device = devices(client.0).max_by_key(|&device| !nm_device_wifi_get_active_access_point(device).is_null())
+        if nm_client_wireless_get_enabled(client.0) == 0 { return Err("Wi-Fi is off"); }
+        let device = devices(client.0).max_by_key(|&device| device_activation(client.0, device).is_some())
             .ok_or("No usable Wi-Fi adapter")?;
         let device_ref = Object(g_object_ref(device));
         let before = nm_device_wifi_get_last_scan(device);
@@ -264,7 +295,8 @@ pub fn scan() -> Result<Vec<Network>> {
             }
             (nm_device_wifi_get_last_scan(device) == before).then_some("Wi-Fi scan timed out")
         } else { Some(error_message(error, "Wi-Fi scan unavailable")) };
-        let active = nm_device_wifi_get_active_access_point(device);
+        let active_ap = nm_device_wifi_get_active_access_point(device);
+        let active = device_activation(client.0, device);
         let iface = text(nm_device_get_iface(device));
         let mut networks = Vec::new();
         for ap in aps(device) {
@@ -273,12 +305,22 @@ pub fn scan() -> Result<Vec<Network>> {
             let profile = matching.next().map(|profile| text(nm_connection_get_uuid(profile)));
             networks.push(Network {
                 ssid, security, device: iface.clone(), bssid: text(nm_access_point_get_bssid(ap)),
-                strength: nm_access_point_get_strength(ap), connected: ap == active,
+                strength: nm_access_point_get_strength(ap), active: if ap == active_ap { active.clone() } else { None },
                 profile, ambiguous: matching.next().is_some(),
             });
         }
+        if let Some(active) = active.filter(|_| !networks.iter().any(|row| row.active.is_some())) {
+            // A client activation can outlive NetworkManager's visible AP entry.
+            let connection = nm_active_connection_get_connection(nm_device_get_active_connection(device));
+            let ssid = if connection.is_null() { None } else { profile_ssid(connection) };
+            networks.push(Network {
+                ssid: ssid.unwrap_or_else(|| b"Connected Wi-Fi".to_vec()), security: Security::Other,
+                device: iface, bssid: String::new(), strength: 0, profile: Some(active.uuid.clone()),
+                active: Some(active), ambiguous: false,
+            });
+        }
         networks.sort_by_key(|network| std::cmp::Reverse((
-            network.connected, network.profile.is_some() && !network.ambiguous, network.strength
+            network.active.is_some(), network.profile.is_some() && !network.ambiguous, network.strength
         )));
         let mut seen = std::collections::HashSet::new();
         networks.retain(|network| seen.insert((network.ssid.clone(), network.security as u8)));
@@ -289,30 +331,32 @@ pub fn scan() -> Result<Vec<Network>> {
     }
 }
 
-pub fn connect(network: Network, password: Option<Password>) -> Result<&'static str> {
+pub fn connect(network: Network, password: Option<Password>) -> Result<Connection> {
     unsafe {
         let context = Context::open();
         let client = client(&context)?;
+        if nm_client_wireless_get_enabled(client.0) == 0 { return Err("Wi-Fi is off"); }
         let device = devices(client.0).find(|&device| text(nm_device_get_iface(device)) == network.device)
             .ok_or("Wi-Fi adapter unavailable")?;
         let ap = aps(device).find(|&ap| text(nm_access_point_get_bssid(ap)) == network.bssid &&
             describe(ap).is_some_and(|(ssid, security)| ssid == network.ssid && security == network.security))
             .ok_or("Network changed. Scan again.")?;
-        if ap == nm_device_wifi_get_active_access_point(device) { return Ok("Already connected"); }
+        if ap == nm_device_wifi_get_active_access_point(device) {
+            if let Some(active) = device_activation(client.0, device) {
+                return Ok(Connection { active, message: "Already connected", saved: network.profile });
+            }
+        }
         let mut candidates = profiles(device, ap);
         let profile = candidates.next();
         if candidates.next().is_some() ||
             profile.map(|profile| text(nm_connection_get_uuid(profile))) != network.profile {
             return Err("Saved profiles changed. Scan again.");
         }
-        let path = nm_object_get_path(ap);
-        let mut error = NIL;
         let active = if let Some(profile) = profile {
-            let result = context.wait(20, |cancel, done, data| {
-                nm_client_activate_connection_async(client.0, profile, device, path, cancel, done, data);
-            })?;
-            nm_client_activate_connection_finish(client.0, result.0, &mut error)
+            activate(&context, client.0, profile, device, ap)?
         } else {
+            let path = nm_object_get_path(ap);
+            let mut error = NIL;
             let connection = Object(nm_simple_connection_new());
             let settings = nm_setting_connection_new();
             nm_connection_add_setting(connection.0, settings);
@@ -336,42 +380,240 @@ pub fn connect(network: Network, password: Option<Password>) -> Result<&'static 
                                                        options, cancel, done, data);
             });
             g_variant_unref(options);
-            nm_client_add_and_activate_connection2_finish(client.0, result?.0, null_mut(), &mut error)
+            let active = nm_client_add_and_activate_connection2_finish(client.0, result?.0, null_mut(), &mut error);
+            if active.is_null() { return Err(error_message(error, "NetworkManager could not connect")); }
+            Object(active)
         };
+        wait_activated(&context, client.0, &active, profile.is_some())?;
+        let identity = activation_identity(client.0, active.0).ok_or("Connection is no longer active")?;
+        let remote = nm_active_connection_get_connection(active.0);
+        let mut result = Connection { active: identity, message: "Connected", saved: network.profile };
+        if profile.is_none() {
+            result.message = "Connected for this session";
+            if !remote.is_null() {
+                let remote = Object(g_object_ref(remote));
+                let saved = context.wait(10, |cancel, done, data| nm_remote_connection_save_async(remote.0, cancel, done, data));
+                if saved.is_ok_and(|reply| nm_remote_connection_save_finish(remote.0, reply.0, null_mut()) != 0) {
+                    result.message = "Connected and saved";
+                    result.saved = Some(result.active.uuid.clone());
+                }
+            }
+        }
+        Ok(result)
+    }
+}
+
+unsafe fn activate(context: &Context, client: Ptr, profile: Ptr, device: Ptr, ap: Ptr) -> Result<Object> {
+    unsafe {
+        let reply = context.wait(20, |cancel, done, data| {
+            nm_client_activate_connection_async(client, profile, device, nm_object_get_path(ap), cancel, done, data);
+        })?;
+        let mut error = NIL;
+        let active = nm_client_activate_connection_finish(client, reply.0, &mut error);
         if active.is_null() { return Err(error_message(error, "NetworkManager could not connect")); }
-        let active = Object(active);
+        Ok(Object(active))
+    }
+}
+
+unsafe fn wait_activated(context: &Context, client: Ptr, active: &Object, saved: bool) -> Result<()> {
+    unsafe {
         let deadline = Instant::now() + Duration::from_secs(40);
         loop {
             context.tick();
             match nm_active_connection_get_state(active.0) {
-                2 => break, // Activated
+                2 => return Ok(()), // Activated
                 3 | 4 => return Err(match nm_active_connection_get_state_reason(active.0) {
-                    9 | 10 if profile.is_some() => "Saved credentials unavailable",
+                    9 | 10 if saved => "Saved credentials unavailable",
                     9 | 10 => "Authentication failed",
                     _ => "Connection failed",
                 }),
                 _ if Instant::now() >= deadline => {
                     // This object identifies only the activation started above.
                     let stopped = context.wait(5, |cancel, done, data| {
-                        nm_client_deactivate_connection_async(client.0, active.0, cancel, done, data);
+                        nm_client_deactivate_connection_async(client, active.0, cancel, done, data);
                     });
                     if let Ok(result) = stopped {
-                        nm_client_deactivate_connection_finish(client.0, result.0, null_mut());
+                        nm_client_deactivate_connection_finish(client, result.0, null_mut());
                     }
                     return Err("Connection timed out");
                 }
                 _ => thread::sleep(Duration::from_millis(50)),
             }
         }
-        if profile.is_some() { return Ok("Connected"); }
-        let remote = nm_active_connection_get_connection(active.0);
-        if remote.is_null() { return Ok("Connected for this session"); }
-        let remote = Object(g_object_ref(remote));
-        let saved = context.wait(10, |cancel, done, data| nm_remote_connection_save_async(remote.0, cancel, done, data));
-        if saved.is_ok_and(|result| nm_remote_connection_save_finish(remote.0, result.0, null_mut()) != 0) {
-            Ok("Connected and saved")
-        } else {
-            Ok("Connected for this session")
+    }
+}
+
+unsafe fn activation_identity(client: Ptr, activation: Ptr) -> Option<Active> {
+    unsafe {
+        if activation.is_null() || nm_active_connection_get_state(activation) != 2 { return None; }
+        let identity = Active {
+            owner: text(nm_client_get_dbus_name_owner(client)),
+            path: text(nm_object_get_path(activation)),
+            uuid: text(nm_active_connection_get_uuid(activation)),
+        };
+        (!identity.owner.is_empty() && !identity.path.is_empty() && !identity.uuid.is_empty()).then_some(identity)
+    }
+}
+
+unsafe fn device_activation(client: Ptr, device: Ptr) -> Option<Active> {
+    unsafe {
+        if nm_device_wifi_get_mode(device) == 3 { return None; } // Do not manage hotspots here.
+        activation_identity(client, nm_device_get_active_connection(device))
+    }
+}
+
+pub fn disconnect(network: Network) -> Result<&'static str> {
+    unsafe {
+        let expected = network.active.ok_or("Connection changed. Scan again.")?;
+        let context = Context::open();
+        let client = client(&context)?;
+        let device = devices(client.0)
+            .find(|&device| text(nm_device_get_iface(device)) == network.device)
+            .ok_or("Wi-Fi adapter unavailable")?;
+        if device_activation(client.0, device).as_ref() != Some(&expected) {
+            return Err("Connection changed. Scan again.");
         }
+        let device = Object(g_object_ref(device));
+        // Device.Disconnect holds off all automatic activations on this adapter
+        // until a manual activation, without modifying any saved profile.
+        let reply = context.wait(15, |cancel, done, data| nm_device_disconnect_async(device.0, cancel, done, data))?;
+        let mut error = NIL;
+        if nm_device_disconnect_finish(device.0, reply.0, &mut error) == 0 {
+            return Err(error_message(error, "Could not disconnect"));
+        }
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            context.tick();
+            if nm_device_get_active_connection(device.0).is_null() { return Ok("Disconnected"); }
+            if Instant::now() >= deadline { return Err("Disconnect pending. Scan again."); }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+unsafe fn profile_ssid(profile: Ptr) -> Option<Vec<u8>> {
+    unsafe {
+        if text(nm_connection_get_connection_type(profile)) != "802-11-wireless" { return None; }
+        let wifi = nm_connection_get_setting_wireless(profile);
+        if wifi.is_null() { return None; }
+        let mode = text(nm_setting_wireless_get_mode(wifi));
+        if !mode.is_empty() && mode != "infrastructure" { return None; }
+        ssid_bytes(nm_setting_wireless_get_ssid(wifi))
+    }
+}
+
+unsafe fn saved_profiles(client: Ptr) -> impl Iterator<Item = Ptr> {
+    unsafe { array(nm_client_get_connections(client)) }.filter(|&profile| unsafe {
+        // Only actual file-backed profiles, excluding generated, volatile and
+        // external connections. In-memory-only profiles should stay that way.
+        nm_remote_connection_get_flags(profile) & 0x0e == 0
+            && !text(nm_remote_connection_get_filename(profile)).is_empty()
+            && profile_ssid(profile).is_some()
+    })
+}
+
+unsafe fn profile_active(client: Ptr, profile: Ptr) -> bool {
+    unsafe {
+        array(nm_client_get_active_connections(client))
+            .any(|active| nm_active_connection_get_connection(active) == profile
+                && matches!(nm_active_connection_get_state(active), 1 | 2 | 3))
+    }
+}
+
+unsafe fn profile_ap(client: Ptr, profile: Ptr) -> Option<(Ptr, Ptr)> {
+    unsafe {
+        if nm_client_wireless_get_enabled(client) == 0 { return None; }
+        devices(client)
+            .filter(|&device| nm_device_wifi_get_mode(device) != 3 && nm_device_connection_valid(device, profile) != 0)
+            .flat_map(|device| aps(device).map(move |ap| (device, ap)))
+            .filter(|&(_, ap)| nm_access_point_connection_valid(ap, profile) != 0)
+            .max_by_key(|&(_, ap)| nm_access_point_get_strength(ap))
+    }
+}
+
+pub fn saved_networks() -> Result<Vec<SavedNetwork>> {
+    unsafe {
+        let context = Context::open();
+        let client = client(&context)?;
+        let owner = text(nm_client_get_dbus_name_owner(client.0));
+        let mut list: Vec<_> = saved_profiles(client.0).map(|profile| SavedNetwork {
+            uuid: text(nm_connection_get_uuid(profile)),
+            path: text(nm_object_get_path(profile)),
+            owner: owner.clone(),
+            version: nm_remote_connection_get_version_id(profile),
+            name: text(nm_connection_get_id(profile)),
+            autojoin: nm_setting_connection_get_autoconnect(nm_connection_get_setting_connection(profile)) != 0,
+            active: profile_active(client.0, profile),
+            available: profile_ap(client.0, profile).is_some(),
+        }).filter(|profile| !profile.uuid.is_empty()).collect();
+        list.sort_by(|left, right| (&left.name, &left.uuid).cmp(&(&right.name, &right.uuid)));
+        Ok(list)
+    }
+}
+
+pub fn manage_saved(selected: SavedNetwork, action: SavedAction) -> Result<&'static str> {
+    unsafe {
+        let context = Context::open();
+        let client = client(&context)?;
+        let mut matches = saved_profiles(client.0)
+            .filter(|&profile| text(nm_connection_get_uuid(profile)) == selected.uuid);
+        let stale = "Saved profile changed. Refresh.";
+        let profile = matches.next().ok_or(stale)?;
+        if matches.next().is_some() || selected.owner != text(nm_client_get_dbus_name_owner(client.0))
+            || selected.path != text(nm_object_get_path(profile))
+            || selected.version == 0 || selected.version != nm_remote_connection_get_version_id(profile) {
+            return Err(stale);
+        }
+
+        match action {
+            SavedAction::Join => {
+                if profile_active(client.0, profile) { return Ok("Profile is already in use"); }
+                let (device, ap) = profile_ap(client.0, profile).ok_or("Network is out of range or Wi-Fi is off")?;
+                let active = activate(&context, client.0, profile, device, ap)?;
+                wait_activated(&context, client.0, &active, true)?;
+                Ok("Connected")
+            }
+            SavedAction::Toggle => set_autojoin(&context, profile, selected.version, !selected.autojoin),
+            SavedAction::Forget => {
+                // The confirmation warns when this profile is in use. Refuse
+                // the operation if that fact changed before the request.
+                if profile_active(client.0, profile) != selected.active {
+                    return Err("Profile use changed. Refresh.");
+                }
+                let profile = Object(g_object_ref(profile));
+                let reply = context.wait(15, |cancel, done, data| {
+                    nm_remote_connection_delete_async(profile.0, cancel, done, data);
+                })?;
+                let mut error = NIL;
+                if nm_remote_connection_delete_finish(profile.0, reply.0, &mut error) == 0 {
+                    return Err(error_message(error, "Could not forget saved profile"));
+                }
+                Ok("Forgot saved profile")
+            }
+        }
+    }
+}
+
+unsafe fn set_autojoin(context: &Context, profile: Ptr, version: u64, enabled: bool) -> Result<&'static str> {
+    unsafe {
+        let target = Object(g_object_ref(profile));
+        let copy = Object(nm_simple_connection_new_clone(target.0));
+        let setting = nm_connection_get_setting_connection(copy.0);
+        g_object_set(setting, c"autoconnect".as_ptr(), c_int::from(enabled), std::ptr::null::<c_char>());
+        // Serialize without secrets. Update2 merges existing credentials on the
+        // daemon, and the version precondition protects other settings.
+        let settings = g_variant_ref_sink(nm_connection_to_dbus(copy.0, 1));
+        let args = g_variant_ref_sink(g_variant_new_parsed(c"{'version-id': <%t>}".as_ptr(), version));
+        let reply = context.wait(15, |cancel, done, data| {
+            // TO_DISK | NO_REAPPLY
+            nm_remote_connection_update2(target.0, settings, 0x41, args, cancel, done, data);
+        });
+        g_variant_unref(settings);
+        g_variant_unref(args);
+        let mut error = NIL;
+        let updated = nm_remote_connection_update2_finish(target.0, reply?.0, &mut error);
+        if updated.is_null() { return Err(error_message(error, "Could not change auto-join. Refresh.")); }
+        g_variant_unref(updated);
+        Ok(if enabled { "Auto-join on" } else { "Auto-join off" })
     }
 }
