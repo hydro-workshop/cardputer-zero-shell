@@ -1,5 +1,8 @@
 # Cardputer Zero UI updates
 
+For the first app-capable update from 1.1-alpha, follow the
+[1.2-alpha stock migration](docs/stock-migration.md) before restarting tty1.
+
 **Settings → Updates** shows the installed version. Press **Enter / Check**
 to look for an update. If you're up to date, the screen says **You're
 already on the latest version.** If an update is available, press

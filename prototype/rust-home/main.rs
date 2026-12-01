@@ -552,6 +552,22 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
 }
 
 fn run() -> io::Result<i32> {
+    if env::args_os().nth(1).is_some_and(|arg| arg == "--bootstrap-stock") {
+        use std::os::unix::process::CommandExt;
+        use std::process::Command;
+
+        if env::args_os().len() != 2 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Use --bootstrap-stock without arguments"));
+        }
+        let mut installer = Command::new("/usr/bin/python3");
+        installer.args(["-IB", "-c", include_str!("stock_bootstrap.py")]).env_clear();
+        for name in ["SUDO_TTY", "SUDO_UID"] {
+            if let Some(value) = env::var_os(name) {
+                installer.env(name, value);
+            }
+        }
+        return Err(installer.exec());
+    }
     let opts = Options::read()?;
     let mut cfg = Config::load(opts.config.as_deref(), opts.demo.is_some())?;
     if let Some(screen) = opts.demo { cfg.start = screen; }
