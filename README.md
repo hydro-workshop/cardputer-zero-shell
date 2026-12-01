@@ -80,10 +80,11 @@ To disconnect, select the connected network marked **On**, press **Enter**,
 then choose **Disconnect**. NetworkManager holds the adapter disconnected
 until a manual connection. The saved profile keeps its auto-join setting.
 
-Open **Saved Networks** at the end of the Wi-Fi list. Press **Up** from the
-first row to reach it directly. The list includes saved Wi-Fi profiles even
-when their networks are out of range or Wi-Fi is off. **Enter** opens a
-profile and **Tab** refreshes the list.
+**Saved Networks** is the first row when you open Wi-Fi. Press **Enter**
+to open it, even during a scan or when Wi-Fi is off. Press **Down** to
+select the first nearby network. Inside Saved Networks, **Enter** opens a
+profile and **Tab** refreshes the list. When Connect is unavailable, the
+profile opens with **Auto-join** selected and **Forget** remains available.
 
 - **Connect** joins through the selected profile when a compatible access
   point is nearby. Use this screen to choose between profiles for the same

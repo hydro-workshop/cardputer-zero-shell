@@ -41,6 +41,7 @@ impl SavedNetwork {
     fn status(&self) -> &'static str {
         if self.active { "On" } else if self.available { "Nearby" } else { "Away" }
     }
+    fn first_action(&self) -> usize { usize::from(!self.active && !self.available) }
     fn autojoin(&self) -> &'static str { if self.autojoin { "On" } else { "Off" } }
 }
 
@@ -138,7 +139,6 @@ type SavedUpdate = (Result<&'static str>, Result<Vec<SavedNetwork>>);
 
 enum Page {
     List,
-    Scan(Receiver<Result<Vec<Network>>>),
     Password(Password),
     Connect(Receiver<Result<Connection>>),
     Failed,
@@ -155,6 +155,7 @@ pub struct Wifi {
     demo: bool,
     page: Page,
     networks: Vec<Network>,
+    pending_scan: Option<Receiver<Result<Vec<Network>>>>,
     selected: usize,
     saved: Vec<SavedNetwork>,
     saved_index: usize,
@@ -174,24 +175,25 @@ pub struct View {
 impl Wifi {
     pub fn new(demo: bool) -> Self {
         let (networks, saved) = if demo { fixture() } else { (Vec::new(), Vec::new()) };
-        Self { demo, page: Page::List, networks, selected: 0, saved, saved_index: 0, action: 0,
-               notice: "", demo_attempts: 0 }
+        let selected = networks.len();
+        Self { demo, page: Page::List, networks, pending_scan: None, selected, saved,
+               saved_index: 0, action: 0, notice: "", demo_attempts: 0 }
     }
 
     pub fn scan(&mut self) {
-        if self.busy() { return; }
+        self.page = Page::List;
         self.notice = "";
-        if self.demo {
-            self.selected = 0;
-            self.page = Page::List;
-        } else {
-            self.page = Page::Scan(background(crate::network_manager::scan));
+        if !self.demo && self.pending_scan.is_none() {
+            self.networks.clear();
+            self.pending_scan = Some(background(crate::network_manager::scan));
         }
+        // Keep focus on Saved Networks even if a scan completes just before Enter.
+        self.selected = self.networks.len();
     }
 
     pub fn busy(&self) -> bool {
-        matches!(self.page, Page::Scan(_) | Page::Connect(_) | Page::Disconnecting(_) |
-                  Page::SavedLoad(_) | Page::SavedWork(_))
+        self.pending_scan.is_some() || matches!(self.page, Page::Connect(_) | Page::Disconnecting(_) |
+                                                Page::SavedLoad(_) | Page::SavedWork(_))
     }
     pub fn typing(&self) -> bool { matches!(self.page, Page::Password(_)) }
 
@@ -205,16 +207,16 @@ impl Wifi {
     }
 
     pub fn poll(&mut self) {
+        if let Some(result) = self.pending_scan.as_ref().and_then(ready) {
+            self.pending_scan = None;
+            let notice = match result {
+                Ok(networks) => { self.networks = networks; "" }
+                Err(message) => message,
+            };
+            self.selected = self.networks.len();
+            if matches!(self.page, Page::List) { self.notice = notice; }
+        }
         match &self.page {
-            Page::Scan(receive) => if let Some(result) = ready(receive) {
-                self.networks.clear();
-                self.selected = 0;
-                self.notice = match result {
-                    Ok(networks) => { self.networks = networks; "" }
-                    Err(message) => message,
-                };
-                self.page = Page::List;
-            },
             Page::Connect(receive) => if let Some(result) = ready(receive) {
                 self.finish(result);
             },
@@ -392,7 +394,6 @@ impl Wifi {
     // Returns false when Back should return to Settings.
     pub fn interact(&mut self, key: Key) -> bool {
         match &mut self.page {
-            Page::Scan(_) => return key != Key::Back,
             Page::Connect(_) | Page::Disconnecting(_) | Page::SavedWork(_) => {}
             Page::SavedLoad(_) => if key == Key::Back { self.page = Page::List; },
             Page::Disconnect => match key {
@@ -404,7 +405,7 @@ impl Wifi {
                 Key::Back => self.scan(),
                 Key::Tab => self.open_saved(),
                 Key::Enter | Key::Right if !self.saved.is_empty() => {
-                    self.action = 0;
+                    self.action = self.saved[self.saved_index].first_action();
                     self.notice = "";
                     self.page = Page::Profile;
                 }
@@ -416,7 +417,12 @@ impl Wifi {
             },
             Page::Profile => match key {
                 Key::Back => { self.page = Page::Saved; self.notice = ""; }
-                Key::Up | Key::Down => move_selection(&mut self.action, key, 3),
+                Key::Up | Key::Down => {
+                    let first = self.saved[self.saved_index].first_action();
+                    let mut index = self.action - first;
+                    move_selection(&mut index, key, 3 - first);
+                    self.action = first + index;
+                }
                 Key::Enter | Key::Right => match self.action {
                     0 => self.manage_saved(SavedAction::Join),
                     1 => self.manage_saved(SavedAction::Toggle),
@@ -455,7 +461,7 @@ impl Wifi {
                 Key::Back => return false,
                 Key::Tab => self.scan(),
                 Key::Enter | Key::Right => self.choose(),
-                Key::Up | Key::Down => {
+                Key::Up | Key::Down if !self.networks.is_empty() => {
                     self.notice = "";
                     move_selection(&mut self.selected, key, self.networks.len() + 1);
                 }
@@ -469,10 +475,6 @@ impl Wifi {
         let mut view = View { title: "Wi-Fi", rows: Vec::new(), notice: self.notice, actions: Vec::new(), movement: false };
         let selected = || self.networks[self.selected].label();
         match &self.page {
-            Page::Scan(_) => {
-                view.rows.push(("Scanning for networks...".into(), false));
-                view.actions.push(("Esc", "Back"));
-            }
             Page::Connect(_) => {
                 view.rows = vec![(selected(), false), ("Connecting...".into(), false)];
             }
@@ -542,7 +544,7 @@ impl Wifi {
                     if profile.active { view.rows.push(("Forgetting may disconnect Wi-Fi".into(), false)); }
                     view.actions = vec![("Enter", "Forget"), ("Esc", "Cancel")];
                 } else {
-                    let connect = if profile.active { "Connected" } else if profile.available { "Connect" } else { "Connect (away)" };
+                    let connect = if profile.active { "Connected" } else if profile.available { "Connect" } else { "Connect unavailable" };
                     for (i, action) in [connect.into(), format!("Auto-join {}", profile.autojoin()), "Forget".into()].into_iter().enumerate() {
                         view.rows.push((action, self.action == i));
                     }
@@ -551,20 +553,22 @@ impl Wifi {
                 }
             }
             Page::List => {
-                let start = self.selected.saturating_sub(height - 1);
-                for (i, network) in self.networks.iter().enumerate().skip(start).take(height) {
+                let saved_selected = self.selected == self.networks.len();
+                view.rows.push(("Saved Networks".into(), saved_selected));
+                let slots = height - 1;
+                let start = if saved_selected { 0 } else { self.selected.saturating_sub(slots - 1) };
+                for (i, network) in self.networks.iter().enumerate().skip(start).take(slots) {
                     let mut label = network.label();
                     label.truncate(width - 14);
                     let detail = format!("{:>6} {:>3}%", network.kind(), network.strength);
                     view.rows.push((format!("{label:<columns$} {detail}", columns = width - 12), self.selected == i));
                 }
-                if self.networks.len() - start < height {
-                    view.rows.push(("Saved Networks".into(), self.selected == self.networks.len()));
+                if self.pending_scan.is_some() {
+                    view.rows.push(("Scanning for nearby networks...".into(), false));
+                } else if self.networks.is_empty() && view.notice.is_empty() {
+                    view.rows.push(("No nearby networks".into(), false));
                 }
-                if self.networks.is_empty() && view.notice.is_empty() {
-                    view.rows.push(("No visible networks".into(), false));
-                }
-                view.movement = true;
+                view.movement = !self.networks.is_empty();
                 view.actions = vec![("Enter", "Open"), ("Tab", "Scan"), ("Esc", "Back")];
             }
         }

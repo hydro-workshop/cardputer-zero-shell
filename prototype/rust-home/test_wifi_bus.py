@@ -12,11 +12,12 @@ import time
 import zlib
 import tempfile
 from pathlib import Path
-from threading import Thread
+from contextlib import contextmanager
+from threading import Event, Thread
 
 from gi.repository import Gio, GLib
 
-from verify import Pty, memory_argv, png_rgb
+from verify import Pty, bitmap_matches, memory_argv, png_rgb
 
 V = GLib.Variant
 NM = "org.freedesktop.NetworkManager"
@@ -49,20 +50,25 @@ def method(name, ins=(), outs=()):
 
 
 class Fixture:
-    def __init__(self, bus):
+    def __init__(self, bus, mode):
         self.bus = bus
+        self.mode = mode
+        self.scan_started = Event()
+        self.waiting_scan = None
         self.schemas = []
         self.calls = []
         self.error = None
         self.blocked = False
-        self.enabled = True
-        self.active = HOME
+        self.enabled = mode != "radio-off"
+        self.active = HOME if mode == "nearby" else None
         self.profiles = {
             HOME: ("Duplicate", "Fixture Wi-Fi", True),
             TRAVEL: ("Duplicate", "Travel Wi-Fi", False),
             BACKUP: ("Spare", "Fixture Wi-Fi", True),
             WIRED: ("Wired fixture", "", True),
         }
+        if mode != "nearby":
+            self.profiles = {TRAVEL: self.profiles[TRAVEL], WIRED: self.profiles[WIRED]}
         self.versions = dict.fromkeys(self.profiles, 1)
         self.last_scan = 1
         self.register(ROOT, OM, method("GetManagedObjects", outs=["a{oa{sa{sv}}}"]))
@@ -100,7 +106,7 @@ class Fixture:
                          "StateReason": V("(uu)", (100 if active else 30, 0)),
                          "ActiveConnection": V("o", ACTIVE_PATH if active else "/"),
                          "AvailableConnections": V("ao", [p for p in (HOME, BACKUP) if p in self.profiles])},
-                WIRELESS: {"AccessPoints": V("ao", [AP_PATH]), "Mode": V("u", 2),
+                WIRELESS: {"AccessPoints": V("ao", [AP_PATH] if self.mode == "nearby" else []), "Mode": V("u", 2),
                            "ActiveAccessPoint": V("o", AP_PATH if active else "/"),
                            "WirelessCapabilities": V("u", 0x3f), "LastScan": V("x", self.last_scan)},
             },
@@ -111,6 +117,8 @@ class Fixture:
         for path in self.profiles:
             objects[path] = {PROFILE: {"Filename": V("s", f"/etc/fixture/{path.rsplit('/', 1)[-1]}"),
                                        "Unsaved": V("b", False), "VersionId": V("t", self.versions[path])}}
+        if self.mode != "nearby":
+            del objects[AP_PATH]
         if active:
             objects[ACTIVE_PATH] = {ACTIVE: self.active_properties()}
         return objects
@@ -142,6 +150,14 @@ class Fixture:
         return result
 
     def handle(self, _bus, _peer, path, _iface, action, args, reply):
+        if action == "RequestScan":
+            self.scan_started.set()
+            if self.mode == "scan-failed":
+                reply.return_dbus_error(f"{NM}.ScanFailed", "Fixture scan failed")
+                return
+            if self.mode == "scanning":
+                self.waiting_scan = reply
+                return
         try:
             result = self.respond(path, action, args.unpack())
         except (AssertionError, KeyError) as error:
@@ -203,8 +219,9 @@ def ansi(entry, work, env, fixture):
     with Pty([entry, "--renderer", "ansi"], work, size=(40, 14), env_extra=env) as ui:
         ui.until(b"Apps")
         ui.send(b"f\rf\r")
-        ui.until(b"Fixture Wi-Fi")
-        ui.send(b"\r")
+        initial = ui.until(b"Fixture Wi-Fi")
+        assert b"Saved Networks" in initial
+        ui.send(b"x\r")
         screen = ui.until(b"Disconnect from")
         assert b"Fixture Wi-Fi" in screen + ui.drain()
         ui.send(b"\x1b")
@@ -219,17 +236,17 @@ def ansi(entry, work, env, fixture):
         fixture.active = HOME
         ui.send(b"\t")
         ui.until(b"Fixture Wi-Fi")
-        ui.send(b"\r\r")
+        ui.send(b"x\r\r")
         ui.until(b"Disconnected")
         assert fixture.blocked and fixture.profiles[HOME][2] and fixture.active is None
         ui.send(b"\t")
         ui.until(b"Fixture Wi-Fi")
-        ui.send(b"\r")
+        ui.send(b"x\r")
         ui.until(b"Multiple matching saved profiles")
         ui.send(b"f\r")
         saved = ui.until(b"Spare")
         assert b"Duplicate" in saved and b"Away" in saved and b"Wired fixture" not in saved
-        ui.send(b"x\rx\r")
+        ui.send(b"x\r\r")
         ui.until(b"Auto-join on")
         assert fixture.profiles[TRAVEL][2] and fixture.blocked and fixture.active is None
         ui.send(b"f\r")
@@ -240,13 +257,13 @@ def ansi(entry, work, env, fixture):
         ui.send(b"\rx\r")
         ui.until(b"Auto-join off")
         assert fixture.profiles[BACKUP][2] and fixture.active == HOME
-        ui.send(b"x\r\r")
-        ui.until(b"Network is out of range or Wi-Fi is off")
-        ui.send(b"\rf\r")
+        ui.send(b"x\r")
+        ui.until(b"Connect unavailable")
+        ui.send(b"x\r")
         prompt = ui.until(b"Forget saved profile?")
         assert uuid(TRAVEL).encode() in prompt + ui.drain()
         ui.send(b"\x1b")
-        ui.until(b"Connect (away)")
+        ui.until(b"Connect unavailable")
         assert TRAVEL in fixture.profiles
         ui.send(b"\r")
         ui.until(b"Forget saved profile?")
@@ -254,7 +271,7 @@ def ansi(entry, work, env, fixture):
         ui.send(b"\r")
         ui.until(b"Saved profile changed. Refresh.")
         assert TRAVEL in fixture.profiles
-        ui.send(b"\rf\r\r")
+        ui.send(b"\rx\r\r")
         ui.until(b"Forgot saved profile")
         assert fixture.calls == [("disconnect", HOME), ("toggle", TRAVEL), ("activate", HOME),
                                  ("toggle", HOME), ("delete", TRAVEL)]
@@ -276,27 +293,17 @@ def ansi(entry, work, env, fixture):
         assert b"Away" in saved
 
 
-def pixel(entry, work, env, fixture):
+@contextmanager
+def pixel_view(entry, work, env, args=()):
     font_path = Path(__file__).with_name("assets") / "bitmap.json"
     font = json.loads(font_path.read_text())["font"]
     image = work / "wifi-frame.png"
     env = dict(env, CZ_TEST_MEMORY_IMAGE=str(image))
 
     def has_text(frame, text, x, y, scale):
-        def pixel_at(xx, yy):
-            at = (yy * 320 + xx) * 3
-            return frame[at:at + 3]
+        return bitmap_matches(frame, text, x, y, font, scale)
 
-        for char in text.upper():
-            bg = pixel_at(x + 5 * scale, y)
-            for col, bits in enumerate(bytes.fromhex(font[char])):
-                for row in range(7):
-                    if (pixel_at(x + col * scale, y + row * scale) != bg) != bool(bits & (1 << row)):
-                        return False
-            x += 6 * scale
-        return True
-
-    with Pty(memory_argv(entry, True, []), work, pixels=True, env_extra=env) as ui:
+    with Pty(memory_argv(entry, True, args), work, pixels=True, env_extra=env) as ui:
         def present(text="", x=5, y=27, scale=1):
             deadline = time.monotonic() + 4
             while True:
@@ -310,14 +317,22 @@ def pixel(entry, work, env, fixture):
                 if has_text(frame, text, x, y, scale):
                     return frame
 
+        yield ui, present, has_text
+
+
+def pixel(entry, work, env, fixture):
+    with pixel_view(entry, work, env) as (ui, present, has_text):
         present()
         ui.send(b"f\rf\r")
-        networks = present("Fixture Wi-Fi")
+        initial = present("Fixture Wi-Fi", y=41)
+        assert has_text(initial, "Saved Networks", 5, 27, 1)
+        ui.send(b"x")
+        networks = present("Fixture Wi-Fi", y=41)
         ui.send(b"\r")
         confirmation = present("Disconnect from")
         assert confirmation != networks
         ui.send(b"\x1b")
-        assert present("Fixture Wi-Fi") == networks
+        assert present("Fixture Wi-Fi", y=41) == networks
         ui.send(b"\r\r")
         present("Disconnected", 3, 144)
         assert fixture.blocked
@@ -330,7 +345,7 @@ def pixel(entry, work, env, fixture):
         ui.send(b"\r")
         present("Connected", 3, 144)
         assert fixture.active == HOME
-        ui.send(b"x\rf\r")
+        ui.send(b"x\rx\r")
         forget = present("Forget saved profile?")
         assert has_text(forget, uuid(TRAVEL), 5, 55, 1)
         ui.send(b"\x1b")
@@ -341,7 +356,52 @@ def pixel(entry, work, env, fixture):
         assert fixture.calls == [("disconnect", HOME), ("activate", HOME), ("delete", TRAVEL)]
 
 
-def run(entry, drive):
+def offline_actions(ui, expect, fixture):
+    expect("Settings", 3, 3, 2)
+    ui.send(b"f\r")
+    status = {
+        "no-ap": ("No nearby networks", 5, 41),
+        "scan-failed": ("Wi-Fi scan unavailable", 3, 144),
+        "radio-off": ("Wi-Fi is off", 3, 144),
+        "scanning": ("Scanning for nearby networks...", 5, 41),
+    }
+    expect(*status[fixture.mode])
+    if fixture.mode == "scanning":
+        assert fixture.scan_started.wait(2)
+    # Saved Networks is selected by default in all of these states.
+    ui.send(b"\r")
+    expect("Duplicate")
+    ui.send(b"\r")
+    expect("Connect unavailable", 5, 55)
+    ui.send(b"\r")
+    expect("Auto-join on", 3, 144)
+    assert fixture.calls == [("toggle", TRAVEL)]
+    ui.send(b"\rx\r")
+    expect("Forget saved profile?")
+    ui.send(b"\x1b")
+    expect("Connect unavailable", 5, 55)
+    assert TRAVEL in fixture.profiles
+    ui.send(b"\r\r")
+    expect("Forgot saved profile", 3, 144)
+    assert fixture.calls == [("toggle", TRAVEL), ("delete", TRAVEL)]
+    assert TRAVEL not in fixture.profiles and WIRED in fixture.profiles
+
+
+def offline_ansi(entry, work, env, fixture):
+    config = work / "settings.ini"
+    config.write_text("[navigation]\nstart_screen=settings\n")
+    with Pty([entry, "--config", config, "--renderer", "ansi"], work, size=(40, 14), env_extra=env) as ui:
+        offline_actions(ui, lambda text, *_: ui.until(text.encode()), fixture)
+
+
+def offline_pixel(entry, work, env, fixture):
+    config = work / "settings.ini"
+    config.write_text("[navigation]\nstart_screen=settings\n")
+    with pixel_view(entry, work, env, ["--config", str(config)]) as (ui, present, _):
+        offline_actions(ui, present, fixture)
+
+
+def run(entry, drive, mode="nearby"):
     private = Gio.TestDBus.new(Gio.TestDBusFlags.NONE)
     private.up()
     address = private.get_bus_address()
@@ -350,7 +410,7 @@ def run(entry, drive):
         None, None)
     bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
                   "RequestName", V("(su)", (NM, 0)), None, 0, -1, None)
-    fixture = Fixture(bus)
+    fixture = Fixture(bus, mode)
     loop = GLib.MainLoop()
     failures = []
 
@@ -367,6 +427,8 @@ def run(entry, drive):
     worker.start()
     loop.run()
     worker.join()
+    if fixture.waiting_scan:
+        fixture.waiting_scan.return_value(V("()", ()))
     bus.close_sync(None)
     private.down()
     if fixture.error:
@@ -379,4 +441,7 @@ if __name__ == "__main__":
     args = [Path(arg).resolve() for arg in sys.argv[1:]]
     run(args[0], ansi)
     run(args[1], pixel)
-    print("Private D-Bus Wi-Fi disconnect and saved profiles passed through ANSI and pixel entry points")
+    for mode in ("no-ap", "scan-failed", "radio-off", "scanning"):
+        run(args[0], offline_ansi, mode)
+        run(args[1], offline_pixel, mode)
+    print("Private D-Bus Wi-Fi checks passed in ANSI and pixel, including unreachable saved profiles")

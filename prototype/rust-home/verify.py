@@ -229,9 +229,9 @@ def verify_wifi(rust, fixture_binary, work):
                 assert b"Wi-Fi" in ui.until(b"Change")
                 ui.send(b"f\r")
                 initial = ui.until(b"Back")
-                assert b"Guest: Loft" in initial and b"Workshop" in initial
+                assert b"Saved Networks" in initial and b"Guest: Loft" in initial and b"Workshop" in initial
                 assert b"Saved network" in initial and b"Other" in initial
-                ui.send(b"x\r")
+                ui.send(b"xx\r")
                 ui.until(b"Wi-Fi password")
                 ui.send(b"a")
                 ui.until(b"*")
@@ -248,8 +248,8 @@ def verify_wifi(rust, fixture_binary, work):
                 ui.send(b"\r" + secret + b"\r")
                 assert secret not in ui.until(b"Connected")
                 ui.send(b"\t")
-                ui.until(b"Guest: Loft")
-                ui.send(b"\r")
+                ui.until(b"Saved Networks")
+                ui.send(b"x\r")
                 ui.until(b"Connected")
                 ui.send(b"xxx")
                 ui.until(b"Saved network")
@@ -260,20 +260,20 @@ def verify_wifi(rust, fixture_binary, work):
                 ui.send(b"\r")
                 ui.until(b"Disconnected")
                 ui.send(b"\t")
-                ui.until(b"Guest: Loft")
-                ui.send(b"f\r")
+                ui.until(b"Saved Networks")
+                ui.send(b"\r")
                 ui.until(b"Travel Wi-Fi")
-                ui.send(b"xx\rf\r")
+                ui.send(b"xx\rx\r")
                 confirmation = ui.until(b"Forget saved profile?")
                 assert b"Travel Wi-Fi" in confirmation + ui.drain()
                 ui.send(b"\x1b")
-                ui.until(b"Connect (away)")
+                ui.until(b"Connect unavailable")
                 ui.send(b"\r\r")
                 ui.until(b"Forgot saved profile")
                 ui.send(b"\x1b")
                 ui.until(b"Guest: Loft")
                 ui.send(b"\x1b")
-                ui.until(b"Networks")
+                ui.until(b"Settings")
 
         snapshot = work / "wifi.png"
         subprocess.run([rust, "--demo", "wifi", "--snapshot", snapshot], check=True,
@@ -288,7 +288,7 @@ def verify_wifi(rust, fixture_binary, work):
                 ui.send(b"f\r")
                 assert_damage(ui, 108_800)
                 assert png_rgb(frame) == initial
-                ui.send(b"x\r")
+                ui.send(b"xx\r")
                 ui.receive()
                 empty = png_rgb(frame)
                 ui.send(secret)
