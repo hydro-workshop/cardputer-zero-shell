@@ -313,6 +313,7 @@ def test_updates(work):
     assert HELPER["promote"]("install", "terminal", terminal_payload, dest, work, uid,
                              lambda *_: True, lambda _: None) == "1.0-alpha"
     signed(old)
+    signed((APPS / "cardputer-zero-store").read_bytes(), "store")
     if BUILD is not None:
         test_stock_install(work, bundle, key, fingerprint, openssl)
     assert promote("install", verified()) == "1.0-alpha"
