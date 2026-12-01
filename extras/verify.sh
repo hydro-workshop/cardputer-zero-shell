@@ -5,7 +5,7 @@ cd "$repo"
 src=$repo/prototype/rust-home
 build=$src/build
 ./extras/build.sh
-export CZ_ASSETS=$build/assets.rs CZ_CASEFOLD=$build/casefold.rs
+export CZ_ASSETS=$build/assets.rs
 "${RUSTC:-rustc}" --edition=2024 --cfg cz_test -C opt-level=1 -C "linker=${CC:-cc}" \
     -C "link-arg=$build/raster.o" "$src/main.rs" -o "$build/candidate-fixture"
 "${RUSTC:-rustc}" --edition=2024 --cfg cz_test -C "linker=${CC:-cc}" "$src/process.rs" -o "$build/process-fixture"

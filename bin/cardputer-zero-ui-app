@@ -67,7 +67,9 @@ def verify(app, bundle, owner, public_key=None, fingerprint=None, openssl="/usr/
         os.close(fd)
     require(len(signature) == 64 and declared == manifest(app, payload),
             "Application manifest does not match the payload")
-    with tempfile.TemporaryDirectory(prefix="cz-app-verify-", dir="/tmp") as temp:
+    # Privileged promotion must not take a scratch path from the caller.
+    temp_parent = "/tmp" if os.geteuid() == 0 else None
+    with tempfile.TemporaryDirectory(prefix="cz-app-verify-", dir=temp_parent) as temp:
         work = Path(temp)
         for name, data in (("manifest", declared), ("signature", signature), ("key", key)):
             put(work / name, data)

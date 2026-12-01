@@ -251,14 +251,15 @@ impl Pixel {
         self.header("Terminal", if pane.offset > 0 { "History" } else { "" });
         for row in 0..15 {
             let y = 25 + row as u16 * 8;
-            let text = pane.lines.get(row).map_or("", String::as_str);
+            let empty = if row == 0 { pane.message } else { "" };
+            let text = pane.lines.get(row).map_or(empty, String::as_str);
             let cursor = pane.cursor.filter(|&(at, col)| at == row && col < 52).map(|(_, col)| col);
             self.zone(row, [3, y, 313, 8], &format!("{cursor:?}:{text}"), |p| {
                 p.text(3, y, &text[..text.len().min(52)], p.ink, 1);
                 if let Some(col) = cursor { p.rect(3 + 6 * col as u16, y + 7, 5, 1, p.accent); }
             });
         }
-        self.footer(&[("Ctrl-]", "Back"), ("Ctrl-^", "Lock")], pane.message);
+        self.footer(&[("Ctrl-]", "Back"), ("Ctrl-^", "Lock")], "");
     }
     fn files(&mut self, cfg: &Config, f: &Frame<'_>) {
         use crate::files::Body;

@@ -14,6 +14,7 @@ import sys
 import tempfile
 import termios
 import time
+import zlib
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -145,8 +146,34 @@ def test_terminal(work):
         end = time.monotonic() + 3
         while not found and time.monotonic() < end:
             ui.receive(max(0.01, end - time.monotonic()))
-            found = bitmap_matches(png_rgb(frame), "PIXEL-PTY", 3, 25, font)
+            try:
+                pixels = png_rgb(frame)
+            except (AssertionError, struct.error, zlib.error):
+                # The UI can start writing the next frame before this read.
+                continue
+            found = bitmap_matches(pixels, "PIXEL-PTY", 3, 25, font)
         assert found, "Terminal text was not painted on the 320×170 framebuffer"
+
+
+def test_terminal_idle(work):
+    work.mkdir()
+    config = work / "idle.ini"
+    config.write_text("[display]\ntimeout_seconds=1\nlock_timeout_seconds=0\n")
+    command = [SHELL, "--demo", "apps", "--renderer", "ansi", "--config", config]
+    with Pty(command, work) as ui:
+        ui.until(b"Terminal")
+        ui.send(b"c\r")
+        ui.until(b"Ctrl-]")
+        ui.send(b"printf '%s-%s\\n' BEFORE IDLE\r")
+        ui.until(b"BEFORE-IDLE")
+        ui.until(b"\x1b[0;30;40m\x1b[2J")
+        ui.send(b"q")
+        ui.until(b"[ LOCKED ]")
+        ui.send(b"\t\r")
+        output = ui.until(b"Ctrl-]")
+        assert b"BEFORE-IDLE" in output
+        ui.send(b"printf '%s-%s\\n' AFTER IDLE\r")
+        ui.until(b"AFTER-IDLE")
 
 
 def test_updates(work):
@@ -289,5 +316,6 @@ if __name__ == "__main__":
         files.mkdir()
         verify_files(SHELL, SHELL, files)
         test_terminal(work / "terminal")
+        test_terminal_idle(work / "idle")
         test_updates(work / "updates")
     print("App process isolation, Files renderers, Terminal PTY and signed app transactions passed")

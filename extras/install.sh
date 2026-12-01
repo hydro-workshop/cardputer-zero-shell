@@ -243,7 +243,11 @@ appdir=usr/local/libexec/cardputer-zero-ui/apps
 inspect_dirs "$appdir"
 if [ -n "$stock" ]; then
     # Copy only verified bytes to caller-controlled staging before installing anything.
-    appstage=$(mktemp -d /tmp/cz-stock-apps.XXXXXX)
+    scratch=/tmp
+    if [ "$staging" = 1 ] && [ "$(id -u)" != 0 ]; then
+        scratch=${TMPDIR:-/tmp}
+    fi
+    appstage=$(mktemp -d -- "$scratch/cz-stock-apps.XXXXXX")
     /usr/bin/python3 -I - "$repo/bin/cardputer-zero-ui-app" "$stock" "$appstage" "${SUDO_UID:-$(id -u)}" <<'PYVERIFY'
 import os
 from pathlib import Path
