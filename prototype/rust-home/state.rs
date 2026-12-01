@@ -189,7 +189,7 @@ impl State {
             if cfg.fixed[i] { value.push_str(" (config)"); }
             values.push(value);
         }
-        SETTINGS.into_iter().zip(values).chain([("Updates", "Alpha".into()), ("Wi-Fi", "Networks".into())]).collect()
+        SETTINGS.into_iter().zip(values).chain([("Updates", String::new()), ("Wi-Fi", "Networks".into())]).collect()
     }
 
     fn edit(&mut self, cfg: &mut Config, item: usize, key: Key) {

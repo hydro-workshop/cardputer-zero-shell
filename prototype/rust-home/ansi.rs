@@ -180,10 +180,12 @@ impl Canvas {
                 self.text(2, y, ">", style);
             }
             self.text(4, y, name, style);
-            let value = if 4 + name.len() + 2 + value.len() + 4 <= self.w - 2 {
-                format!("[ {value} ]")
-            } else { value };
-            self.text(self.w - 2 - value.len(), y, &value, style);
+            if !value.is_empty() {
+                let value = if 4 + name.len() + 2 + value.len() + 4 <= self.w - 2 {
+                    format!("[ {value} ]")
+                } else { value };
+                self.text(self.w - 2 - value.len(), y, &value, style);
+            }
         }
         if !state.notice.is_empty() { self.text(2, self.h - 3, &state.notice, BASE); }
         let action = if state.settings + 2 >= len { "Open" } else { "Change" };

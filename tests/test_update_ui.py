@@ -15,6 +15,7 @@ from verify import Pty, bitmap_matches, memory_argv, png_rgb
 
 BUILD = SOURCE / "build"
 CURRENT = (ROOT / "VERSION").read_text().strip()
+UP_TO_DATE = "You're already on the latest version."
 FONT = json.loads((SOURCE / "assets/bitmap.json").read_text())["font"]
 
 
@@ -25,6 +26,11 @@ echo "$*" >> helper-arguments
 /usr/bin/sleep 0.15
 case "$1" in
     check)
+        if [ ! -e current ]; then
+            : > current
+            echo "CURRENT"
+            exit 0
+        fi
         if [ ! -e retry ]; then
             : > retry
             echo "GitHub HTTPS request failed"
@@ -65,10 +71,23 @@ esac
         else:
             display("Settings")
         ui.send(b"ff\r")
-        display(f"Installed {CURRENT}", 27)
+        idle = display(f"Installed {CURRENT}", 27)
         assert not (work / "helper-arguments").exists()
+        if pixels:
+            assert not bitmap_matches(idle, "Alpha release channel", 8, 49, FONT)
+        else:
+            assert b"Alpha release channel" not in idle
+
         ui.send(b"\r")
-        display("GitHub HTTPS request failed", 49)
+        display(UP_TO_DATE, 49)
+
+        ui.send(b"\r")
+        failed = display("GitHub HTTPS request failed", 49)
+        if pixels:
+            assert not bitmap_matches(failed, UP_TO_DATE, 8, 49, FONT)
+        else:
+            assert UP_TO_DATE.encode() not in failed
+
         ui.send(b"\r")
         display("Available 1.8-alpha", 49)
         ui.send(b"\r")
@@ -81,7 +100,7 @@ esac
         else:
             display("Settings")
     assert (work / "helper-arguments").read_text().splitlines() == [
-        f"check {CURRENT}", f"check {CURRENT}", f"stage {CURRENT} 1.8-alpha",
+        f"check {CURRENT}", f"check {CURRENT}", f"check {CURRENT}", f"stage {CURRENT} 1.8-alpha",
     ]
 
 
@@ -92,4 +111,4 @@ if __name__ == "__main__":
             work.mkdir()
             run(work, kind == "pixel")
         subprocess.run([BUILD / "cardputer-zero-ui-rust", "--version"], check=True)
-    print("Settings check, network failure and download passed through ANSI and pixel")
+    print("Settings up-to-date message, network failure and download passed through ANSI and pixel")

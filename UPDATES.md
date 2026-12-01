@@ -1,10 +1,12 @@
 # Cardputer Zero UI updates
 
-**Settings → Updates** shows the installed version and the release channel.
-Press **Enter / Check** to look for an update and **Enter / Download** to stage
-a signed release. Once the screen says **Ready to install**, switch to tty2
-and sign in as the same user. Run the installer with your normal Fedora
-sudo authorization and type `install` at the version prompt.
+**Settings → Updates** shows the installed version. Press **Enter / Check**
+to look for an update. If you're up to date, the screen says **You're
+already on the latest version.** If an update is available, press
+**Enter / Download** to stage the signed release. Once the screen says
+**Ready to install**, switch to tty2 and sign in as the same user. Run the
+installer with your normal Fedora sudo authorization and type `install`
+at the version prompt.
 
 ```sh
 sudo /usr/local/bin/cardputer-zero-ui-update install
@@ -133,8 +135,8 @@ For a fresh deployment, use the regular installation documented in
 [README.md](README.md).
 
 After boot, verify the installed version and open Updates under the normal
-tty1 login. At 1.1-alpha the 1.1-alpha release should produce **No newer
-supported alpha found**. Use tty2 for an on-device smoke test of the normal
-sudo and SELinux behavior. A rollback to 1.0-alpha removes access to the
-Updates screen, so return to 1.1-alpha using the tty2 rollback command
-again.
+tty1 login. If 1.1-alpha is the newest supported release, a successful
+check should report that the installed version is up to date. Use tty2 for
+an on-device smoke test of the normal sudo and SELinux behavior. A rollback
+to 1.0-alpha removes access to the Updates screen, so return to 1.1-alpha
+using the tty2 rollback command again.

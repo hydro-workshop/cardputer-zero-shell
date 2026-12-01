@@ -87,12 +87,12 @@ impl Updates {
     pub fn rows(&self) -> Vec<String> {
         let first = format!("Installed {}", crate::VERSION.trim());
         let following = match &self.status {
-            Status::Idle => vec!["Alpha release channel".into()],
+            Status::Idle => Vec::new(),
             Status::Busy { expected: None, .. } => vec!["Checking GitHub...".into()],
             Status::Busy { expected: Some(version), .. } => vec![
                 format!("Available {version}"), "Downloading and verifying...".into(),
             ],
-            Status::Current => vec!["No newer supported alpha found".into()],
+            Status::Current => vec!["You're already on the latest version.".into()],
             Status::Available(version) => vec![format!("Available {version}"), "Signature verified".into()],
             Status::Staged(version) => vec![
                 format!("Ready to install {version}"), "Switch to tty2 and sign in.".into(),
