@@ -203,6 +203,32 @@ def verify(baseline, rust, fixture_binary, work):
         pty.until(b"Ice")
 
 
+    # Change the inode after enumeration; a file preview must not open a FIFO.
+    race = work / "race"
+    race.mkdir()
+    target = race / "a.txt"
+    target.write_text("Original")
+    with Pty([rust, "--demo", "files"], work, env_extra={"HOME": str(race)}) as pty:
+        pty.until(b"a.txt")
+        target.unlink()
+        os.mkfifo(target)
+        pty.send(b"\r")
+        pty.until(b"Unsupported file type")
+        pty.send(b"z")
+        pty.until(b"a.txt")
+        target.unlink()
+        target.write_bytes(b"start\n" + b"x" * 16384 + b"unreachable")
+        pty.send(b"\r")
+        output = pty.until(b"Showing first 16 KiB")
+        assert b"unreachable" not in output
+
+    symlink = work / "snapshot-link"
+    symlink.symlink_to(target)
+    before = target.read_bytes()
+    result = subprocess.run([rust, "--demo", "home", "--snapshot", symlink], capture_output=True)
+    assert result.returncode == 1 and target.read_bytes() == before
+
+
 if __name__ == "__main__":
     baseline, rust, fixture_binary = (Path(arg).resolve() for arg in sys.argv[1:])
     with tempfile.TemporaryDirectory(dir=HERE) as scratch:
