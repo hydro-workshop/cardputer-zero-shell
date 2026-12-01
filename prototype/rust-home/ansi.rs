@@ -156,14 +156,18 @@ impl Canvas {
             let bottom = 2 + body * (i + 1) / len;
             let y = (top + bottom - 1) / 2;
             let selected = i == state.settings;
+            let style = if selected { SELECTED } else { BASE };
             if selected {
-                for row in top..bottom { self.padded(0, row, self.w, "", SELECTED); }
+                self.padded(1, y, self.w - 2, "", style);
+                self.text(2, y, ">", style);
             }
-            self.text(0, y, &format!("{}{name}", if selected { "> " } else { "  " }),
-                if selected { SELECTED } else { DIM });
-            self.right(y, &format!("[ {value} ]"), if selected { SELECTED } else { BASE });
+            self.text(4, y, name, style);
+            let value = if 4 + name.len() + 2 + value.len() + 4 <= self.w - 2 {
+                format!("[ {value} ]")
+            } else { value };
+            self.text(self.w - 2 - value.len(), y, &value, style);
         }
-        if !state.notice.is_empty() { self.text(0, self.h - 3, &state.notice, BASE); }
+        if !state.notice.is_empty() { self.text(2, self.h - 3, &state.notice, BASE); }
         let action = if state.settings + 1 == len { "Open" } else { "Change" };
         self.footer(&[(&cfg.movement(), "Move"), ("Enter", action), ("Esc", "Back")]);
     }

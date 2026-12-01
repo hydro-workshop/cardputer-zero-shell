@@ -203,7 +203,9 @@ def test_home():
             p.expect("Home / lock status")
             p.expect("Esc Back")
             assert p.screen.rows[0][0][0] == ">"
-            assert any(row[-1] == ("]", True) for row in p.screen.rows)
+            p.expect("Apps view", selected=True)
+            assert any(row[-3] == ("]", True) and not row[0][1] and not row[-1][1]
+                       for row in p.screen.rows)
             p.send(b"xx\r")
             p.expect("Off")
             p.send(b"b")

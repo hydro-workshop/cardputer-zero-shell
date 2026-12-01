@@ -1,5 +1,6 @@
 """Exercise both actual Home entry points at native geometry and on a PTY."""
 import fcntl
+import json
 import os
 from pathlib import Path
 import select
@@ -36,7 +37,7 @@ def png_rgb(path):
 
 
 class Pty:
-    def __init__(self, argv, cwd, *, size=(64, 21), pixels=False, env_extra=None):
+    def __init__(self, argv, cwd, *, size=(64, 21), pixels=False, managed=False, env_extra=None):
         self.master, self.slave = os.openpty()
         cols, rows = size
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
@@ -48,6 +49,9 @@ class Pty:
             argv = [argument.replace("{fd}", str(write)) for argument in argv]
         env = dict(os.environ, TERM="xterm", LC_ALL="C", TZ="UTC", PYTHONDONTWRITEBYTECODE="1",
                    XDG_CONFIG_HOME=str(cwd), XDG_STATE_HOME=str(cwd), HOME=str(cwd))
+        if managed:
+            env.update(CZ_TEST_TTY=os.ttyname(self.slave), CZ_TEST_GESTURE=str(cwd / "unused-gesture"),
+                       CARDPUTER_UI_TTY1_SESSION="1")
         if env_extra:
             env.update(env_extra)
         self.start = time.monotonic_ns()
@@ -116,6 +120,99 @@ def memory_argv(entry, rust, args):
 def assert_damage(pty, count):
     data = pty.receive()
     assert len(data) == 8 and struct.unpack("<Q", data)[0] == count, data
+
+
+def bitmap_matches(frame, text, x, y, font, scale=1):
+    def pixel(xx, yy):
+        at = (320 * yy + xx) * 3
+        return frame[at:at + 3]
+
+    for char in text.upper():
+        bg = pixel(x + 5 * scale, y)
+        for column, bits in enumerate(bytes.fromhex(font[char])):
+            for row in range(7):
+                if (pixel(x + column * scale, y + row * scale) != bg) != bool(bits & (1 << row)):
+                    return False
+        x += 6 * scale
+    return True
+
+
+def verify_settings(rust, fixture_binary, work):
+    snapshots = {}
+    isolated = dict(os.environ, HOME=str(work), XDG_CONFIG_HOME=str(work), XDG_STATE_HOME=str(work))
+    for name in ("home", "settings", "wifi"):
+        path = work / f"{name}.png"
+        subprocess.run([rust, "--demo", name, "--snapshot", path], env=isolated, check=True)
+        snapshots[name] = png_rgb(path)
+
+    font = json.loads((HERE / "assets/bitmap.json").read_text())["font"]
+    path = work / "settings-live.png"
+    env = {"CZ_TEST_MEMORY_IMAGE": str(path)}
+
+    def capture(ui, keys=None):
+        if keys is not None:
+            ui.send(keys)
+        report = ui.receive()
+        assert report and len(report) == 8
+        return png_rgb(path)
+
+    def check(frame, labels, focus):
+        def sample(x, y):
+            at = (320 * y + x) * 3
+            return frame[at:at + 3]
+
+        background = sample(3, 30)
+        marks = []
+        for row, label in enumerate(labels):
+            y = 30 + row * 23
+            assert bitmap_matches(frame, label, 20, y, font, 2), (row, label)
+            if sample(8, y) != sample(12, y):
+                marks.append(row)
+        assert marks == [focus]
+        assert sample(160, 26 + focus * 23 + 2) != background
+
+    with Pty(memory_argv(fixture_binary, True, ["--demo", "settings"]), work, pixels=True,
+             env_extra=env) as ui:
+        top = capture(ui)
+        assert top == snapshots["settings"]
+        check(top, ("Apps view", "Clock", "Home / lock status", "Bright text", "Theme"), 0)
+        middle = capture(ui, b"xxxx")
+        check(middle, ("Home / lock status", "Bright text", "Theme", "Screen timeout", "Lock timeout"), 2)
+        bottom = capture(ui, b"xxx")
+        check(bottom, ("Bright text", "Theme", "Screen timeout", "Lock timeout", "Wi-Fi"), 4)
+        assert capture(ui, b"\r") == snapshots["wifi"]
+        assert capture(ui, b"\x1b") == bottom
+        assert capture(ui, b"\x1b") == snapshots["home"]
+
+    def thumb_start(frame, selected_slot):
+        at = (320 * (30 + selected_slot * 23) + 12) * 3
+        tint = frame[at:at + 3]
+        # The selected row and the quiet part of the rail use the same tint.
+        return next(y for y in range(26, 141)
+                    if frame[(320 * y + 310) * 3:(320 * y + 310) * 3 + 3] != tint)
+
+    # A managed tty session includes Sign-out timeout, as on the handheld.
+    config = work / "settings.ini"
+    config.write_text("[navigation]\nstart_screen=settings\n")
+    with Pty(memory_argv(fixture_binary, True, ["--config", str(config)]), work,
+             pixels=True, managed=True, env_extra=env) as ui:
+        top = capture(ui)
+        check(top, ("Apps view", "Clock", "Home / lock status", "Bright text", "Theme"), 0)
+        middle = capture(ui, b"xxxx")
+        check(middle, ("Home / lock status", "Bright text", "Theme", "Screen timeout", "Lock timeout"), 2)
+        bottom = capture(ui, b"xxxx")
+        check(bottom, ("Theme", "Screen timeout", "Lock timeout", "Sign-out timeout", "Wi-Fi"), 4)
+        assert thumb_start(top, 0) == 26 < thumb_start(middle, 2) < thumb_start(bottom, 4)
+        assert capture(ui, b"x") == top
+
+    config.write_text("[navigation]\nstart_screen=settings\n[session]\nsignout_seconds=3599\n")
+    with Pty(memory_argv(fixture_binary, True, ["--config", str(config)]), work,
+             pixels=True, managed=True, env_extra=env) as ui:
+        capture(ui)
+        fixed = capture(ui, b"ff")
+        value = "3599 s (config)"
+        assert bitmap_matches(fixed, "Sign-out timeout", 20, 103, font)
+        assert bitmap_matches(fixed, value, 293 - (len(value) * 6 - 1), 103, font)
 
 
 def verify_wifi(rust, fixture_binary, work):
@@ -345,8 +442,11 @@ if __name__ == "__main__":
     baseline, rust, fixture_binary = (Path(arg).resolve() for arg in sys.argv[1:])
     with tempfile.TemporaryDirectory(dir=HERE) as scratch:
         work = Path(scratch)
+        settings_work = work / "settings"
+        settings_work.mkdir()
+        verify_settings(rust, fixture_binary, settings_work)
         wifi_work = work / "wifi"
         wifi_work.mkdir()
         verify_wifi(rust, fixture_binary, wifi_work)
         verify(baseline, rust, fixture_binary, work)
-    print("Wi-Fi fixtures and isolation, pixel and ANSI parity on unchanged screens, fallback and preference round-trip passed")
+    print("Settings scrolling, Wi-Fi fixtures and isolation, pixel and ANSI parity on unchanged screens, fallback and preference round-trip passed")

@@ -221,22 +221,50 @@ impl Pixel {
         self.footer(&[("Esc", "Back")], "");
     }
     fn settings(&mut self, cfg: &Config, f: &Frame<'_>) {
+        const VISIBLE: usize = 5;
+        const TOP: u16 = 26;
+        const ROW: u16 = 23;
+        const LABEL_X: u16 = 20;
+        const VALUE_RIGHT: u16 = 293;
         self.header(&cfg.labels[3], "");
         let values = f.state.values(cfg);
         let count = values.len();
-        let height = 119 / count as u16;
-        for (i, (label, value)) in values.into_iter().enumerate() {
-            let y = 24 + i as u16 * height;
-            let selected = f.state.settings == i;
-            self.zone(i, [2, y, 316, height], &format!("{selected}\n{value}"), |p| {
-                if selected { p.rect(2, y, 316, height - 2, p.accent); }
-                p.text(5, y + 4, label, if selected { p.bg } else { p.quiet }, 1);
-                p.right(314, y + 4, &value, if selected { p.bg } else { p.ink }, 1);
+        let focus = f.state.settings;
+        let first = focus.saturating_sub(VISIBLE / 2).min(count.saturating_sub(VISIBLE));
+        let bg = rgb888(self.bg);
+        let accent = rgb888(self.accent);
+        let highlight = rgb565(std::array::from_fn(|i| ((u16::from(bg[i]) * 5 + u16::from(accent[i])) / 6) as u8));
+        for (slot, (label, value)) in values.into_iter().skip(first).take(VISIBLE).enumerate() {
+            let y = TOP + slot as u16 * ROW;
+            let selected = first + slot == focus;
+            self.zone(slot, [5, y, 296, ROW], &format!("{selected}\n{label}\n{value}"), |p| {
+                if selected {
+                    p.rect(5, y + 1, 296, ROW - 2, highlight);
+                    p.rect(8, y + 4, 3, ROW - 8, p.accent);
+                }
+                let color = if selected { p.accent } else { p.ink };
+                // Keep the full "(config)" value visible for long timeout overrides.
+                let room = VALUE_RIGHT - LABEL_X - 12;
+                let label_width = Self::width(label, 2);
+                let value_scale = if label_width + Self::width(&value, 2) <= room { 2 } else { 1 };
+                let label_scale = if label_width + Self::width(&value, value_scale) <= room { 2 } else { 1 };
+                let text_y = |scale| y + (ROW - 7 * scale) / 2;
+                p.text(LABEL_X, text_y(label_scale), label, color, label_scale);
+                p.right(VALUE_RIGHT, text_y(value_scale), &value, color, value_scale);
             });
         }
+        let track = ROW * VISIBLE as u16;
+        self.zone(6, [310, TOP, 2, track], &format!("{first}/{count}"), |p| {
+            if count > VISIBLE {
+                let start = track * first as u16 / count as u16;
+                let end = track * (first + VISIBLE) as u16 / count as u16;
+                p.rect(310, TOP, 2, track, highlight);
+                p.rect(310, TOP + start, 2, end - start, p.quiet);
+            }
+        });
         let notice = &f.state.notice;
-        self.zone(10, [2, 143, 316, 8], notice, |p| p.text(3, 144, notice, p.ink, 1));
-        let action = if f.state.settings + 1 == count { "Open" } else { "Change" };
+        self.zone(10, [2, 143, 316, 8], notice, |p| p.text(5, 144, notice, p.ink, 1));
+        let action = if focus + 1 == count { "Open" } else { "Change" };
         self.footer(&[(&cfg.movement(), "Move"), ("Enter", action), ("Esc", "Back")], "");
     }
     fn wifi(&mut self, cfg: &Config, f: &Frame<'_>) {
