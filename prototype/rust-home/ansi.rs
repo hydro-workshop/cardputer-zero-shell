@@ -94,14 +94,15 @@ impl Canvas {
             use crate::state::{app_label, viewport_start, grid};
             let columns = if cfg.grid { grid(self.w) } else { 1 };
             let cell = (self.w - 3) / columns;
+            let row_width = if cfg.grid { cell - 1 } else { self.w - 2 };
             let rows = (self.h - 4) / 2;
             let start = viewport_start(state.app, state.apps.len(), columns, rows);
             for (i, name) in state.apps.iter().skip(start).take(columns * rows).enumerate() {
                 let selected = start + i == state.app;
                 let x = 1 + cell * (i % columns);
                 let y = 3 + (i / columns) * 2;
-                let label = app_label(name, cell - 5);
-                self.padded(x, y, cell - 1, &format!(" {} {label}", if selected { ">" } else { " " }),
+                let label = app_label(name, row_width - 4);
+                self.padded(x, y, row_width, &format!(" {} {label}", if selected { ">" } else { " " }),
                     if selected { SELECTED } else { BASE });
             }
             if start > 0 { self.text(self.w - 1, 3, "^", DIM); }

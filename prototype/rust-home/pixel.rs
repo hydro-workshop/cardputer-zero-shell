@@ -3,6 +3,9 @@ use crate::{Config, Frame, Screen};
 pub const W: usize = 320;
 pub const H: usize = 170;
 pub const LIST_VISIBLE: usize = 4;
+const CONTENT_MARGIN: u16 = 2;
+const CONTENT_RIGHT: u16 = W as u16 - CONTENT_MARGIN;
+const CONTENT_WIDTH: u16 = CONTENT_RIGHT - CONTENT_MARGIN;
 const LIST_TOP: u16 = 22;
 const LIST_ROW: u16 = 30;
 const LIST_LABEL_X: u16 = 20;
@@ -13,6 +16,28 @@ const MENU_ROW: u16 = 28;
 pub type Rect = [u16; 4];
 const FULL: Rect = [0, 0, W as u16, H as u16];
 include!(env!("CZ_ASSETS"));
+
+fn content_row(y: u16, height: u16) -> Rect {
+    [CONTENT_MARGIN, y, CONTENT_WIDTH, height]
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ScrollRail {
+    top: u16,
+    height: u16,
+    thumb_top: u16,
+    thumb_height: u16,
+}
+
+impl ScrollRail {
+    fn new(top: u16, height: u16, first: usize, count: usize, visible: usize) -> Option<Self> {
+        if count <= visible { return None; }
+        let span = usize::from(height);
+        let start = (span * first / count) as u16;
+        let end = (span * (first + visible) / count) as u16;
+        Some(Self { top, height, thumb_top: top + start, thumb_height: (end - start).max(1) })
+    }
+}
 
 unsafe extern "C" {
     fn cz_rects(surface: *mut u16, commands: *const [u16; 5], count: usize);
@@ -118,12 +143,13 @@ impl Pixel {
         });
     }
     fn home(&mut self, cfg: &Config, frame: &Frame<'_>) {
-        let menu = if cfg.visible { 190 } else { 316 };
+        let menu = if cfg.visible { 190 } else { CONTENT_WIDTH };
         for (index, icon) in ICONS.iter().enumerate() {
             let y = 3 + 37 * index as u16;
             let selected = index == frame.selected;
-            self.zone(index, [2, y, menu, 32], if selected { "1" } else { "0" }, |p| {
-                let color = p.selection([2, y, menu, 32], selected);
+            let bounds = [CONTENT_MARGIN, y, menu, 32];
+            self.zone(index, bounds, if selected { "1" } else { "0" }, |p| {
+                let color = p.selection(bounds, selected);
                 p.spans(10, y + 7, icon, 2, color);
                 let label = &cfg.labels[index];
                 let scale = if Self::width(label, 2) > menu - 44 { 1 } else { 2 };
@@ -156,11 +182,11 @@ impl Pixel {
         self.text(edge.saturating_sub(Self::width(text, scale)), y, text, color, scale);
     }
     fn header(&mut self, title: &str, mode: &str) {
-        self.zone(40, [2, 2, 316, 19], &format!("{title}\n{mode}"), |p| {
+        self.zone(40, content_row(2, 19), &format!("{title}\n{mode}"), |p| {
             p.text(3, 3, title, p.ink, 2);
             if !mode.is_empty() {
                 let width = Self::width(mode, 1) + 8;
-                p.rect(318 - width, 4, width, 12, p.accent);
+                p.rect(CONTENT_RIGHT - width, 4, width, 12, p.accent);
                 p.right(314, 6, mode, p.bg, 1);
             }
             p.rect(2, 20, 316, 1, p.quiet);
@@ -172,10 +198,20 @@ impl Pixel {
             self.bg
         } else { self.ink }
     }
-    fn list_row(&mut self, slot: usize, y: u16, height: u16, label: &str, value: &str, selected: bool) {
-        self.zone(slot, [2, y, 302, height], &format!("{selected}\n{label}\n{value}"), |p| {
-            let color = p.selection([2, y + 1, 302, height - 2], selected);
-            // Preserve longer values while keeping short labels and values at double size.
+    fn menu_row(&mut self, slot: usize, bounds: Rect, selected: bool, content: &str,
+                rail: Option<ScrollRail>, paint: impl FnOnce(&mut Self, u16)) {
+        self.zone(slot, bounds, &format!("{selected}\n{content}\n{rail:?}"), |p| {
+            let [x, y, width, height] = bounds;
+            let color = p.selection([x, y + 1, width, height - 2], selected);
+            paint(p, color);
+            // Repaint the overlapping rail whenever this row is redrawn.
+            if let Some(rail) = rail { p.paint_scroll_rail(rail); }
+        });
+    }
+    fn list_row(&mut self, slot: usize, y: u16, height: u16, (label, value): (&str, &str),
+                selected: bool, rail: Option<ScrollRail>) {
+        self.menu_row(slot, content_row(y, height), selected, &format!("{label}\n{value}"), rail, |p, color| {
+            // Keep the existing text columns when the background extends to the right edge.
             let room = LIST_VALUE_RIGHT - LIST_LABEL_X;
             let gap = if value.is_empty() { 0 } else { 12 };
             let label_width = Self::width(label, 2);
@@ -191,16 +227,9 @@ impl Pixel {
         let accent = rgb888(self.accent);
         rgb565(std::array::from_fn(|i| ((u16::from(bg[i]) * 5 + u16::from(accent[i])) / 6) as u8))
     }
-    fn scroll_rail(&mut self, top: u16, height: u16, first: usize, count: usize, visible: usize) {
-        self.zone(6, [310, top, 2, height], &format!("{first}/{count}"), |p| {
-            if count > visible {
-                let span = usize::from(height);
-                let start = (span * first / count) as u16;
-                let end = (span * (first + visible) / count) as u16;
-                p.rect(310, top, 2, height, p.selection_tint());
-                p.rect(310, top + start, 2, (end - start).max(1), p.quiet);
-            }
-        });
+    fn paint_scroll_rail(&mut self, rail: ScrollRail) {
+        self.rect(310, rail.top, 2, rail.height, self.selection_tint());
+        self.rect(310, rail.thumb_top, 2, rail.thumb_height, self.quiet);
     }
     fn apps(&mut self, cfg: &Config, f: &Frame<'_>) {
         use crate::state::{app_label, viewport_start};
@@ -240,14 +269,21 @@ impl Pixel {
                             y + 37 + 7 * (2 - scale) / 2, &label, color, scale);
                     });
                 }
-                self.scroll_rail(GRID_TOP, CELL_H * rows as u16, first / columns, state.apps.len().div_ceil(columns), rows);
+                let height = CELL_H * rows as u16;
+                let count = state.apps.len().div_ceil(columns);
+                self.zone(6, [310, GRID_TOP, 2, height], &format!("{}/{count}", first / columns), |p| {
+                    if let Some(rail) = ScrollRail::new(GRID_TOP, height, first / columns, count, rows) {
+                        p.paint_scroll_rail(rail);
+                    }
+                });
             } else {
+                let rail = ScrollRail::new(LIST_TOP, LIST_ROW * rows as u16, first, state.apps.len(), rows);
                 for slot in 0..rows {
                     let name = state.apps.get(first + slot).map_or("", String::as_str);
                     let label = app_label(name, usize::from((LIST_VALUE_RIGHT - LIST_LABEL_X + 1) / 6));
-                    self.list_row(slot, LIST_TOP + slot as u16 * LIST_ROW, LIST_ROW, &label, "", first + slot == state.app);
+                    self.list_row(slot, LIST_TOP + slot as u16 * LIST_ROW, LIST_ROW, (&label, ""),
+                                  first + slot == state.app, rail);
                 }
-                self.scroll_rail(LIST_TOP, LIST_ROW * rows as u16, first, state.apps.len(), rows);
             }
         }
         let key = cfg.key(6);
@@ -263,12 +299,12 @@ impl Pixel {
         self.zone(11, [2, 22, 316, 10], &view.heading, |p| p.text(LIST_LABEL_X, 23, &view.heading, p.quiet, 1));
         const TOP: u16 = 32;
         const ROW: u16 = 25;
+        let rail = ScrollRail::new(TOP, ROW * LIST_VISIBLE as u16, view.first, view.count, LIST_VISIBLE);
         for slot in 0..LIST_VISIBLE {
             let (label, status, selected) = view.rows.get(slot)
                 .map_or(("", "", false), |row| (row.label.as_str(), row.status.as_str(), row.selected));
-            self.list_row(slot, TOP + slot as u16 * ROW, ROW, label, status, selected);
+            self.list_row(slot, TOP + slot as u16 * ROW, ROW, (label, status), selected, rail);
         }
-        self.scroll_rail(TOP, ROW * LIST_VISIBLE as u16, view.first, view.count, LIST_VISIBLE);
         for (i, detail) in view.detail.iter().enumerate() {
             let y = 133 + i as u16 * 9;
             self.zone(12 + i, [2, y, 316, 9], detail, |p| p.text(3, y, detail, p.quiet, 1));
@@ -301,12 +337,12 @@ impl Pixel {
             Body::Directory { rows, first, count } => {
                 const TOP: u16 = 32;
                 const ROW: u16 = 28;
+                let rail = ScrollRail::new(TOP, ROW * LIST_VISIBLE as u16, *first, *count, LIST_VISIBLE);
                 for slot in 0..LIST_VISIBLE {
                     let (name, kind, selected) = rows.get(slot)
                         .map_or(("", "", false), |row| (row.name.as_str(), row.kind.label(), row.selected));
-                    self.list_row(slot, TOP + slot as u16 * ROW, ROW, name, kind, selected);
+                    self.list_row(slot, TOP + slot as u16 * ROW, ROW, (name, kind), selected, rail);
                 }
-                self.scroll_rail(TOP, ROW * LIST_VISIBLE as u16, *first, *count, LIST_VISIBLE);
             }
             Body::Preview(lines) => {
                 for i in 0..11 {
@@ -350,10 +386,10 @@ impl Pixel {
         let count = values.len();
         let focus = f.state.settings;
         let first = focus.saturating_sub(LIST_VISIBLE / 2).min(count.saturating_sub(LIST_VISIBLE));
+        let rail = ScrollRail::new(LIST_TOP, LIST_ROW * LIST_VISIBLE as u16, first, count, LIST_VISIBLE);
         for (slot, (label, value)) in values.into_iter().skip(first).take(LIST_VISIBLE).enumerate() {
-            self.list_row(slot, LIST_TOP + slot as u16 * LIST_ROW, LIST_ROW, label, &value, first + slot == focus);
+            self.list_row(slot, LIST_TOP + slot as u16 * LIST_ROW, LIST_ROW, (label, &value), first + slot == focus, rail);
         }
-        self.scroll_rail(LIST_TOP, LIST_ROW * LIST_VISIBLE as u16, first, count, LIST_VISIBLE);
         let notice = &f.state.notice;
         self.zone(10, [2, 143, 316, 8], notice, |p| p.text(5, 144, notice, p.ink, 1));
         let action = if focus + 2 >= count { "Open" } else { "Change" };
@@ -379,16 +415,18 @@ impl Pixel {
         use crate::wifi::Layout;
         match view.layout {
             Layout::List { first, count, pinned, label_columns } => {
+                let scroll_rows = LIST_VISIBLE - pinned;
+                let rail = ScrollRail::new(LIST_TOP + pinned as u16 * LIST_ROW, LIST_ROW * scroll_rows as u16,
+                                           first, count, scroll_rows);
                 for slot in 0..LIST_VISIBLE {
                     let (row, selected) = view.rows.get(slot).map_or(("", false), |(label, selected)| (label.as_str(), *selected));
                     let (label, detail) = if count != 0 && slot >= pinned && row.len() > label_columns {
                         let (name, value) = row.split_at(label_columns);
                         (name.trim_end(), value.trim_start())
                     } else { (row, "") };
-                    self.list_row(slot, LIST_TOP + slot as u16 * LIST_ROW, LIST_ROW, label, detail, selected);
+                    self.list_row(slot, LIST_TOP + slot as u16 * LIST_ROW, LIST_ROW, (label, detail), selected,
+                                  rail.filter(|_| slot >= pinned));
                 }
-                self.scroll_rail(LIST_TOP + pinned as u16 * LIST_ROW, (LIST_VISIBLE - pinned) as u16 * LIST_ROW,
-                                 first, count, LIST_VISIBLE - pinned);
             }
             Layout::Menu { lead } => {
                 for slot in 0..4 {
@@ -397,15 +435,15 @@ impl Pixel {
                     self.zone(slot + 11, [2, y, 316, 8], name, |p| p.text(LIST_LABEL_X, y, name, p.ink, 1));
                 }
                 for (slot, (label, selected)) in view.rows[lead..].iter().enumerate() {
-                    self.list_row(slot, MENU_TOP + slot as u16 * MENU_ROW, MENU_ROW, label, "", *selected);
+                    self.list_row(slot, MENU_TOP + slot as u16 * MENU_ROW, MENU_ROW, (label, ""), *selected, None);
                 }
             }
             Layout::Compact => {
                 for i in 0..8 {
                     let (label, selected) = view.rows.get(i).map_or(("", false), |(label, selected)| (label.as_str(), *selected));
                     let y = 24 + i as u16 * 14;
-                    self.zone(i, [2, y, 316, 14], &format!("{selected}\n{label}"), |p| {
-                        let color = p.selection([2, y, 316, 12], selected);
+                    self.zone(i, content_row(y, 14), &format!("{selected}\n{label}"), |p| {
+                        let color = p.selection(content_row(y, 12), selected);
                         p.text(5, y + 3, label, color, 1);
                     });
                 }

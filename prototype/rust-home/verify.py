@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import select
 import signal
 import socket
@@ -137,6 +138,37 @@ def bitmap_matches(frame, text, x, y, font, scale=1):
     return True
 
 
+def sample(frame, x, y):
+    at = (320 * y + x) * 3
+    return frame[at:at + 3]
+
+
+def check_highlight(frame, top, height):
+    accent = sample(frame, 3, 156)  # Accent color from the footer's first key.
+    background = sample(frame, 319, top)
+    assert accent != background
+    for y in (top, top + height - 1):
+        assert sample(frame, 2, y) == sample(frame, 317, y) == accent, (top, height, y)
+        for x in (0, 1, 318, 319):
+            assert sample(frame, x, y) == background, (top, height, x, y)
+    assert sample(frame, 317, top - 1) == sample(frame, 317, top + height) == background
+
+
+def verify_home_menu(rust, work):
+    config = work / "no-status.ini"
+    config.write_text("[status]\nvisible=no\n")
+    image = work / "home-menu.png"
+    env = dict(os.environ, HOME=str(work), XDG_CONFIG_HOME=str(work), XDG_STATE_HOME=str(work))
+    command = [rust, "--demo", "home", "--snapshot", image]
+    subprocess.run(command, env=env, check=True)
+    split = png_rgb(image)
+    assert sample(split, 191, 3) == sample(split, 3, 156)
+    assert sample(split, 192, 3) == sample(split, 317, 3) == sample(split, 319, 3)
+    image.unlink()
+    subprocess.run([*command, "--config", config], env=env, check=True)
+    check_highlight(png_rgb(image), 3, 32)
+
+
 def verify_apps(rust, fixture_binary, work):
     font = json.loads((HERE / "assets/bitmap.json").read_text())["font"]
     fixture = work / "apps.txt"
@@ -163,9 +195,10 @@ def verify_apps(rust, fixture_binary, work):
         assert len(ui.receive()) == 8
         return png_rgb(png)
 
-    def sample(frame, x, y):
-        at = (320 * y + x) * 3
-        return frame[at:at + 3]
+    def list_highlight(frame, slot):
+        y = 23 + slot * 30
+        check_highlight(frame, y, 28)
+        assert sample(frame, 317, y) == sample(frame, 317, 4)  # LIST badge edge.
 
     def grid_label(frame, slot, label, scale):
         x = 5 + (slot % 3) * 102 + (97 - (len(label) * 6 - 1) * scale) // 2
@@ -192,10 +225,18 @@ def verify_apps(rust, fixture_binary, work):
         listing = capture(ui, b"v")
         assert bitmap_matches(listing, long_label, 20, 33, font)
         assert bitmap_matches(listing, "App 08", 20, 90, font, 2)
-        assert sample(listing, 8, 90) == accent
+        list_highlight(listing, 2)
+        rail = sample(listing, 310, 83)
+        assert rail != accent != sample(listing, 318, 83)
+        moved = capture(ui, b"f")
+        list_highlight(moved, 2)
+        assert sample(moved, 310, 83) != accent
+        assert capture(ui, b"x") == listing
         last = capture(ui, b"x" * 20)
         assert bitmap_matches(last, "App 20", 20, 120, font, 2)
-        assert sample(last, 8, 120) == accent
+        list_highlight(last, 3)
+        assert sample(last, 317, 90) == sample(last, 318, 90)
+        assert sample(last, 310, 120) != rail
         ui.send(b"\r")
         assert ui.drain() == b"", "Apps demo fixture must remain display-only"
 
@@ -209,6 +250,39 @@ def verify_apps(rust, fixture_binary, work):
         ui.until(b"abcdefghij...")
         ui.send(b"v")
         ui.until(long_label.encode())
+
+    cursor = re.compile(rb"\x1b\[(\d+);(\d+)H")
+    sgr = re.compile(rb"\x1b\[[0-9;]*m")
+    base = b"\x1b[0;32;40;1m"
+    selected = b"\x1b[0;30;102m"
+    for cols, lines in ((40, 14), (64, 21)):
+        with Pty([rust, *args, "--config", list_config, "--renderer", "ansi"], work,
+                 size=(cols, lines)) as ui:
+            rows = {}
+
+            def read_rows(output):
+                parts = cursor.split(output)
+                for row, column, contents in zip(parts[1::3], parts[2::3], parts[3::3]):
+                    assert int(column) == 1
+                    assert len(sgr.sub(b"", contents)) == cols, (cols, row, contents)
+                    rows[int(row)] = contents
+
+            def check_selection(row, label):
+                entry = b" > " + label
+                assert rows[row] == (base + b" " + selected + entry.ljust(cols - 2) + base + b" ")
+
+            read_rows(ui.until(b"Esc") + ui.drain())
+            assert len(rows) == lines
+            assert rows[1].endswith(selected + b"[LIST]")
+            check_selection(4, b"Files")
+            assert sgr.sub(b"", rows[lines - 2]).endswith(b"v")
+            if cols == 64:
+                assert long_label.encode() in rows[14]
+            ui.send(b"x" * 19)
+            read_rows(ui.until(b" > App 20") + ui.drain())
+            check_selection(4 + 2 * ((lines - 4) // 2 - 1), b"App 20")
+            assert sgr.sub(b"", rows[4]).endswith(b"^")
+            assert sgr.sub(b"", rows[lines - 2]).endswith(b" ")
 
     # Exercise the installed Files entry and persisted view through both presenters.
     (work / "Documents").mkdir()
@@ -232,6 +306,12 @@ def verify_apps(rust, fixture_binary, work):
              env_extra={"CZ_TEST_MEMORY_IMAGE": str(png)}) as ui:
         listed = capture(ui)
         assert bitmap_matches(listed, "Files", 20, 30, font, 2)
+        list_highlight(listed, 0)
+        assert sample(listed, 310, 23) == sample(listed, 317, 23)
+        next_row = capture(ui, b"x")
+        list_highlight(next_row, 1)
+        assert sample(next_row, 317, 23) == sample(next_row, 318, 23)
+        assert capture(ui, b"f") == listed
         for app_screen in (listed, None):
             if app_screen is None:
                 app_screen = capture(ui, b"v")
@@ -269,10 +349,6 @@ def verify_files(rust, fixture_binary, work):
         assert len(ui.receive()) == 8
         return png_rgb(frame)
 
-    def sample(pixels, x, y):
-        at = (y * 320 + x) * 3
-        return pixels[at:at + 3]
-
     with Pty(memory_argv(fixture_binary, True, ["--demo", "home"]), work, pixels=True,
              env_extra={"HOME": str(home), "CZ_TEST_MEMORY_IMAGE": str(frame)}) as ui:
         capture(ui)
@@ -282,11 +358,14 @@ def verify_files(rust, fixture_binary, work):
         assert bitmap_matches(top, "Archive", 20, 39, font, 2)
         assert bitmap_matches(top, "Folder", 293 - (6 * 6 - 1) * 2, 39, font, 2)
         accent = sample(top, 8, 39)
-        assert accent == sample(top, 300, 39) == sample(top, 3, 156)
+        assert accent == sample(top, 3, 156)
+        check_highlight(top, 33, 26)
 
         parent = capture(ui, b"xxxx")
         assert bitmap_matches(parent, "Projects", 20, 95, font, 2)
         assert sample(parent, 8, 95) == accent
+        check_highlight(parent, 89, 26)
+        assert sample(parent, 317, 39) == sample(parent, 318, 39)
         assert sample(top, 310, 32) != sample(parent, 310, 32)
         child = capture(ui, b"c")
         assert bitmap_matches(child, clipped(37), 20, 42, font)
@@ -342,20 +421,14 @@ def verify_settings(rust, fixture_binary, work):
         return png_rgb(path)
 
     def check(frame, labels, focus):
-        def sample(x, y):
-            at = (320 * y + x) * 3
-            return frame[at:at + 3]
-
-        background = sample(0, 30)
-        accent = sample(3, 156)
+        background = sample(frame, 0, 30)
         marks = []
         for row, label in enumerate(labels):
             y = 30 + row * 30
             assert bitmap_matches(frame, label, 20, y, font, 2), (row, label)
-            if sample(8, y) != background:
+            if sample(frame, 8, y) != background:
                 marks.append(row)
-                assert sample(8, y) == sample(300, y) == accent
-                assert sample(8, y - 7) == sample(8, y + 20) == accent
+                check_highlight(frame, y - 7, 28)
         assert marks == [focus]
 
     with Pty(memory_argv(fixture_binary, True, ["--demo", "settings"]), work, pixels=True,
@@ -474,9 +547,11 @@ def verify_wifi(rust, fixture_binary, work):
                 ui.send(b"f\r")
                 assert_damage(ui, 108_800)
                 assert png_rgb(frame) == initial
+                check_highlight(initial, 23, 28)
                 ui.send(b"xx\r")
                 ui.receive()
                 empty = png_rgb(frame)
+                check_highlight(empty, 52, 12)
                 ui.send(secret)
                 ui.receive()
                 masked = png_rgb(frame)
@@ -486,6 +561,21 @@ def verify_wifi(rust, fixture_binary, work):
                 ui.receive()
                 assert png_rgb(frame) != masked
         assert masked_frames[0] == masked_frames[1]
+
+        with Pty(memory_argv(fixture_binary, True, ["--demo", "wifi"]), work, pixels=True,
+                 env_extra=dict(env, CZ_TEST_MEMORY_IMAGE=str(frame))) as ui:
+            assert_damage(ui, 108_800)
+            ui.send(b"\r")
+            assert_damage(ui, 108_800)
+            check_highlight(png_rgb(frame), 23, 28)  # Saved profile list.
+            ui.send(b"\r")
+            assert_damage(ui, 108_800)
+            check_highlight(png_rgb(frame), 59, 26)  # Manage profile actions.
+            ui.send(b"x")
+            ui.receive()
+            actions = png_rgb(frame)
+            check_highlight(actions, 87, 26)
+            assert sample(actions, 317, 59) == sample(actions, 318, 59)
         assert not select.select([bus], [], [], 0)[0], "demo or snapshot attempted NetworkManager access"
 
     prefs = work / "cardputer-zero-ui"
@@ -505,6 +595,50 @@ def verify_wifi(rust, fixture_binary, work):
         ui.send(b"\x1b")
         output += ui.until(b"Networks")
     assert not library_trace.exists() and b"GDBus-debug" not in output
+
+
+def verify_store(fixture_binary, work):
+    # The stock app provides rows over CZAPP. Keep this rendering regression
+    # independent of catalogue state and use the real Shell Store entry point.
+    work.mkdir()
+    app = work / "cardputer-zero-store"
+    app.write_text("""#!/usr/bin/python3 -IB
+import os
+os.write(1, b"CZAPP 1 store 1.0-alpha")
+focus = 0
+while packet := os.read(0, 256):
+    if packet == b"K d":
+        focus = 1
+    if packet.startswith(b"V ") or packet == b"K d":
+        rows = ["S 0 2", "Test catalogue", "App description", ""]
+        rows.append(f"{int(focus == 0)}Files 1.0-alpha|Available")
+        rows.append(f"{int(focus == 1)}Store 1.0-alpha|Installed")
+        os.write(1, "\\n".join(rows).encode())
+""")
+    app.chmod(0o755)
+    image = work / "store.png"
+    font = json.loads((HERE / "assets/bitmap.json").read_text())["font"]
+    env = {"CZ_TEST_APPS_DIR": str(work), "CZ_TEST_MEMORY_IMAGE": str(image)}
+    with Pty(memory_argv(fixture_binary, True, ["--demo", "apps"]), work, pixels=True,
+             env_extra=env) as ui:
+        assert_damage(ui, 108_800)
+        ui.send(b"cc\r")
+        deadline = time.monotonic() + 2
+        while True:
+            ui.receive(max(0, deadline - time.monotonic()))
+            try:
+                first = png_rgb(image)
+            except (AssertionError, struct.error, zlib.error):
+                # The Store's initial and first app frames can arrive back-to-back.
+                continue
+            if bitmap_matches(first, "Test catalogue", 20, 23, font):
+                break
+        check_highlight(first, 33, 23)
+        ui.send(b"x")
+        ui.receive()
+        second = png_rgb(image)
+        check_highlight(second, 58, 23)
+        assert sample(second, 317, 33) == sample(second, 318, 33)
 
 
 def verify(baseline, rust, fixture_binary, work):
@@ -630,6 +764,10 @@ if __name__ == "__main__":
         apps_work = work / "apps"
         apps_work.mkdir()
         verify_apps(fixture_binary, fixture_binary, apps_work)
+        home_work = work / "home"
+        home_work.mkdir()
+        verify_home_menu(rust, home_work)
+        verify_store(fixture_binary, work / "store")
         files_work = work / "files"
         files_work.mkdir()
         verify_files(fixture_binary, fixture_binary, files_work)
