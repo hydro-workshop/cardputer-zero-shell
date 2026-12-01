@@ -136,6 +136,12 @@ explicit **--staging** builds a non-live package tree under caller ownership
 without labeling. This is useful for reviewing the exact output and testing
 an upgrade before a root-owned install. Do not boot an unlabeled staging tree.
 
+For reproducible builds across checkout directories, use the same Rust and
+system toolchain with **CZ_REPRODUCIBLE=1 ./extras/build.sh**. This normalizes
+the source paths used by Rust diagnostics. The release hashes below are for
+the Pi4 build at its original path using Rust 1.91.1 and Fedora AArch64
+system libraries.
+
 ### Runtime manifest
 
 All actual installed files are owned by root:root. The two optional rules
@@ -154,6 +160,14 @@ helper, so an administrator can review it before replacement.
 | **extras/profile.d/cardputer-zero-ui.sh** | **/etc/profile.d/cardputer-zero-ui.sh** | 0644 |
 | **extras/udev/72-cardputer-zero-lcd.rules**, optional | **/etc/udev/rules.d/72-cardputer-zero-lcd.rules** | 0644 |
 | **extras/udev/73-cardputer-zero-drm.rules**, optional | **/etc/udev/rules.d/73-cardputer-zero-drm.rules** | 0644 |
+
+| Pi4 release artifact | SHA-256 |
+|---|---|
+| UI executable | **b6c92804285ebfb1c84fa9aa182914fc4332f7fcc4941b81e14f7062d0ebb7ac** |
+| Process helper | **e55c7ecfdc61a344470a69d52e81cca5dfe9cb17c1a2fc0fcf3feeb1df615289** |
+| Panel policy helper | **bb0fc4893647cf8d7bbd439f82bcb30ba2c353b8d9f332f3d12d33c1be986542** |
+| Stop shell entry | **c3b0252d87a71cbf9771abd8a847c7a76b6e12c2b535e1df9334194250bcb429** |
+| Autostart profile | **a554c494f9ef67cb0269a7849e36dda49e8c771a3b80e235ff62fad9670d39c8** |
 
 The installed Rust runtime is the ELF executable at **/usr/local/bin/cardputer-zero-ui**.
 The installer replaces the old Python entry or selector there and removes
