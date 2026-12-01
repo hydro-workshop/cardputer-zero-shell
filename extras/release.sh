@@ -32,6 +32,7 @@ if [ -f bin/cardputer-zero-ui-app ]; then
     install -D -m 755 bin/cardputer-zero-ui-app "$package/bin/cardputer-zero-ui-app"
     install -D -m 755 bin/cardputer-zero-store "$package/bin/cardputer-zero-store"
     install -D -m 644 docs/apps.md "$package/docs/apps.md"
+    install -D -m 644 docs/stock-migration.md "$package/docs/stock-migration.md"
 fi
 if [ -n "$stock" ]; then
     python3 -I -B - "$stock" "$package/stock-apps" <<'PYAPP'
