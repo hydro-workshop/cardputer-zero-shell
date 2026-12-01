@@ -1,0 +1,3 @@
+#!/bin/sh
+# Use from a plain local VT as the non-root owner of the tty1 UI.
+exec /usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-process stop "$@"
