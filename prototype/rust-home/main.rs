@@ -180,6 +180,7 @@ impl Config {
 struct Frame<'a> {
     screen: Screen, selected: usize, status: &'a Status, clock: String, date: String,
     lock_clock: String, lock_date: String, state: &'a State, files: Option<&'a files::View>, wifi: Option<wifi::View>,
+    store_offset: u16, store_redraw: Option<Instant>,
 }
 impl<'a> Frame<'a> {
     fn new(state: &'a mut State, status: &'a Status, opts: &Options, cfg: &Config,
@@ -207,8 +208,11 @@ impl<'a> Frame<'a> {
         let wifi = (state.screen == Screen::Wifi && (pixels || (size.0 >= 40 && size.1 >= 14)))
             .then(|| if pixels { state.wifi.view(45, pixel::LIST_VISIBLE) }
                   else { state.wifi.view(size.0.min(64) - 2, size.1.min(21) - 5) });
+        let (store_offset, store_redraw) = state.store.as_ref()
+            .filter(|_| pixels && state.screen == Screen::Store)
+            .map_or((0, None), |store| pixel::store_motion(store, Instant::now()));
         Self { screen: state.screen, selected: state.selected, status, clock, date,
-               lock_clock, lock_date, state, files, wifi }
+               lock_clock, lock_date, state, files, wifi, store_offset, store_redraw }
     }
 }
 fn file_keys(cfg: &Config, preview: bool) -> Vec<(String, &'static str)> {
@@ -443,6 +447,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                 }
                 if let Some(deadline) = input.deadline { deadlines.push(deadline); }
                 let frame = Frame::new(&mut state, &status, opts, &cfg, size, !matches!(display, Display::Ansi(_)));
+                deadlines.extend(frame.store_redraw);
                 match &mut display {
                     Display::Ansi(terminal) => terminal.draw(&cfg, &frame, size)?,
                     Display::Memory(out, target, pixels) => {

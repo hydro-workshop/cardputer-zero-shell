@@ -107,7 +107,7 @@ impl State {
             return false;
         }
         if self.screen == Screen::Store {
-            if key == Key::Back { self.close_store(); }
+            if key == Key::Back && self.store.as_ref().is_none_or(|s| !s.view.enhanced()) { self.close_store(); }
             else if let Some(store) = &mut self.store { store.interact(key); }
             return false;
         }

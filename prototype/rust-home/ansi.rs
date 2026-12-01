@@ -136,17 +136,40 @@ impl Canvas {
     }
     fn store(&mut self, cfg: &Config, f: &Frame<'_>) {
         let view = &f.state.store.as_ref().unwrap().view;
+        if let Some(detail) = &view.details {
+            self.header("Store", "[Details]");
+            self.text(1, 2, &detail.name, BASE);
+            for (i, line) in detail.versions.iter().chain(&detail.description).enumerate() {
+                self.text(1, 3 + i, line, DIM);
+            }
+            self.text(1, self.h - 4, &detail.notice, BASE);
+            self.text(1, self.h - 3, &detail.command, BASE);
+            let mut keys = vec![("R", "Refresh"), ("Esc", "Back")];
+            if detail.can_stage { keys.insert(0, ("Enter", "Stage")); }
+            self.footer(&keys);
+            return;
+        }
         self.header("Store", "");
         self.text(1, 2, &view.heading, DIM);
         for (i, row) in view.rows.iter().take(self.h - 7).enumerate() {
             let width = self.w - 2;
-            let label = crate::state::app_label(&row.label, width.saturating_sub(row.status.len() + 3));
-            let text = format!(" {label:<n$}{}", row.status, n = width - row.status.len() - 2);
+            let text = if view.catalogue {
+                format!(" {}", row.label)
+            } else {
+                let label = crate::state::app_label(&row.label, width.saturating_sub(row.status.len() + 3));
+                format!(" {label:<n$}{}", row.status, n = width - row.status.len() - 2)
+            };
             self.padded(1, 3 + i, width, &text, if row.selected { SELECTED } else { BASE });
         }
-        for (i, detail) in view.detail.iter().enumerate() { self.text(1, self.h - 4 + i, detail, DIM); }
+        if !view.catalogue {
+            for (i, detail) in view.detail.iter().enumerate() { self.text(1, self.h - 4 + i, detail, DIM); }
+        }
         let movement = cfg.movement();
-        self.footer(&[(&movement, "Move"), ("Enter", "Get"), ("R", "Refresh"), ("Esc", "Back")]);
+        let enter = if view.catalogue {
+            if self.w < 44 { "Info" } else { "Details" }
+        } else { "Get" };
+        let move_label = if view.catalogue && self.w == 40 { "Nav" } else { "Move" };
+        self.footer(&[(&movement, move_label), ("Enter", enter), ("R", "Refresh"), ("Esc", "Back")]);
     }
 
     fn terminal(&mut self, f: &Frame<'_>) {

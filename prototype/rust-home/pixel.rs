@@ -1,4 +1,5 @@
-use crate::{Config, Frame, Screen};
+use crate::{Config, Frame, Screen, store::Store};
+use std::time::Instant;
 
 pub const W: usize = 320;
 pub const H: usize = 170;
@@ -10,7 +11,15 @@ const LIST_TOP: u16 = 22;
 const LIST_ROW: u16 = 30;
 const LIST_LABEL_X: u16 = 20;
 const LIST_VALUE_RIGHT: u16 = 293;
+const STORE_NAME_WIDTH: u16 = 320 - 2 * LIST_LABEL_X;
+const STORE_TOP: u16 = 32;
+const STORE_ROW: u16 = 25;
 const MENU_TOP: u16 = 58;
+
+pub fn store_motion(store: &Store, now: Instant) -> (u16, Option<Instant>) {
+    let Some((_, name)) = store.view.active_name() else { return (0, None); };
+    store.marquee(now, Pixel::width(name, 2).saturating_sub(STORE_NAME_WIDTH))
+}
 const MENU_ROW: u16 = 28;
 
 pub type Rect = [u16; 4];
@@ -293,23 +302,64 @@ impl Pixel {
         if state.installed { keys.insert(1, ("Enter", "Open")); }
         self.footer(&keys, "");
     }
+    fn store_name(&mut self, y: u16, name: &str, offset: u16, color: u16) {
+        let clip = self.clip;
+        self.clip = [LIST_LABEL_X, y, STORE_NAME_WIDTH, 14];
+        self.text(LIST_LABEL_X - offset % 12, y, &name[usize::from(offset / 12)..], color, 2);
+        self.clip = clip;
+    }
+
+    fn store_details(&mut self, detail: &crate::store::Details, offset: u16) {
+        self.header("Store", "Details");
+        self.zone(0, [2, 27, 316, 20], &format!("{offset}\n{}", detail.name), |p| {
+            p.store_name(30, &detail.name, offset, p.ink);
+        });
+        for (i, version) in detail.versions.iter().enumerate() {
+            let y = 52 + i as u16 * 10;
+            self.zone(1 + i, [2, y, 316, 9], version, |p| p.text(LIST_LABEL_X, y, version, p.ink, 1));
+        }
+        for (i, line) in detail.description.iter().enumerate() {
+            let y = 79 + i as u16 * 9;
+            self.zone(3 + i, [2, y, 316, 9], line, |p| p.text(LIST_LABEL_X, y, line, p.quiet, 1));
+        }
+        for (i, line) in [&detail.notice, &detail.command].into_iter().enumerate() {
+            let y = 131 + i as u16 * 10;
+            self.zone(8 + i, [2, y, 316, 9], line, |p| p.text(LIST_LABEL_X, y, line, p.ink, 1));
+        }
+        let mut keys = vec![("R", "Refresh"), ("Esc", "Back")];
+        if detail.can_stage { keys.insert(0, ("Enter", "Stage")); }
+        self.footer(&keys, "");
+    }
+
     fn store(&mut self, cfg: &Config, f: &Frame<'_>) {
         let view = &f.state.store.as_ref().unwrap().view;
+        if let Some(detail) = &view.details {
+            self.store_details(detail, f.store_offset);
+            return;
+        }
         self.header("Store", "");
         self.zone(11, [2, 22, 316, 10], &view.heading, |p| p.text(LIST_LABEL_X, 23, &view.heading, p.quiet, 1));
-        const TOP: u16 = 32;
-        const ROW: u16 = 25;
-        let rail = ScrollRail::new(TOP, ROW * LIST_VISIBLE as u16, view.first, view.count, LIST_VISIBLE);
+        let rail = ScrollRail::new(STORE_TOP, STORE_ROW * LIST_VISIBLE as u16, view.first, view.count, LIST_VISIBLE);
         for slot in 0..LIST_VISIBLE {
             let (label, status, selected) = view.rows.get(slot)
                 .map_or(("", "", false), |row| (row.label.as_str(), row.status.as_str(), row.selected));
-            self.list_row(slot, TOP + slot as u16 * ROW, ROW, (label, status), selected, rail);
+            let y = STORE_TOP + slot as u16 * STORE_ROW;
+            if view.catalogue {
+                let offset = if selected { f.store_offset } else { 0 };
+                self.menu_row(slot, content_row(y, STORE_ROW), selected, &format!("{offset}\n{label}"),
+                              rail, |p, color| p.store_name(y + (STORE_ROW - 14) / 2, label, offset, color));
+            } else {
+                self.list_row(slot, y, STORE_ROW, (label, status), selected, rail);
+            }
         }
-        for (i, detail) in view.detail.iter().enumerate() {
-            let y = 133 + i as u16 * 9;
-            self.zone(12 + i, [2, y, 316, 9], detail, |p| p.text(3, y, detail, p.quiet, 1));
+        if !view.catalogue {
+            for (i, detail) in view.detail.iter().enumerate() {
+                let y = 133 + i as u16 * 9;
+                self.zone(12 + i, [2, y, 316, 9], detail, |p| p.text(3, y, detail, p.quiet, 1));
+            }
         }
-        self.footer(&[(&cfg.movement(), "Move"), ("Enter", "Get"), ("R", "Refresh"), ("Esc", "Back")], "");
+        let enter = if view.catalogue { "Details" } else { "Get" };
+        self.footer(&[(&cfg.movement(), "Move"), ("Enter", enter), ("R", "Refresh"), ("Esc", "Back")], "");
     }
 
     fn terminal(&mut self, f: &Frame<'_>) {
@@ -476,6 +526,10 @@ impl Pixel {
             Screen::Home | Screen::Lock(_) => u8::from(cfg.visible),
             Screen::Apps => u8::from(cfg.grid),
             Screen::Files => u8::from(frame.files.as_ref().unwrap().body.preview()),
+            Screen::Store => {
+                let view = &frame.state.store.as_ref().unwrap().view;
+                if view.details.is_some() { 2 } else { u8::from(view.catalogue) }
+            },
             Screen::Wifi => match frame.wifi.as_ref().map(|view| view.layout) {
                 Some(crate::wifi::Layout::List { pinned, .. }) => 1 + pinned as u8,
                 Some(crate::wifi::Layout::Menu { .. }) => 3,

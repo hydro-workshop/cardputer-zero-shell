@@ -96,10 +96,21 @@ versions and malformed display frames close that pane's connection.
   character grid. Coordinates are zero-based or both `-1` for no cursor.
 
 - Store receives `V <width> <rows>` for 15–64 columns and 1–14 rows and
-  `K <u|d|e|r|b>` for movement, download, refresh and close. Frames start
-  with `S <first> <total>`, then a status line, two detail lines and selected
-  rows in the form `<0|1><label>|<status>`. Split rows at the final pipe.
-  Store can also send frames asynchronously when I/O finishes.
+  `K <u|d|e|r|b>` for movement, activation, refresh and back. Legacy
+  frames start with `S <first> <total>`, then a status line, two detail
+  lines and rows in the form `<0|1><label>|<status>`. Split legacy rows
+  at the final pipe. Store can send frames asynchronously when I/O finishes.
+- A Shell that supports Store details sends `C store-details` before its
+  first viewport. Older Store builds ignore this message and keep sending
+  legacy frames. An upgraded Store keeps sending legacy frames unless
+  it receives the capability. Its enhanced list uses `L <first> <total>`,
+  a heading, and rows in the form `<0|1><name>`. The details frame uses
+  `A <0|1>` to indicate whether staging is available, followed by the name,
+  two version lines, five description lines, a notice and the optional
+  tty2 command. Names are printable ASCII with a 32-character limit.
+  Enhanced `K e` opens details or stages an eligible package in details,
+  `K o` only opens details, and `K b` returns to the list or closes Store.
+  The Shell clips and animates the active name in its pixel renderer.
 
 New incompatible messages need a new protocol number. App version changes
 within protocol 1 should preserve these wire formats.
