@@ -8,6 +8,8 @@ mod files;
 mod state;
 mod gesture;
 mod png;
+mod wifi;
+mod network_manager;
 use state::{State, TIMEOUTS, TIMEOUT_FILES, THEMES};
 
 use status::{Status, invalid};
@@ -18,12 +20,12 @@ const COLORS: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta",
 const ITEMS: [&str; 4] = ["apps", "files", "system", "settings"];
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Screen { Home, Apps, Files, System, Settings, Lock(bool), Sleep }
+enum Screen { Home, Apps, Files, System, Settings, Wifi, Lock(bool), Sleep }
 impl Screen {
     fn parse(name: &str) -> io::Result<Self> {
         match name {
             "home" => Ok(Self::Home), "apps" => Ok(Self::Apps), "files" => Ok(Self::Files),
-            "system" => Ok(Self::System), "settings" => Ok(Self::Settings), "lock" => Ok(Self::Lock(false)),
+            "system" => Ok(Self::System), "settings" => Ok(Self::Settings), "wifi" => Ok(Self::Wifi), "lock" => Ok(Self::Lock(false)),
             _ => Err(invalid(format!("unsupported screen {name}"))),
         }
     }
@@ -174,7 +176,7 @@ struct FileView {
 }
 struct Frame<'a> {
     screen: Screen, selected: usize, status: &'a Status, clock: String, date: String,
-    lock_clock: String, lock_date: String, state: &'a State, files: Option<FileView>,
+    lock_clock: String, lock_date: String, state: &'a State, files: Option<FileView>, wifi: Option<wifi::View>,
 }
 impl<'a> Frame<'a> {
     fn new(state: &'a mut State, status: &'a Status, opts: &Options, cfg: &Config,
@@ -187,7 +189,11 @@ impl<'a> Frame<'a> {
                 preview: file.preview(), status: file.status(),
             })
         } else { None };
-        Self { screen: state.screen, selected: state.selected, status, clock, date, lock_clock, lock_date, state, files }
+        let wifi = (state.screen == Screen::Wifi && (pixels || (size.0 >= 40 && size.1 >= 14)))
+            .then(|| if pixels { state.wifi.view(51, 8) }
+                  else { state.wifi.view(size.0.min(64) - 2, size.1.min(21) - 5) });
+        Self { screen: state.screen, selected: state.selected, status, clock, date,
+               lock_clock, lock_date, state, files, wifi }
     }
 }
 fn file_keys(cfg: &Config, preview: bool) -> Vec<(String, &'static str)> {
@@ -202,11 +208,11 @@ fn file_keys(cfg: &Config, preview: bool) -> Vec<(String, &'static str)> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Key { Up, Down, Left, Right, Back, Enter, Tab, Lock, View, Signout, Other }
+enum Key { Up, Down, Left, Right, Back, Enter, Tab, Lock, View, Signout, Byte(u8), Other }
 #[derive(Default)]
 struct Input { data: Vec<u8>, deadline: Option<Instant> }
 impl Input {
-    fn read(&mut self, bytes: &[u8], cfg: &Config) -> Vec<Key> {
+    fn read(&mut self, bytes: &[u8]) -> Vec<Key> {
         self.data.extend_from_slice(bytes);
         let mut actions = Vec::new();
         let mut at = 0;
@@ -214,9 +220,8 @@ impl Input {
             let remaining = &self.data[at..];
             if remaining[0] != 27 {
                 let key = match remaining[0] {
-                    b'\r' | b'\n' => Key::Enter, b'\t' => Key::Tab, b'S' => Key::Signout,
-                    byte => cfg.keys.iter().position(|&key| key == byte).map_or(Key::Other,
-                        |i| [Key::Up, Key::Down, Key::Left, Key::Right, Key::Back, Key::Lock, Key::View][i]),
+                    b'\r' | b'\n' => Key::Enter, b'\t' => Key::Tab,
+                    byte => Key::Byte(byte),
                 };
                 actions.push(key);
                 at += 1;
@@ -236,6 +241,7 @@ impl Input {
                 at += 32;
             } else { break; }
         }
+        self.data[..at].fill(0);
         self.data.drain(..at);
         self.deadline = (!self.data.is_empty()).then(|| Instant::now() + Duration::from_millis(40));
         actions
@@ -265,7 +271,7 @@ impl Options {
         let mut opts = Self::default();
         while let Some(arg) = args.next() {
             if arg == "--help" || arg == "-h" {
-                println!("usage: cardputer-zero-ui [--config FILE] [--demo home|apps|files|system|settings|lock] [--fixture FILE] [--renderer ansi|pixel] [--snapshot PNG]");
+                println!("usage: cardputer-zero-ui [--config FILE] [--demo home|apps|files|system|settings|wifi|lock] [--fixture FILE] [--renderer ansi|pixel] [--snapshot PNG]");
                 std::process::exit(0);
             }
             let (name, value) = if let Some((name, value)) = arg.split_once('=') {
@@ -361,7 +367,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
         }
     } else { start_ansi(console, None)? };
     let directory = opts.demo.is_none().then(|| xdg("XDG_STATE_HOME", ".local/state"));
-    let mut state = State::new(&cfg, fixture, directory, managed);
+    let mut state = State::new(&cfg, fixture, directory, managed, opts.demo.is_some());
     let mut last_input = state.idle_since;
     let mut input = Input::default();
     let mut due_status = last_input;
@@ -370,7 +376,9 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
         loop {
             let active = !matches!(&display, Display::Native(backend, _) if !backend.active());
             let now = Instant::now();
-            let mut deadlines = Vec::with_capacity(4);
+            let mut deadlines = Vec::with_capacity(5);
+            state.wifi.poll();
+            if state.wifi.busy() { deadlines.push(now + Duration::from_millis(100)); }
             let signout_due = (managed && cfg.timeouts[2] != 0)
                 .then(|| state.last_session + Duration::from_secs(cfg.timeouts[2]));
             if let Some(due) = signout_due {
@@ -459,7 +467,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                         }
                     }
                 }
-                if changed_vt { input = Input::default(); continue; }
+                if changed_vt { state.wifi.conceal(); input = Input::default(); continue; }
             }
             if signout_due.is_some_and(|due| Instant::now() >= due) { return Ok(75); }
             if hold && gesture.as_mut().is_some_and(|watch| watch.ready()) && active &&
@@ -480,7 +488,9 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                 state.lock();
                 continue;
             }
-            for key in input.read(&buffer[..n], &cfg) {
+            let keys = input.read(&buffer[..n]);
+            buffer[..n].fill(0);
+            for key in keys {
                 let reset = state.interact(key, &mut cfg, size.0);
                 if state.signout { return Ok(75); }
                 if reset { input = Input::default(); break; }
@@ -509,7 +519,7 @@ fn run() -> io::Result<i32> {
     }
     if let Some(path) = &opts.snapshot {
         let mut renderer = pixel::Pixel::new(&cfg);
-        let mut state = State::new(&cfg, fixture, None, false);
+        let mut state = State::new(&cfg, fixture, None, false, true);
         let status = Status::demo();
         renderer.draw(&cfg, &Frame::new(&mut state, &status, &opts, &cfg, (64, 21), true));
         png::write(path, &renderer.data)?;
@@ -518,6 +528,11 @@ fn run() -> io::Result<i32> {
 }
 
 fn main() {
+    // These library traces can dump D-Bus method arguments, including Wi-Fi
+    // credentials. Clear them before starting any threads or calling GLib.
+    for trace in ["LIBNM_CLIENT_DEBUG", "LIBNM_CLIENT_DEBUG_FILE", "G_DBUS_DEBUG"] {
+        unsafe { env::remove_var(trace); }
+    }
     match run() {
         Ok(code) => std::process::exit(code),
         Err(error) => {

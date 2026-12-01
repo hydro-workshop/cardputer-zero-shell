@@ -10,7 +10,8 @@ The preview renders the UI's character cells at 2× using a substitute monospace
 
 Build on AArch64 Linux with Rust 1.85 or later, GNU binutils, a C linker
 driver, and Python 3 for asset generation. The installed UI and its two
-native helpers run without Python or a Rust toolchain.
+native helpers run without Python or a Rust toolchain. The UI uses Fedora's
+NetworkManager client library (libnm) and its GLib dependencies.
 
 ~~~sh
 ./extras/build.sh
@@ -56,7 +57,33 @@ Set the ANSI palette and brightness, clock format, status visibility and samplin
 
 Optional **[display] timeout_seconds** and **lock_timeout_seconds** values in the default INI, each from 0 to 3600, seed the settings before a user choice exists. Zero disables the corresponding blanking timer. Values in an explicit **--config** take precedence and the corresponding row is marked **(config)**. In that launch, edit the INI to change the fixed value. Explicit files without a timeout still use the normal per-user preference. Demo mode keeps settings in memory.
 
-The settings affect the interface. Linux Wi-Fi, console brightness and device power are controlled outside the UI. System always shows the available diagnostics. Battery percentage and charging come from Linux power-supply data, Wi-Fi comes from detected wireless interfaces with carrier, and uptime comes from Linux. Missing status values appear as **--**. Wi-Fi carrier indicates a link to an access point.
+Console brightness and device power are controlled outside the UI. System always shows the available diagnostics. Battery percentage and charging come from Linux power-supply data, Wi-Fi comes from detected wireless interfaces with carrier, and uptime comes from Linux. Missing status values appear as **--**. Wi-Fi carrier indicates a link to an access point.
+
+## Connect to Wi-Fi
+
+Open **Settings → Wi-Fi**. Use **F/X** or the arrow keys to move, **Enter**
+to select, **Tab** to scan again and **Esc** to go back. The list shows the
+active network, signal strength, and whether a compatible profile is saved.
+With several adapters, the UI prefers the one already connected to Wi-Fi.
+
+New visible open and WPA-Personal networks are supported, including WPA3-SAE.
+For a new protected network, type the password using printable ASCII. Use
+Backspace to edit it and
+press **Enter** to connect. While typing, letter shortcuts enter text and
+**Esc** cancels. After a failed connection, **Enter** retries and **Esc**
+returns to the list. Once submitted, activation runs in the background and
+can take about a minute. For a failed saved profile, update any missing or
+outdated credentials using Fedora's NetworkManager tools. An existing
+compatible profile can also connect to a network that needs more advanced
+configuration. Hidden networks and creating enterprise profiles are outside
+this screen's scope.
+
+NetworkManager applies the signed-in user's existing polkit permissions.
+The UI masks the password and passes it to NetworkManager without putting
+it in process arguments or writing it to disk. NetworkManager saves new
+per-user profiles after successful activation when permitted. If saving fails, the
+screen reports a session-only connection. `--demo wifi` and Wi-Fi reached
+from Settings in any demo use simulated networks.
 
 ## Built-in keyboard hold-to-lock
 
@@ -84,7 +111,7 @@ Create a native preview with the same executable.
 ./prototype/rust-home/build/cardputer-zero-ui-rust --demo home --snapshot ./home.png
 ~~~
 
-Use lock, settings, apps, files or system for a different screen. The
+Use lock, settings, wifi, apps, files or system for a different screen. The
 [pixel preview](extras/pixel-preview.png) shows the existing layout. The
 AArch64 rasterizer is linked into the UI. There are no desktop, SDL, or browser
 dependencies.

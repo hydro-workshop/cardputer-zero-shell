@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import select
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -117,13 +118,102 @@ def assert_damage(pty, count):
     assert len(data) == 8 and struct.unpack("<Q", data)[0] == count, data
 
 
+def verify_wifi(rust, fixture_binary, work):
+    # Any attempt by demo or snapshot to reach the system bus would hit this
+    # listener instead of the host's real NetworkManager.
+    with socket.socket(socket.AF_UNIX) as bus:
+        path = work / "wifi-test-bus"
+        bus.bind(str(path))
+        bus.listen()
+        env = {"DBUS_SYSTEM_BUS_ADDRESS": f"unix:path={path}"}
+        for geometry in ((64, 21), (63, 20), (40, 14)):
+            with Pty([rust, "--demo", "settings", "--renderer", "ansi"],
+                     work, size=geometry, env_extra=env) as ui:
+                assert b"Wi-Fi" in ui.until(b"Change")
+                ui.send(b"f\r")
+                initial = ui.until(b"Back")
+                assert b"Guest: Loft" in initial and b"Workshop" in initial
+                assert b"Saved network" in initial and b"Other" in initial
+                ui.send(b"x\r")
+                ui.until(b"Wi-Fi password")
+                ui.send(b"a")
+                ui.until(b"*")
+                ui.send(b"\r")
+                ui.until(b"Use 8-63 characters")
+                ui.send(b"\x1b")
+                ui.until(b"Workshop")
+                secret = b"fxzcblvS:pw"
+                ui.send(b"\r" + secret + b"\x7f")
+                masked = ui.until(b"*" * (len(secret) - 1))
+                assert secret not in masked
+                ui.send(b"\r")
+                assert secret not in ui.until(b"Connection failed")
+                ui.send(b"\r" + secret + b"\r")
+                assert secret not in ui.until(b"Connected")
+                ui.send(b"\t")
+                ui.until(b"Guest: Loft")
+                ui.send(b"\r")
+                ui.until(b"Connected")
+                ui.send(b"xxx")
+                ui.until(b"Saved network")
+                ui.send(b"\r")
+                ui.until(b"Connected")
+                ui.send(b"\x1b")
+                ui.until(b"Networks")
+
+        snapshot = work / "wifi.png"
+        subprocess.run([rust, "--demo", "wifi", "--snapshot", snapshot], check=True,
+                       env=dict(os.environ, **env))
+        initial = png_rgb(snapshot)
+        frame = work / "wifi-live.png"
+        masked_frames = []
+        for secret in (b"fxzcblvS:pw", b"another-key"):
+            with Pty(memory_argv(fixture_binary, True, ["--demo", "settings"]), work,
+                     pixels=True, env_extra=dict(env, CZ_TEST_MEMORY_IMAGE=str(frame))) as ui:
+                assert_damage(ui, 108_800)
+                ui.send(b"f\r")
+                assert_damage(ui, 108_800)
+                assert png_rgb(frame) == initial
+                ui.send(b"x\r")
+                ui.receive()
+                empty = png_rgb(frame)
+                ui.send(secret)
+                ui.receive()
+                masked = png_rgb(frame)
+                assert masked != empty
+                masked_frames.append(masked)
+                ui.send(b"\x1b")
+                ui.receive()
+                assert png_rgb(frame) != masked
+        assert masked_frames[0] == masked_frames[1]
+        assert not select.select([bus], [], [], 0)[0], "demo or snapshot attempted NetworkManager access"
+
+    prefs = work / "cardputer-zero-ui"
+    assert not prefs.exists()
+    # Exercise the real worker's unavailable-service path without access to the
+    # host bus. The PTY remains usable and Back returns from the Wi-Fi screen.
+    config = work / "start-settings.ini"
+    config.write_text("[navigation]\nstart_screen=settings\n")
+    library_trace = work / "client.trace"
+    env = {"DBUS_SYSTEM_BUS_ADDRESS": f"unix:path={work / 'missing-bus'}",
+           "LIBNM_CLIENT_DEBUG": "TRACE", "LIBNM_CLIENT_DEBUG_FILE": str(library_trace),
+           "G_DBUS_DEBUG": "all"}
+    with Pty([rust, "--config", str(config), "--renderer", "ansi"], work, env_extra=env) as ui:
+        ui.until(b"Networks")
+        ui.send(b"f\r")
+        output = ui.until(b"NetworkManager unavailable")
+        ui.send(b"\x1b")
+        output += ui.until(b"Networks")
+    assert not library_trace.exists() and b"GDBus-debug" not in output
+
+
 def verify(baseline, rust, fixture_binary, work):
     original = work / "baseline.png"
     native = work / "candidate.png"
     config = work / "custom.ini"
     config.write_text("[display]\nforeground=cyan\nclock=12h\nbright=off\n"
                       "[navigation]\ndefault_item=files\n[labels]\napps=Applications\n")
-    rg = ["home", "apps", "system", "settings", "lock", "files"]
+    rg = ["home", "apps", "system", "lock", "files"]
     home = work / "fixture-home"
     home.mkdir()
     (home / "docs").mkdir()
@@ -140,8 +230,7 @@ def verify(baseline, rust, fixture_binary, work):
     fixture = HERE.parents[1] / "tests/apps.txt"
     for size in ((64, 21), (63, 20), (40, 14)):
         for args in (["--demo", "home"], ["--demo", "apps", "--fixture", str(fixture)],
-                     ["--demo", "files"], ["--demo", "system"], ["--demo", "lock"],
-                     ["--demo", "settings"]):
+                     ["--demo", "files"], ["--demo", "system"], ["--demo", "lock"]):
             frames = []
             for entry in (baseline, rust):
                 with Pty([entry, *args, "--renderer", "ansi"], work, size=size,
@@ -167,23 +256,29 @@ def verify(baseline, rust, fixture_binary, work):
             pty.send(b"?")
             assert pty.drain() == b""
 
-    # Compare every interactive framebuffer after layout, preview and lock changes.
-    def transitions(entry, is_rust):
+    # Compare unchanged screens against the historical baseline. The new
+    # Settings layout still has to render changes to selection and theme.
+    unchanged = (None, b"\r", b"v", b"\r", b"c", b"c", b"l", b"\t", b"\r", b"z", b"z", b"b", b"b", b"f")
+    settings = (b"\r", b"xxxx", b"c")
+
+    def transitions(entry, is_rust, keys):
         frame = work / "live.png"
         images = []
         with Pty(memory_argv(entry, is_rust, ["--demo", "home"]), work, pixels=True,
                  env_extra={"HOME": str(home), "CZ_TEST_MEMORY_IMAGE": str(frame)}) as pty:
-            for key in (None, b"\r", b"v", b"\r", b"c", b"c", b"l", b"\t", b"\r", b"z", b"z", b"b", b"b", b"f", b"\r", b"xxxx", b"c"):
+            for key in keys:
                 if key is not None:
                     pty.send(key)
                 report = pty.receive()
                 assert len(report) == 8, report
                 images.append((report, png_rgb(frame)))
         return images
-    before = transitions(baseline, False)
-    after = transitions(fixture_binary, True)
-    for index, (left, right) in enumerate(zip(before, after, strict=True)):
+    before = transitions(baseline, False, unchanged)
+    after = transitions(fixture_binary, True, unchanged + settings)
+    for index, (left, right) in enumerate(zip(before, after[:len(unchanged)], strict=True)):
         assert left == right, f"pixel or damage mismatch after transition {index}"
+    for i in range(len(unchanged), len(after)):
+        assert after[i - 1][1] != after[i][1], f"Settings failed to redraw after transition {i}"
 
 
     # Round-trip saved settings through both real entry points in the same XDG state.
@@ -232,5 +327,9 @@ def verify(baseline, rust, fixture_binary, work):
 if __name__ == "__main__":
     baseline, rust, fixture_binary = (Path(arg).resolve() for arg in sys.argv[1:])
     with tempfile.TemporaryDirectory(dir=HERE) as scratch:
-        verify(baseline, rust, fixture_binary, Path(scratch))
-    print("PNG pixel parity on all six screens, ANSI parity at three geometries, interactive pixel/damage parity, fallback and preference round-trip passed")
+        work = Path(scratch)
+        wifi_work = work / "wifi"
+        wifi_work.mkdir()
+        verify_wifi(rust, fixture_binary, wifi_work)
+        verify(baseline, rust, fixture_binary, work)
+    print("Wi-Fi fixtures and isolation, pixel and ANSI parity on unchanged screens, fallback and preference round-trip passed")

@@ -223,7 +223,8 @@ impl Pixel {
     fn settings(&mut self, cfg: &Config, f: &Frame<'_>) {
         self.header(&cfg.labels[3], "");
         let values = f.state.values(cfg);
-        let height = 119 / values.len() as u16;
+        let count = values.len();
+        let height = 119 / count as u16;
         for (i, (label, value)) in values.into_iter().enumerate() {
             let y = 24 + i as u16 * height;
             let selected = f.state.settings == i;
@@ -235,7 +236,25 @@ impl Pixel {
         }
         let notice = &f.state.notice;
         self.zone(10, [2, 143, 316, 8], notice, |p| p.text(3, 144, notice, p.ink, 1));
-        self.footer(&[(&cfg.movement(), "Move"), ("Enter", "Change"), ("Esc", "Back")], "");
+        let action = if f.state.settings + 1 == count { "Open" } else { "Change" };
+        self.footer(&[(&cfg.movement(), "Move"), ("Enter", action), ("Esc", "Back")], "");
+    }
+    fn wifi(&mut self, cfg: &Config, f: &Frame<'_>) {
+        self.header("Wi-Fi", "");
+        let Some(view) = &f.wifi else { return; };
+        for i in 0..8 {
+            let (label, selected) = view.rows.get(i).map_or(("", false), |(label, selected)| (label.as_str(), *selected));
+            let y = 24 + i as u16 * 14;
+            self.zone(i, [2, y, 316, 14], &format!("{selected}\n{label}"), |p| {
+                if selected { p.rect(2, y, 316, 12, p.accent); }
+                p.text(5, y + 3, label, if selected { p.bg } else { p.ink }, 1);
+            });
+        }
+        self.zone(10, [2, 143, 316, 8], view.notice, |p| p.text(3, 144, view.notice, p.ink, 1));
+        let movement = cfg.movement();
+        let mut keys: Vec<(&str, &str)> = view.actions.iter().copied().collect();
+        if view.movement { keys.insert(0, (&movement, "Move")); }
+        self.footer(&keys, "");
     }
     fn lock(&mut self, cfg: &Config, f: &Frame<'_>, armed: bool) {
         self.header("Locked", "");
@@ -269,6 +288,7 @@ impl Pixel {
             Screen::Files => self.files(cfg, frame),
             Screen::System => self.system(cfg, frame),
             Screen::Settings => self.settings(cfg, frame),
+            Screen::Wifi => self.wifi(cfg, frame),
             Screen::Lock(armed) => self.lock(cfg, frame, armed),
             Screen::Sleep => {}
         }

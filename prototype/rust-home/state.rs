@@ -1,4 +1,4 @@
-use crate::{Config, Key, Screen, files::Files};
+use crate::{Config, Key, Screen, files::Files, wifi::Wifi};
 use std::{fs::{self, DirBuilder, File, OpenOptions}, io::{self, Write}, os::unix::fs::{DirBuilderExt, OpenOptionsExt},
           path::{Path, PathBuf}, time::Instant};
 
@@ -29,22 +29,36 @@ pub struct State {
     pub confirm: bool,
     pub signout: bool,
     pub files: Option<Files>,
+    pub wifi: Wifi,
     files_origin: Screen,
     directory: Option<PathBuf>,
 }
 
 impl State {
-    pub fn new(cfg: &Config, fixture: Vec<String>, directory: Option<PathBuf>, managed: bool) -> Self {
+    pub fn new(cfg: &Config, fixture: Vec<String>, directory: Option<PathBuf>, managed: bool, demo: bool) -> Self {
         let installed = fixture.is_empty();
         let now = Instant::now();
+        let mut wifi = Wifi::new(demo);
+        if cfg.start == Screen::Wifi { wifi.scan(); }
         Self { screen: cfg.start, return_to: Screen::Home, selected: cfg.selected, idle_since: now,
                last_session: now, managed, apps: if installed { vec![cfg.labels[1].clone()] } else { fixture },
                installed, app: 0, settings: 0, notice: String::new(), confirm: false, signout: false,
                files: if cfg.start == Screen::Files { Some(Files::open()) } else { None },
-               files_origin: Screen::Apps, directory }
+               files_origin: Screen::Apps, directory, wifi }
     }
 
     pub fn interact(&mut self, key: Key, cfg: &mut Config, width: usize) -> bool {
+        if self.screen == Screen::Wifi && self.wifi.typing() {
+            self.last_session = Instant::now();
+            self.wifi.interact(key);
+            return false;
+        }
+        let key = match key {
+            Key::Byte(b'S') => Key::Signout,
+            Key::Byte(byte) => cfg.keys.iter().position(|&key| key == byte).map_or(Key::Other,
+                |i| [Key::Up, Key::Down, Key::Left, Key::Right, Key::Back, Key::Lock, Key::View][i]),
+            key => key,
+        };
         if let Screen::Lock(armed) = self.screen {
             if self.confirm {
                 self.confirm = false;
@@ -72,6 +86,10 @@ impl State {
             }
             return false;
         }
+        if self.screen == Screen::Wifi {
+            if !self.wifi.interact(key) { self.screen = Screen::Settings; }
+            return false;
+        }
         if key == Key::Back { self.screen = Screen::Home; return false; }
         let mut step = delta(key);
         match self.screen {
@@ -94,8 +112,16 @@ impl State {
                 }
             }
             Screen::Settings => {
-                self.settings = cycle(self.settings, step, self.settings_len());
-                if matches!(key, Key::Enter | Key::Left | Key::Right) { self.edit(cfg, self.settings, key); }
+                let count = self.preference_count();
+                self.settings = cycle(self.settings, step, count + 1);
+                if self.settings == count {
+                    if matches!(key, Key::Enter | Key::Right) {
+                        self.screen = Screen::Wifi;
+                        self.wifi.scan();
+                    }
+                } else if matches!(key, Key::Enter | Key::Left | Key::Right) {
+                    self.edit(cfg, self.settings, key);
+                }
             }
             _ => {}
         }
@@ -109,6 +135,7 @@ impl State {
     }
 
     pub fn lock(&mut self) {
+        self.wifi.conceal();
         if !matches!(self.screen, Screen::Lock(_) | Screen::Sleep) { self.return_to = self.screen; }
         self.screen = Screen::Lock(false);
         self.confirm = false;
@@ -125,14 +152,14 @@ impl State {
         else if self.screen == Screen::Lock(true) { "Enter to resume" } else { "Tab then Enter" }
     }
 
-    fn settings_len(&self) -> usize { if self.managed { 8 } else { 7 } }
+    fn preference_count(&self) -> usize { if self.managed { 8 } else { 7 } }
     pub fn values(&self, cfg: &Config) -> Vec<(&'static str, String)> {
         let mut values = vec![
             if cfg.grid { "Grid" } else { "List" }.into(),
             if cfg.twelve { "12h" } else { "24h" }.into(),
             on(cfg.visible).into(), on(cfg.bright).into(), THEMES[cfg.theme].into(),
         ];
-        for i in 0..self.settings_len() - 5 {
+        for i in 0..self.preference_count() - 5 {
             let seconds = cfg.timeouts[i];
             let mut value = if seconds == 0 { "Off".into() }
                 else if i == 2 && seconds % 60 == 0 { format!("{} min", seconds / 60) }
@@ -140,7 +167,7 @@ impl State {
             if cfg.fixed[i] { value.push_str(" (config)"); }
             values.push(value);
         }
-        SETTINGS.into_iter().zip(values).collect()
+        SETTINGS.into_iter().zip(values).chain([("Wi-Fi", "Networks".into())]).collect()
     }
 
     fn edit(&mut self, cfg: &mut Config, item: usize, key: Key) {

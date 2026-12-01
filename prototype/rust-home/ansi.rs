@@ -164,7 +164,21 @@ impl Canvas {
             self.right(y, &format!("[ {value} ]"), if selected { SELECTED } else { BASE });
         }
         if !state.notice.is_empty() { self.text(0, self.h - 3, &state.notice, BASE); }
-        self.footer(&[(&cfg.movement(), "Move"), ("Enter", "Change"), ("Esc", "Back")]);
+        let action = if state.settings + 1 == len { "Open" } else { "Change" };
+        self.footer(&[(&cfg.movement(), "Move"), ("Enter", action), ("Esc", "Back")]);
+    }
+    fn wifi(&mut self, cfg: &Config, f: &Frame<'_>) {
+        self.header("Wi-Fi", "");
+        let Some(view) = &f.wifi else { return; };
+        for (i, (label, selected)) in view.rows.iter().enumerate() {
+            let row = format!("{}{label}", if *selected { "> " } else { "  " });
+            self.padded(0, i + 2, self.w, &row, if *selected { SELECTED } else { BASE });
+        }
+        self.text(0, self.h - 3, view.notice, BASE);
+        let movement = cfg.movement();
+        let mut keys: Vec<(&str, &str)> = view.actions.iter().copied().collect();
+        if view.movement { keys.insert(0, (&movement, "Move")); }
+        self.footer(&keys);
     }
     fn lock(&mut self, cfg: &Config, f: &Frame<'_>, armed: bool) {
         self.text(0, 0, "[ LOCKED ]", SELECTED);
@@ -234,6 +248,7 @@ impl Ansi {
                 Screen::Files => c.files(cfg, f),
                 Screen::System => c.system(cfg, f),
                 Screen::Settings => c.settings(cfg, f),
+                Screen::Wifi => c.wifi(cfg, f),
                 Screen::Lock(armed) => c.lock(cfg, f, armed),
                 Screen::Sleep => unreachable!(),
             }

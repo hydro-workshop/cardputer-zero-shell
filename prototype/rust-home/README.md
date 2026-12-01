@@ -17,6 +17,7 @@ with archived Python at **b4a1ac8**.
 | Files | PTY navigation, controls, special entries, empty states and return to launcher. Pixel comparison for directories and preview. Regular files are pinned and checked before reading. |
 | System | Battery, Wi-Fi and uptime layouts compared on ANSI and pixels. |
 | Settings | Both renderers, theme switching, restart using existing XDG state files, and explicit-config overrides. |
+| Wi-Fi | ANSI and pixel entry-point fixtures cover selection, masking, retry and cancel. An isolated bus checks demo and snapshot isolation. |
 | Lock and sleep | PTY blanking, wake-key consumption, Tab then Enter, wrong keys and restoring the previous page. Pixel comparison for visible lock and return. |
 | Built-in Tab hold | Inotify with a trusted disposable marker in a managed fixture. The release uses the fixed root-owned directory. Physical keyboard service remains a handheld check. |
 | Managed sign-out and login | Existing profile exercised in a disposable tty fixture including confirmation, timeout and status 75. Standalone sessions use the privacy lock. Production profile and getty are unchanged. Actual PAM and enrollment were not run. |
@@ -87,6 +88,10 @@ tty1 → tty2 → tty1 with live DRM and, if exposed, verified fbdev. Confirm AN
 fallback on capability failure and text restoration on signal and confirmed
 sign-out. Test the built-in hold gesture and a subsequent stock Fedora login.
 Use matched status conditions, brightness and inputs for the comparison.
+Under a signed-in account, test scanning, joining open and WPA-Personal
+networks, retrying an incorrect password, and reconnecting with a saved
+profile in both renderers. Confirm NetworkManager saves a new per-user
+profile and the same account can use it after restarting the UI.
 
 For optional read-only SPI evidence, verify the DRM device resolves to
 `/sys/bus/spi/devices/spi0.0`, its driver module is
