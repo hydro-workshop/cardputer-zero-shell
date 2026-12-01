@@ -1,9 +1,8 @@
-use crate::pixel::{W, H, rgb888};
-use std::{fs::OpenOptions, io::{self, Write}, os::unix::fs::OpenOptionsExt, path::Path};
+use crate::{linux::{O_PATH, O_NOFOLLOW, O_NONBLOCK}, pixel::{W, H, rgb888}};
+use std::{fs::{File, OpenOptions}, io::{self, Write}, os::fd::AsRawFd, os::unix::fs::OpenOptionsExt, path::Path};
 
 pub fn write(path: &Path, pixels: &[u16]) -> io::Result<()> {
-    let mut out = OpenOptions::new().write(true).create(true).custom_flags(0x20800).mode(0o644).open(path)?;
-    if !out.metadata()?.is_file() { return Err(io::Error::other("snapshot output must be a regular file")); }
+    let mut out = open_output(path)?;
     out.set_len(0)?;
     let mut raw = Vec::with_capacity(H * (1 + W * 3));
     for row in pixels.chunks(W) {
@@ -29,6 +28,22 @@ pub fn write(path: &Path, pixels: &[u16]) -> io::Result<()> {
     chunk(&mut out, b"IHDR", &header)?;
     chunk(&mut out, b"IDAT", &zlib)?;
     chunk(&mut out, b"IEND", &[])
+}
+
+fn open_output(path: &Path) -> io::Result<File> {
+    match OpenOptions::new().read(true).custom_flags(O_PATH | O_NOFOLLOW).open(path) {
+        Ok(pinned) => {
+            if !pinned.metadata()?.is_file() {
+                return Err(io::Error::other("snapshot output must be a regular file"));
+            }
+            OpenOptions::new().write(true).custom_flags(O_NONBLOCK)
+                .open(format!("/proc/self/fd/{}", pinned.as_raw_fd()))
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            OpenOptions::new().write(true).create_new(true).mode(0o644).open(path)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 fn chunk(out: &mut impl Write, name: &[u8; 4], data: &[u8]) -> io::Result<()> {

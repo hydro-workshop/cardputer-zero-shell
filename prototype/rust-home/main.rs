@@ -11,7 +11,7 @@ mod png;
 use state::{State, TIMEOUTS, TIMEOUT_FILES, THEMES};
 
 use status::{Status, invalid};
-use std::{env, fs, io::{self, IsTerminal, Write}, os::fd::FromRawFd, path::{Path, PathBuf},
+use std::{env, fs, io::{self, IsTerminal, Write}, path::{Path, PathBuf},
           time::{Duration, Instant}};
 
 const COLORS: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
@@ -138,8 +138,11 @@ impl Config {
                 _ => return Err(invalid(format!("unknown config option {section}.{name}"))),
             }
         }
-        if cfg.fg == cfg.bg || cfg.keys.iter().enumerate().any(|(i, k)| cfg.keys[..i].contains(k)) {
-            return Err(invalid("foreground/background and input bindings must be distinct"));
+        if cfg.fg == cfg.bg {
+            return Err(invalid("display.foreground and background must differ"));
+        }
+        if cfg.keys.iter().enumerate().any(|(i, k)| cfg.keys[..i].contains(k)) {
+            return Err(invalid("keys must be distinct lowercase ASCII letters"));
         }
         cfg.base = (cfg.fg, cfg.bg);
         if !demo {
@@ -265,8 +268,13 @@ impl Options {
                 println!("usage: cardputer-zero-ui [--config FILE] [--demo home|apps|files|system|settings|lock] [--fixture FILE] [--renderer ansi|pixel] [--snapshot PNG]");
                 std::process::exit(0);
             }
-            let value = args.next().ok_or_else(|| invalid(format!("missing value for {arg}")))?;
-            match arg.as_str() {
+            let (name, value) = if let Some((name, value)) = arg.split_once('=') {
+                (name, value.to_owned())
+            } else {
+                let value = args.next().ok_or_else(|| invalid(format!("missing value for {arg}")))?;
+                (arg.as_str(), value)
+            };
+            match name {
                 "--config" => opts.config = Some(value.into()),
                 "--demo" => opts.demo = Some(Screen::parse(&value)?),
                 "--fixture" => opts.fixture = Some(value.into()),
@@ -334,7 +342,7 @@ fn start_ansi(linux: bool, error: Option<&io::Error>) -> io::Result<Display> {
 fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<i32> {
     let term = env::var("TERM").unwrap_or_default();
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() || term.is_empty() || term == "dumb" {
-        return Err(invalid("requires an interactive ANSI terminal"));
+        return Err(invalid("an interactive ANSI terminal is required"));
     }
     let console = term == "linux";
     let local = opts.demo.is_none() && linux::tty1(0) && linux::tty1(1);
@@ -343,7 +351,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
     let signals = linux::Signals::open()?;
     let _terminal = linux::Terminal::enter(managed)?;
     let mut display = if let Some(fd) = opts.memory_fd {
-        let output = unsafe { fs::File::from_raw_fd(fd) };
+        let output = linux::duplicate(fd)?;
         Display::Memory(output, vec![0; pixel::W * pixel::H * 2], pixel::Pixel::new(&cfg))
     } else if opts.pixels.unwrap_or(cfg.pixel) {
         match Native::open(console && managed) {

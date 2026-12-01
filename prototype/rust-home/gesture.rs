@@ -18,10 +18,10 @@ impl GestureWatch {
         };
         #[cfg(not(cz_test))]
         let (path, owner) = (PathBuf::from("/run/cardputer-gestures"), 0);
-        let directory = OpenOptions::new().read(true).custom_flags(0x30000).open(path)?;
+        let directory = OpenOptions::new().read(true).custom_flags(linux::O_DIRECTORY | linux::O_NOFOLLOW).open(path)?;
         let meta = directory.metadata()?;
         if !meta.is_dir() || !trusted(&meta, owner) { return Err(io::Error::other("untrusted gesture directory")); }
-        let fd = unsafe { inotify_init1(0x80800) };
+        let fd = unsafe { inotify_init1(linux::O_NONBLOCK | linux::O_CLOEXEC) };
         linux::checked(fd)?;
         let watch = unsafe { File::from_raw_fd(fd) };
         let path = CString::new(format!("/proc/self/fd/{}", directory.as_raw_fd())).unwrap();
@@ -50,7 +50,7 @@ impl GestureWatch {
             // Pin and inspect the marker before opening it for reading.
             let directory = self.directory.as_raw_fd();
             if !trusted(&self.directory.metadata()?, self.owner) { return Ok(None); }
-            let fd = unsafe { linux::openat(directory, c"tab-hold".as_ptr(), 0x2a0000) };
+            let fd = unsafe { linux::openat(directory, c"tab-hold".as_ptr(), linux::O_PATH | linux::O_NOFOLLOW | linux::O_CLOEXEC) };
             linux::checked(fd)?;
             let marker = unsafe { File::from_raw_fd(fd) };
             let meta = marker.metadata()?;
@@ -58,7 +58,7 @@ impl GestureWatch {
                 return Ok(None);
             }
             let mut data = String::new();
-            OpenOptions::new().read(true).custom_flags(0x800).open(format!("/proc/self/fd/{fd}"))?
+            OpenOptions::new().read(true).custom_flags(linux::O_NONBLOCK).open(format!("/proc/self/fd/{fd}"))?
                 .take(22).read_to_string(&mut data)?;
             Ok(data.strip_suffix('\n').filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|s| s.parse().ok()))

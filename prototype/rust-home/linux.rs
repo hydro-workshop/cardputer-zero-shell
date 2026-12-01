@@ -5,6 +5,13 @@ pub const RELEASE: u8 = 10;
 pub const ACQUIRE: u8 = 12;
 pub const RESIZE: u8 = 28;
 
+// AArch64 Linux uses the asm-generic flag values with arm64 overrides.
+pub const O_NONBLOCK: i32 = 0x800;
+pub const O_DIRECTORY: i32 = 0x4000;
+pub const O_NOFOLLOW: i32 = 0x8000;
+pub const O_CLOEXEC: i32 = 0x80000;
+pub const O_PATH: i32 = 0x200000;
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Termios {
@@ -20,6 +27,7 @@ struct Tm { fields: [i32; 9], offset: c_long, zone: *const c_char }
 
 unsafe extern "C" {
     pub fn ioctl(fd: i32, request: c_ulong, ...) -> i32;
+    fn fcntl(fd: i32, command: i32, ...) -> i32;
     pub fn openat(fd: i32, name: *const c_char, flags: i32, ...) -> i32;
     pub fn getuid() -> u32;
     pub fn geteuid() -> u32;
@@ -44,6 +52,11 @@ unsafe extern "C" {
 
 pub fn checked(result: i32) -> io::Result<()> {
     if result < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+pub fn duplicate(fd: i32) -> io::Result<std::fs::File> {
+    let copy = unsafe { fcntl(fd, 1030, 3_i32) }; // F_DUPFD_CLOEXEC
+    checked(copy)?;
+    Ok(unsafe { std::fs::File::from_raw_fd(copy) })
 }
 pub fn update<T>(fd: i32, request: c_ulong, value: &mut T) -> io::Result<()> {
     checked(unsafe { ioctl(fd, request, value as *mut T) })
@@ -100,7 +113,7 @@ pub struct Signals { input: OwnedFd, _output: OwnedFd, handlers: Vec<(i32, usize
 impl Signals {
     pub fn open() -> io::Result<Self> {
         let mut pipe = [-1; 2];
-        checked(unsafe { pipe2(pipe.as_mut_ptr(), 0x80800) })?; // NONBLOCK | CLOEXEC
+        checked(unsafe { pipe2(pipe.as_mut_ptr(), O_NONBLOCK | O_CLOEXEC) })?; // NONBLOCK | CLOEXEC
         let mut signals = Self { input: unsafe { OwnedFd::from_raw_fd(pipe[0]) },
                                  _output: unsafe { OwnedFd::from_raw_fd(pipe[1]) }, handlers: Vec::new() };
         SIGNAL_OUT.store(pipe[1], Ordering::Relaxed);

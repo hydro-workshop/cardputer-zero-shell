@@ -243,7 +243,7 @@ struct Scanout {
 impl Scanout {
     fn open(number: u32) -> io::Result<Self> {
         let drm = Drm::open()?;
-        let file = OpenOptions::new().read(true).write(true).custom_flags(0x20000)
+        let file = OpenOptions::new().read(true).write(true).custom_flags(linux::O_NOFOLLOW)
             .open(format!("/dev/dri/card{number}"))?; // O_NOFOLLOW
         let info = file.metadata()?;
         if !info.file_type().is_char_device() || info.rdev() != (226 << 8) | u64::from(number)

@@ -1,14 +1,9 @@
-use crate::{Key, linux};
+use crate::{Key, linux::{self, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_PATH}};
 use std::{ffi::{CString, OsStr, OsString}, fs::{self, File, OpenOptions},
           io::{self, Read}, os::{fd::{AsRawFd, FromRawFd}, unix::{ffi::OsStrExt, fs::OpenOptionsExt}},
           path::{Path, PathBuf}};
 
 const LIMIT: usize = 16 * 1024;
-const NONBLOCK: i32 = 0x800;
-const NOFOLLOW: i32 = 0x20000;
-const DIRECTORY: i32 = 0x10000;
-const PATH_ONLY: i32 = 0x200000;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind { Directory, File, Other }
 
@@ -39,7 +34,7 @@ impl Files {
         let path = crate::home_dir();
         let mut state = Self { path, dir: None, entries: Vec::new(), index: 0, line: 0,
             preview: None, wrapped: Vec::new(), width: 0, message: "", directory_message: "" };
-        match OpenOptions::new().read(true).custom_flags(DIRECTORY).open(&state.path) {
+        match OpenOptions::new().read(true).custom_flags(O_DIRECTORY).open(&state.path) {
             Ok(dir) => state.scan(dir, None),
             Err(_) => state.message = "Cannot read home directory",
         }
@@ -85,7 +80,7 @@ impl Files {
 
     fn directory(&mut self, name: &OsStr) {
         let Some(dir) = &self.dir else { return; };
-        match open_at(dir, name, DIRECTORY | NOFOLLOW) {
+        match open_at(dir, name, O_DIRECTORY | O_NOFOLLOW) {
             Ok(fd) => {
                 let old = if name == ".." { self.path.file_name().map(OsStr::to_owned) } else { None };
                 self.scan(fd, old);
@@ -104,10 +99,10 @@ impl Files {
         let result = (|| -> io::Result<Option<Vec<u8>>> {
             let Some(dir) = &self.dir else { return Ok(None); };
             // Pin the inode first. Opening its procfd is permitted only after checking its type.
-            let pinned = open_at(dir, &name, PATH_ONLY | NOFOLLOW)?;
+            let pinned = open_at(dir, &name, O_PATH | O_NOFOLLOW)?;
             if !pinned.metadata()?.is_file() { return Ok(None); }
             let mut bytes = Vec::new();
-            OpenOptions::new().read(true).custom_flags(NONBLOCK).open(fd_path(&pinned))?
+            OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(fd_path(&pinned))?
                 .take((LIMIT + 1) as u64).read_to_end(&mut bytes)?;
             Ok(Some(bytes))
         })();
@@ -214,7 +209,7 @@ impl Files {
 fn fd_path(file: &File) -> PathBuf { PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd())) }
 fn open_at(dir: &File, name: &OsStr, flags: i32) -> io::Result<File> {
     let name = CString::new(name.as_bytes()).map_err(io::Error::other)?;
-    let fd = unsafe { linux::openat(dir.as_raw_fd(), name.as_ptr(), flags | 0x80000) };
+    let fd = unsafe { linux::openat(dir.as_raw_fd(), name.as_ptr(), flags | linux::O_CLOEXEC) };
     linux::checked(fd)?;
     Ok(unsafe { File::from_raw_fd(fd) })
 }

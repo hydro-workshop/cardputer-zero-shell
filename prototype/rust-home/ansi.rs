@@ -137,7 +137,7 @@ impl Canvas {
                             self.padded(2 + cell * (width + 1), row, width,
                                 if active { "" } else { "..." }, if active { SELECTED } else { DIM });
                         }
-                        self.text(2 + count * (width + 1), row, "]", DIM);
+                        self.text(1 + count * (width + 1), row, "]", DIM);
                     }
                 } else { self.text(1, y + 1, "[ -- ]", DIM); }
             }
