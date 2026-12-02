@@ -30,6 +30,7 @@ mkdir -- "$package"
 cp -- VERSION README.md UPDATES.md "$package"
 install -D -m 755 integration/cardputer-console-keys "$package/integration/cardputer-console-keys"
 install -D -m 644 docs/tab-countdown.md "$package/docs/tab-countdown.md"
+install -D -m 644 prototype/rust-home/assets/Fieldnotes-font-LICENSE.txt "$package/docs/Fieldnotes-font-LICENSE.txt"
 install -m 755 integration/cardputer-console-keys "$out/cardputer-console-keys"
 install -m 644 docs/tab-countdown.md "$out/tab-countdown.md"
 if [ -f bin/cardputer-zero-ui-app ]; then

@@ -29,14 +29,14 @@ with tempfile.TemporaryDirectory() as d:
         for button, focus in buttons.items():
             ui.send(button)
             copied, screen = frame(ui)
-            assert copied == 15680, (button, copied)
-            assert home[:121*960] == screen[:121*960]
-            background = sample(screen, ((focus+1)%4)*80+10,125)
-            assert [sample(screen, i*80+10,125) != background for i in range(4)] == [i==focus for i in range(4)]
+            assert copied == 20160, (button, copied)
+            assert all(home[y*960:y*960+194*3] == screen[y*960:y*960+194*3] for y in range(170))
+            background = sample(screen, 300, 10+((focus+1)%4)*40)
+            assert [sample(screen, 300, 10+i*40) != background for i in range(4)] == [i==focus for i in range(4)]
         ui.send(b"\r")
         _, apps = frame(ui)
         assert apps[:121*960] != home[:121*960]
         ui.send(b"b")
         _, restored = frame(ui)
         assert restored == home
-print("Horizon Dock layout, status visibility, directional movement, damage and app return passed")
+print("Fieldnotes dark/light layout, status visibility, directional movement, damage and app return passed")

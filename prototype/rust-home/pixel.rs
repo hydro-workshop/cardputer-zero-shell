@@ -1,7 +1,7 @@
 use crate::{Config, Frame, Screen, store::Store};
 use std::time::Instant;
-#[path = "horizon.rs"]
-mod horizon;
+#[path = "fieldnotes.rs"]
+mod fieldnotes;
 
 pub const W: usize = 320;
 pub const H: usize = 170;
@@ -546,7 +546,8 @@ impl Pixel {
         self.damage.clear();
         let screen = if matches!(frame.screen, Screen::Lock(_)) { Screen::Lock(false) } else { frame.screen };
         let option = match screen {
-            Screen::Home | Screen::Lock(_) => u8::from(cfg.visible),
+            Screen::Home => u8::from(cfg.visible) | (u8::from(cfg.home_light) << 1),
+            Screen::Lock(_) => u8::from(cfg.visible),
             Screen::Apps => u8::from(cfg.grid),
             Screen::Files => u8::from(frame.files.as_ref().unwrap().body.preview()),
             Screen::Store => {
@@ -573,7 +574,7 @@ impl Pixel {
             self.damage.push(FULL);
         }
         match frame.screen {
-            Screen::Home => horizon::draw(self, cfg, frame),
+            Screen::Home => fieldnotes::draw(self, cfg, frame),
             Screen::Apps => self.apps(cfg, frame),
             Screen::Files => self.files(cfg, frame),
             Screen::Terminal => self.terminal(frame),

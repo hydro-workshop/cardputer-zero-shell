@@ -47,14 +47,14 @@ impl Screen {
 #[derive(Clone)]
 struct Config {
     fg: usize, bg: usize, bright: bool, visible: bool, twelve: bool, pixel: bool,
-    refresh: u64, timeouts: [u64; 3], fixed: [bool; 3], selected: usize,
+    home_light: bool, refresh: u64, timeouts: [u64; 3], fixed: [bool; 3], selected: usize,
     labels: [String; 4], files_label: String, keys: [u8; 7], grid: bool, start: Screen,
     base: (usize, usize), theme: usize,
 }
 impl Default for Config {
     fn default() -> Self {
         Self { fg: 2, bg: 0, bright: true, visible: true, twelve: false, pixel: false,
-               refresh: 30, timeouts: [60, 10, 0], fixed: [false; 3], selected: 0,
+               home_light: false, refresh: 30, timeouts: [60, 10, 0], fixed: [false; 3], selected: 0,
                labels: ["Apps", TERM_LABEL, "System", "Settings"].map(str::to_owned), files_label: "Files".into(), keys: *b"fxzcblv",
                grid: true, start: Screen::Home, base: (2, 0), theme: 0 }
     }
@@ -119,6 +119,9 @@ impl Config {
                 ("display", "bright") => cfg.bright = flag(value)?,
                 ("display", "clock") => cfg.twelve = match value {
                     "12h" => true, "24h" => false, _ => return Err(invalid("clock must be 12h or 24h")),
+                },
+                ("display", "home_theme") => cfg.home_light = match value {
+                    "light" => true, "dark" => false, _ => return Err(invalid("home_theme must be dark or light")),
                 },
                 ("display", "renderer") => cfg.pixel = renderer(value)?,
                 ("display", "timeout_seconds" | "lock_timeout_seconds") | ("session", "signout_seconds") => {

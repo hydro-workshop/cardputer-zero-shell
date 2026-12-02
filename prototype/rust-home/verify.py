@@ -161,29 +161,32 @@ def check_highlight(frame, top, height, edge_rail=False, accent=None):
 
 
 def verify_home_menu(rust, work):
-    config = work / "no-status.ini"
-    config.write_text("[status]\nvisible=no\n")
-    image = work / "home-menu.png"
+    config = work / "home-options.ini"
+    image = work / "home.png"
     env = dict(os.environ, HOME=str(work), XDG_CONFIG_HOME=str(work), XDG_STATE_HOME=str(work))
-    command = [rust, "--demo", "home", "--snapshot", image]
-    subprocess.run(command, env=env, check=True)
-    home = png_rgb(image)
-    assert sample(home, 5, 125) != sample(home, 85, 125), "Apps must have visible focus"
-    assert sample(home, 85, 125) == sample(home, 165, 125) == sample(home, 245, 125)
-    image.unlink()
-    subprocess.run([*command, "--config", config], env=env, check=True)
-    hidden = png_rgb(image)
-    assert home[121*960:] == hidden[121*960:], "Hiding status must leave the dock alone"
-    assert any(sample(home, x, y) != sample(hidden, x, y) for x in range(158, 312) for y in range(18, 58))
-    assert all(sample(home, x, y) == sample(hidden, x, y) for x in range(158) for y in range(121))
-    config.write_text("[navigation]\ndefault_item=settings\n")
-    image.unlink()
-    subprocess.run([*command, "--config", config], env=env, check=True)
-    settings = png_rgb(image)
-    assert home[:121*960] == settings[:121*960], "Focus navigation must not change the sky"
-    r, g, b = sample(settings, 245, 125)
-    assert g > r and g > b, "Settings selection should match the mint mockup"
-    assert sample(settings, 5, 125) == sample(home, 85, 125)
+    def render(options=None):
+        image.unlink(missing_ok=True)
+        command = [rust, "--demo", "home", "--snapshot", image]
+        if options is not None:
+            config.write_text(options)
+            command += ["--config", config]
+        subprocess.run(command, env=env, check=True)
+        return png_rgb(image)
+    dark = render()
+    assert sample(dark, 300, 10) != sample(dark, 300, 50)
+    assert sample(dark, 300, 50) == sample(dark, 300, 90) == sample(dark, 300, 130)
+    light = render("[display]\nhome_theme=light\n")
+    assert sum(sample(dark, 2, 2)) < 100
+    assert sum(sample(light, 2, 2)) > 600
+    for frame in (dark, light):
+        assert sample(frame, 300, 10) != sample(frame, 300, 50)
+        assert sample(frame, 300, 50) == sample(frame, 300, 130)
+    hidden = render("[status]\nvisible=no\n")
+    assert any(sample(dark, x, y) != sample(hidden, x, y) for x in range(9, 185) for y in range(7, 27))
+    assert dark[27*960:] == hidden[27*960:], "Only system status should hide"
+    settings = render("[navigation]\ndefault_item=settings\n")
+    assert sample(settings, 300, 130) == sample(dark, 300, 10)
+    assert sample(settings, 300, 10) == sample(dark, 300, 130)
 
 
 def verify_apps(rust, fixture_binary, work):
@@ -702,9 +705,9 @@ def verify(baseline, rust, fixture_binary, work):
         with Pty(memory_argv(entry, entry == rust, ["--demo", "home"]), work, pixels=True) as pty:
             assert_damage(pty, 108_800)
             pty.send(b"x")
-            assert_damage(pty, 15_680 if entry == rust else 24_320)
+            assert_damage(pty, 20_160 if entry == rust else 24_320)
             pty.send(b"\x1b[A")
-            assert_damage(pty, 15_680 if entry == rust else 24_320)
+            assert_damage(pty, 20_160 if entry == rust else 24_320)
             pty.send(b"?")
             assert pty.drain() == b""
 
