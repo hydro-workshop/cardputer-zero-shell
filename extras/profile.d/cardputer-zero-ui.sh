@@ -17,11 +17,17 @@ case $- in
             CARDPUTER_UI_SESSION_STARTED=1
             export CARDPUTER_UI_SESSION_STARTED
             if cardputer_ui_managed_login; then
-                if CARDPUTER_UI_TTY1_SESSION=1 PATH=/usr/bin:/usr/sbin /usr/local/bin/cardputer-zero-ui; then
+                if [ -x /usr/local/bin/cardputer-zero-user-update ]; then
+                    CARDPUTER_UI_TTY1_SESSION=1 PATH=/usr/bin:/usr/sbin /usr/local/bin/cardputer-zero-user-update launch-shell && cz_ui_code=0 || cz_ui_code=$?
+                else
+                    CARDPUTER_UI_TTY1_SESSION=1 PATH=/usr/bin:/usr/sbin /usr/local/bin/cardputer-zero-ui && cz_ui_code=0 || cz_ui_code=$?
+                fi
+                if [ "$cz_ui_code" -eq 0 ]; then
                     :
-                elif [ "$?" -eq 75 ] && cardputer_ui_managed_login; then
+                elif [ "$cz_ui_code" -eq 75 ] && cardputer_ui_managed_login; then
                     exit 0
                 fi
+                unset cz_ui_code
             else
                 /usr/local/bin/cardputer-zero-ui
             fi

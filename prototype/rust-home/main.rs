@@ -389,6 +389,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
     } else { start_ansi(console, None)? };
     let directory = opts.demo.is_none().then(|| xdg("XDG_STATE_HOME", ".local/state"));
     let mut state = State::new(&cfg, fixture, directory, managed, opts.demo.is_some());
+    state.updates.enable(managed);
     let mut last_input = state.idle_since;
     let mut input = Input::default();
     let mut due_status = last_input;
@@ -479,7 +480,10 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
             let [keystroke, notification, hold, update_done, _, _, _] = linux::wait(
                 [if active { 0 } else { -1 }, signals.fd(), gesture_fd, state.updates.fd(), files_fd, terminal_fd, store_fd],
                 deadlines.into_iter().min())?;
-            if update_done { state.updates.complete(); }
+            if update_done {
+                state.updates.complete();
+                if state.updates.restart() { return Ok(76); }
+            }
             let mut buffer = [0_u8; 128];
             if notification {
                 let n = linux::bytes(signals.fd(), &mut buffer)?;

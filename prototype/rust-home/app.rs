@@ -71,7 +71,11 @@ impl Pane {
         linux::checked(unsafe { fcntl(link.as_raw_fd(), 4, 0x800_i32) })
             .map_err(|_| "Cannot configure app channel")?;
         let parent = unsafe { getpid() };
-        let mut command = Command::new(path);
+        let mut command = if !fixture && crate::updates::user_helper() {
+            let mut command = Command::new(crate::updates::USER_HELPER);
+            command.args(["launch-app", app.id()]);
+            command
+        } else { Command::new(path) };
         command.stdin(Stdio::from(peer)).stdout(Stdio::from(duplicate)).stderr(Stdio::null())
             .process_group(0)
             .env("HOME", crate::home_dir())

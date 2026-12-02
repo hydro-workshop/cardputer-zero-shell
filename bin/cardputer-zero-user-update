@@ -1,0 +1,333 @@
+#!/usr/bin/python3 -I
+"""Verify and activate signed Shell and app copies for the calling account."""
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import pwd
+import runpy
+import secrets
+import stat
+import subprocess
+import sys
+import tempfile
+import termios
+
+SHELL = Path("/usr/local/bin/cardputer-zero-ui")
+APP_DIR = Path("/usr/local/libexec/cardputer-zero-ui/apps")
+BIN = SHELL.parent
+IDS = ("files", "terminal", "store")
+DIRECTORY = ".cardputer-zero-updates"
+DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+RESTART = 76
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def safe_program(path):
+    for part in (path, *path.parents):
+        m = part.lstat()
+        require(m.st_uid == 0 and not m.st_mode & 0o7022 and
+                (stat.S_ISREG(m.st_mode) if part == path else stat.S_ISDIR(m.st_mode)),
+                "Unsafe system program")
+    return path
+
+
+def pack(parts):
+    return b"".join(len(p).to_bytes(4, "big") + p for p in parts)
+
+
+def split(data, limits):
+    result = []
+    for limit in limits:
+        require(len(data) >= 4, "Incomplete signed update")
+        n = int.from_bytes(data[:4], "big")
+        require(0 < n <= limit and n <= len(data) - 4, "Invalid signed update size")
+        result.append(data[4:4+n])
+        data = data[4+n:]
+    require(not data, "Trailing update bytes")
+    return result
+
+
+def executable(payload):
+    fd = os.memfd_create("cardputer-signed", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    try:
+        with os.fdopen(os.dup(fd), "wb") as target:
+            target.write(payload)
+        os.fchmod(fd, 0o500)
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_SEAL | fcntl.F_SEAL_SHRINK |
+                    fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+class Updates:
+    def __init__(self, home, uid, shell, app, *, system=SHELL, app_dir=APP_DIR, libs=Path("/usr/lib64")):
+        self.home, self.uid, self.shell, self.app = home, uid, shell, app
+        self.system, self.app_dir, self.libs = system, app_dir, libs
+        self.fd = None
+
+    def directory(self):
+        if self.fd is None:
+            with_fd = os.open(self.home, DIR)
+            try:
+                require(os.fstat(with_fd).st_uid == self.uid, "Unsafe account home")
+                try:
+                    os.mkdir(DIRECTORY, 0o700, dir_fd=with_fd)
+                except FileExistsError:
+                    pass
+                self.fd = os.open(DIRECTORY, DIR, dir_fd=with_fd)
+            finally:
+                os.close(with_fd)
+            info = os.fstat(self.fd)
+            if info.st_uid != self.uid or stat.S_IMODE(info.st_mode) != 0o700:
+                os.close(self.fd)
+                self.fd = None
+                raise ValueError("Unsafe user update directory")
+        return self.fd
+
+    def read(self, name, limit, directory=None):
+        return self.shell["read_regular"](name, limit, self.uid,
+                  directory=self.directory() if directory is None else directory, inbox=True)
+
+    def write(self, name, data):
+        fd = self.directory()
+        scratch = "." + secrets.token_hex(16)
+        try:
+            with os.fdopen(os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600,
+                                  dir_fd=fd), "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(scratch, name, src_dir_fd=fd, dst_dir_fd=fd)
+            os.fsync(fd)
+        finally:
+            try: os.unlink(scratch, dir_fd=fd)
+            except FileNotFoundError: pass
+
+    def lock(self):
+        fd = os.open(".lock", os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDWR, 0o600,
+                     dir_fd=self.directory())
+        try:
+            info = os.fstat(fd)
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == self.uid and
+                    info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600, "Unsafe update lock")
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            return os.fdopen(fd, "rb")
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def system_version(self, app=None):
+        if app is None:
+            raw = self.shell["read_regular"](safe_program(self.system), self.shell["MAX_UI"], 0)
+            return self.shell["inspect_elf"](raw, self.libs, legacy=True)
+        raw = self.shell["read_regular"](safe_program(self.app_dir / f"cardputer-zero-{app}"), self.app["LIMIT"], 0)
+        return self.app["binary_version"](app, raw)
+
+    def check(self, data, app=None):
+        if app is None:
+            names, limits = self.shell["NAMES"], self.shell["LIMITS"]
+        else:
+            prefix = f"cardputer-zero-{app}"
+            names, limits = (prefix, prefix + ".manifest", prefix + ".manifest.sig"), (self.app["LIMIT"], 256, 64)
+        parts = split(data, limits)
+        with tempfile.TemporaryDirectory(prefix="cz-user-verify-") as tmp:
+            work = Path(tmp)
+            for name, raw in zip(names, parts):
+                self.shell["put"](work / name, raw)
+            if app is None:
+                v, declared = self.shell["verify_manifest"](work)
+                payload = parts[2]
+                require(declared == self.shell["manifest_bytes"](v, payload) and
+                        self.shell["inspect_elf"](payload, self.libs) == v, "Shell update does not match its signature")
+            else:
+                payload = self.app["verify"](app, work, self.uid)
+                require(payload == parts[0], "Application update changed")
+                v = self.app["binary_version"](app, payload)
+        return v, payload
+
+    def fallback(self, app=None):
+        try:
+            return self.read((app or "shell") + ".stock", 1) == b"1"
+        except (OSError, ValueError, self.shell["UpdateError"]):
+            return False
+
+    def use_stock(self, app=None, use=True):
+        name = (app or "shell") + ".stock"
+        with self.lock():
+            if use:
+                self.write(name, b"1")
+            else:
+                try:
+                    os.unlink(name, dir_fd=self.directory())
+                    os.fsync(self.directory())
+                except FileNotFoundError:
+                    pass
+
+    def name(self, app=None):
+        return (app or "shell") + ".bundle"
+
+    def active(self, app=None, *, ignore_stock=False):
+        if not ignore_stock and self.fallback(app):
+            return None
+        try:
+            data = self.read(self.name(app), self.shell["MAX_UI"] + 1024)
+            digest = hashlib.sha256(data).hexdigest().encode()
+            if app is None:
+                try:
+                    if self.read("shell.rejected", 64) == digest:
+                        return None
+                except FileNotFoundError:
+                    pass
+            v, payload = self.check(data, app)
+            require(self.shell["version"](v) > self.shell["version"](self.system_version(app)),
+                    "System copy is newer")
+            return v, payload, digest
+        except (OSError, ValueError, self.shell["UpdateError"], self.app["support"]["UpdateError"],
+                subprocess.SubprocessError):
+            return None
+
+    def install(self, expected, app=None, inbox=None):
+        if app is None:
+            fd = os.open(self.home, DIR)
+            try:
+                for name in self.shell["CACHE"].parts:
+                    next_fd = os.open(name, DIR, dir_fd=fd)
+                    os.close(fd)
+                    fd = next_fd
+                    m = os.fstat(fd)
+                    require(m.st_uid == self.uid and not m.st_mode & 0o022,
+                            "Unsafe staged update directory")
+                data = self.read(self.shell["BUNDLE"], sum(self.shell["LIMITS"]) + 12, fd)
+            finally:
+                os.close(fd)
+        else:
+            prefix = f"cardputer-zero-{app}"
+            fd = os.open(inbox, DIR)
+            try:
+                m = os.fstat(fd)
+                require(m.st_uid == self.uid and not m.st_mode & 0o022, "Unsafe application stage")
+                data = pack(self.read(name, limit, fd) for name, limit in (
+                    (prefix, self.app["LIMIT"]), (prefix + ".manifest", 256), (prefix + ".manifest.sig", 64)))
+            finally:
+                os.close(fd)
+        with self.lock():
+            v, _ = self.check(data, app)
+            require(v == expected, "Update version changed")
+            prior = self.active(app, ignore_stock=True)
+            current = prior[0] if prior else self.system_version(app)
+            require(self.shell["version"](v) > self.shell["version"](current), "Update must be newer")
+            self.write(self.name(app), data)
+            try:
+                os.unlink((app or "shell") + ".stock", dir_fd=self.directory())
+                os.fsync(self.directory())
+            except FileNotFoundError:
+                pass
+        return v
+
+    def reject(self, update):
+        with self.lock():
+            latest = self.active()
+            if latest and latest[2] == update[2]:
+                self.write("shell.rejected", update[2])
+
+
+def controlled_environment():
+    env = dict(os.environ)
+    for key in ("LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH", "PYTHONPATH", "PYTHONHOME"):
+        env.pop(key, None)
+    env["PATH"] = "/usr/bin:/usr/sbin"
+    return env
+
+
+def launch_shell(updates):
+    require(os.environ.get("CARDPUTER_UI_TTY1_SESSION") == "1" and
+            all(os.isatty(fd) and os.ttyname(fd) == "/dev/tty1" for fd in (0, 1)), "Expected local tty1 login")
+    env = controlled_environment()
+    env["CARDPUTER_UPDATE_SUPERVISED"] = "1"
+    terminal = termios.tcgetattr(0)
+
+    def run(argv, **kwargs):
+        try:
+            return subprocess.run(argv, env=env, **kwargs).returncode
+        finally:
+            # A candidate may die before its Rust cleanup restores the tty.
+            termios.tcsetattr(0, termios.TCSAFLUSH, terminal)
+
+    for _ in range(8):
+        candidate = None if env.get("CARDPUTER_SYSTEM_SHELL") == "1" else updates.active()
+        if candidate is not None:
+            try:
+                fd = executable(candidate[1])
+                try:
+                    state = run([f"/proc/self/fd/{fd}"], pass_fds=(fd,))
+                finally:
+                    os.close(fd)
+            except OSError:
+                state = 1
+            if state in (0, 75, 130):
+                return state
+            if state == RESTART:
+                continue
+            try: updates.reject(candidate)
+            except (OSError, ValueError): pass
+        state = run([safe_program(updates.system)])
+        if state != RESTART:
+            return state
+    raise ValueError("Too many Shell update restarts")
+
+
+def main(args):
+    uid = os.getuid()
+    require(uid != 0 and uid == os.geteuid(), "Per-user updates must run unprivileged")
+    home = Path(pwd.getpwuid(uid).pw_dir)
+    shell = runpy.run_path(str(safe_program(BIN / "cardputer-zero-ui-update")))
+    app = runpy.run_path(str(safe_program(BIN / "cardputer-zero-ui-app")))
+    u = Updates(home, uid, shell, app)
+    if args == ["launch-shell"]:
+        return launch_shell(u)
+    if len(args) == 2 and args[0] in ("use-system", "use-account") and args[1] in ("shell", *IDS):
+        u.use_stock(None if args[1] == "shell" else args[1], use=args[0] == "use-system")
+        return 0
+    if len(args) == 2 and args[0] == "install-shell":
+        try: installed = u.install(args[1])
+        except shell["UpdateError"] as error: raise ValueError(str(error)) from error
+        print("INSTALLED", installed)
+        return 0
+    if len(args) == 4 and args[0] == "install-app" and args[1] in IDS:
+        try: installed = u.install(args[2], args[1], Path(args[3]))
+        except (shell["UpdateError"], app["support"]["UpdateError"]) as error: raise ValueError(str(error)) from error
+        print("INSTALLED", installed)
+        return 0
+    if len(args) == 2 and args[1] in IDS:
+        app = args[1]
+        candidate = u.active(app)
+        if args[0] == "app-version":
+            print(candidate[0] if candidate else u.system_version(app))
+            return 0
+        if args[0] == "launch-app":
+            if candidate:
+                try:
+                    fd = executable(candidate[1])
+                    try:
+                        os.execve(fd, [f"cardputer-zero-{app}"], controlled_environment())
+                    finally:
+                        os.close(fd)
+                except OSError:
+                    pass
+            stock = safe_program(u.app_dir / f"cardputer-zero-{app}")
+            os.execve(stock, [str(stock)], controlled_environment())
+    raise ValueError("Invalid user update action")
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        sys.exit(f"User update: {error}")

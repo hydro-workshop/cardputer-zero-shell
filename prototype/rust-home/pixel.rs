@@ -327,7 +327,7 @@ impl Pixel {
             self.zone(8 + i, [2, y, 316, 9], line, |p| p.text(LIST_LABEL_X, y, line, p.ink, 1));
         }
         let mut keys = vec![("R", "Refresh"), ("Esc", "Back")];
-        if detail.can_stage { keys.insert(0, ("Enter", "Stage")); }
+        if let Some(action) = detail.action { keys.insert(0, ("Enter", action)); }
         self.footer(&keys, "");
     }
 

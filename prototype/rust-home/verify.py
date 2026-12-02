@@ -104,7 +104,7 @@ class Pty:
                 self.process.wait()
                 raise
             if kind is None:
-                assert result == 0, result
+                assert result == getattr(self, "expected_exit", 0), result
                 assert termios.tcgetattr(self.slave) == self.original, "terminal attributes leaked"
         finally:
             if self.read != self.master:

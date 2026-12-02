@@ -19,7 +19,7 @@ UP_TO_DATE = "You're already on the latest version."
 FONT = json.loads((SOURCE / "assets/bitmap.json").read_text())["font"]
 
 
-def run(work, pixels):
+def run(work, pixels, user_updates=False):
     helper = work / "updater-fixture"
     helper.write_text("""#!/bin/sh
 echo "$*" >> helper-arguments
@@ -43,10 +43,17 @@ case "$1" in
 esac
 """)
     helper.chmod(0o755)
+    installer = work / "user-installer-fixture"
+    installer.write_text("""#!/bin/sh
+echo "$*" >> install-arguments
+echo "INSTALLED $2"
+""")
+    installer.chmod(0o755)
     config = work / "settings.ini"
     config.write_text("[navigation]\nstart_screen=settings\n")
     image = work / "current.png"
     env = {"CZ_TEST_UPDATE_HELPER": str(helper), "CZ_TEST_MEMORY_IMAGE": str(image)}
+    if user_updates: env["CZ_TEST_USER_UPDATE_HELPER"] = str(installer)
     argv = [str(BUILD / "candidate-fixture"), "--config", str(config)]
     argv = memory_argv(argv[0], True, argv[1:]) if pixels else argv + ["--renderer", "ansi"]
     with Pty(argv, work, size=(40, 14), pixels=pixels, env_extra=env) as ui:
@@ -91,14 +98,24 @@ esac
         ui.send(b"\r")
         display("Available 1.8-alpha", 49)
         ui.send(b"\r")
-        display("Ready to install 1.8-alpha", 49)
-        if pixels:
-            display("sudo ./cardputer-zero-ui-update install", 115)
-        ui.send(b"\x1b")
-        if pixels:
-            ui.receive()
+        staged = display("Ready to install 1.8-alpha", 49)
+        if user_updates:
+            if pixels:
+                display("Install for your account.", 72)
+            else:
+                assert b"Install for your account." in staged
+            ui.send(b"\r")
+            ui.expected_exit = 76
+            assert ui.process.wait(timeout=5) == 76
+            assert (work / "install-arguments").read_text().splitlines() == ["install-shell 1.8-alpha"]
         else:
-            display("Settings")
+            if pixels:
+                display("sudo ./cardputer-zero-ui-update install", 115)
+            ui.send(b"\x1b")
+            if pixels:
+                ui.receive()
+            else:
+                display("Settings")
     assert (work / "helper-arguments").read_text().splitlines() == [
         f"check {CURRENT}", f"check {CURRENT}", f"check {CURRENT}", f"stage {CURRENT} 1.8-alpha",
     ]
@@ -110,5 +127,8 @@ if __name__ == "__main__":
             work = Path(scratch) / kind
             work.mkdir()
             run(work, kind == "pixel")
+            target = Path(scratch) / (kind + "-user")
+            target.mkdir()
+            run(target, kind == "pixel", user_updates=True)
         subprocess.run([BUILD / "cardputer-zero-ui-rust", "--version"], check=True)
     print("Settings up-to-date message, network failure and download passed through ANSI and pixel")

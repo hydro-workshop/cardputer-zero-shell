@@ -275,6 +275,7 @@ if [ -n "$appstage" ]; then
     done
 fi
 put "$repo/bin/cardputer-zero-ui-app" usr/local/bin/cardputer-zero-ui-app 755
+put "$repo/bin/cardputer-zero-user-update" usr/local/bin/cardputer-zero-user-update 755
 put "$repo/bin/cardputer-zero-store" usr/local/bin/cardputer-zero-store 755
 put "$build/cardputer-zero-ui-process" usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-process 755
 put "$build/cardputer-zero-ui-panel-policy" usr/local/libexec/cardputer-zero-ui/cardputer-zero-ui-panel-policy 755

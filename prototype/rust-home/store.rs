@@ -7,7 +7,7 @@ pub struct Details {
     pub description: [String; 5],
     pub notice: String,
     pub command: String,
-    pub can_stage: bool,
+    pub action: Option<&'static str>,
 }
 
 pub struct Row {
@@ -35,7 +35,7 @@ impl View {
         let mut lines = packet.split('\n');
         let first_line = lines.next()?;
         if let Some(stage) = first_line.strip_prefix("A ") {
-            let can_stage = match stage { "0" => false, "1" => true, _ => return None };
+            let action = match stage { "0" => None, "1" => Some("Stage"), "2" => Some("Install"), _ => return None };
             let name = lines.next()?;
             if name.is_empty() || name.len() > 32 { return None; }
             let mut read = || {
@@ -49,7 +49,7 @@ impl View {
             if command.len() > 39 || lines.next().is_some() { return None; }
             let mut view = Self::message("");
             view.details = Some(Details { name: name.into(), versions, description, notice,
-                                          command: command.into(), can_stage });
+                                          command: command.into(), action });
             return Some(view);
         }
         let mut header = first_line.split(' ');
@@ -125,7 +125,10 @@ impl Store {
 
     pub fn viewport(&mut self, width: usize, rows: usize) {
         if (width, rows) == self.size { return; }
-        if self.size == (0, 0) { self.send(b"C store-details"); }
+        if self.size == (0, 0) {
+            self.send(b"C store-details");
+            if crate::updates::user_helper() { self.send(b"C user-updates"); }
+        }
         self.size = (width, rows);
         self.name_since = Instant::now();
         self.send(format!("V {width} {rows}").as_bytes());

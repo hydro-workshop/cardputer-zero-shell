@@ -145,7 +145,7 @@ impl Canvas {
             self.text(1, self.h - 4, &detail.notice, BASE);
             self.text(1, self.h - 3, &detail.command, BASE);
             let mut keys = vec![("R", "Refresh"), ("Esc", "Back")];
-            if detail.can_stage { keys.insert(0, ("Enter", "Stage")); }
+            if let Some(action) = detail.action { keys.insert(0, ("Enter", action)); }
             self.footer(&keys);
             return;
         }
