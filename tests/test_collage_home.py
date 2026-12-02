@@ -33,7 +33,7 @@ def check_labels(screen, selected):
         advance = sum(glyph[1] for glyph in letters)
         offset, cutout_width, _ = cutouts[slot][slot == selected]
         assert advance <= cutout_width - 18, name
-        x = left + width // 2 - (advance + 1) // 2
+        x = left + width // 2 + (2 if slot == 3 else 0) - (advance + 1) // 2
         y = top + LABEL_TOP
         paper_x = left + (width - cutout_width) // 2
         for start, w, h in letters:
@@ -48,6 +48,52 @@ def check_labels(screen, selected):
                         alpha = paper[offset + 3 * ((LABEL_TOP + row) * cutout_width + px) + 2]
                         assert alpha >= 192, (name, row, col, margin)
             x += w
+
+
+def sprite_spec(file, name):
+    return literal_eval(re.search(rf"const {name}: Glyph = (.*?);",
+                                  (ASSETS / file).read_text())[1])
+
+
+def check_tapes(screen, focus):
+    cards = (ASSETS / "collage-cards.bin").read_bytes()
+    art = (ASSETS / "collage-sprites.bin").read_bytes()
+    cutouts = data_table("collage-cards.rs", "TILES")
+    strip = sprite_spec("collage-cards.rs", "FOCUS_TAPE")
+    side = sprite_spec("collage-cards.rs", "SIDE_TAPE")
+
+    def crosses_edge(sticker, paper, at_paper, tape, at_tape):
+        offset, width, height = paper
+        tape_offset, tape_width, tape_height = tape
+        on_paper = on_background = 0
+        for y in range(tape_height):
+            for x in range(tape_width):
+                start = tape_offset + 3 * (y * tape_width + x)
+                lo, hi, alpha = sticker[start:start + 3]
+                if alpha != 255:
+                    continue
+                xx, yy = at_tape[0] + x, at_tape[1] + y
+                value = hi << 8 | lo
+                r, g, b = value >> 11, value >> 5 & 63, value & 31
+                expected = (r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2)
+                if sample(screen, xx, yy) != bytes(expected):
+                    continue
+                rx, ry = xx - at_paper[0], yy - at_paper[1]
+                a = sticker[offset + 3 * (ry * width + rx) + 2] if 0 <= rx < width and 0 <= ry < height else 0
+                on_paper += a >= 220
+                on_background += a <= 32
+        assert on_paper >= 40 and on_background >= 40, (on_paper, on_background, at_tape)
+
+    crosses_edge(art, sprite_spec("collage-assets.rs", "TITLE"), (80, 27),
+                 sprite_spec("collage-assets.rs", "TAPE"), (55, 35))
+    for i in sorted({0, 3, focus}):
+        left, width, top = SLOTS[i]
+        cut = cutouts[i][i == focus]
+        at_paper = (left + (width - cut[1]) // 2, top)
+        if i == 3 and i != focus:
+            crosses_edge(cards, cut, at_paper, side, (left + width - side[1] - 2, top - 12))
+        else:
+            crosses_edge(cards, cut, at_paper, strip, (left + (width - strip[1]) // 2, top - 5))
 
 
 binary = str(Path(sys.argv[1]).resolve())
@@ -65,6 +111,7 @@ with tempfile.TemporaryDirectory() as d:
             snapshots[palette, selected] = screen
             assert collage_selection(screen) == [i == selected for i in range(4)]
             check_labels(screen, selected)
+            check_tapes(screen, selected)
             if palette == "dark" and selected == 3:
                 default_settings = screen
     config.write_text("[labels]\nsettings=WWWWWWWWWWWWWW\n[navigation]\ndefault_item=settings\n")
@@ -100,7 +147,7 @@ with tempfile.TemporaryDirectory() as d:
             assert home == snapshots[palette, 0]
             slots = [(left, width) for left, width, _ in SLOTS]
             tiles = data_table("collage-cards.rs", "TILES")
-            area = [2 * width * (tiles[i][0][2] + (15 if i == 3 else 9) + (palette == "light"))
+            area = [2 * width * (tiles[i][0][2] + (12 if i == 3 else 5) + (palette == "light"))
                     for i, (_, width, _) in enumerate(SLOTS)]
             prior_focus = 0
             prior_frame = home
@@ -127,4 +174,4 @@ with tempfile.TemporaryDirectory() as d:
             ui.send(b"b")
             _, restored = frame(ui)
             assert restored == home
-print("Collage label margins, both palettes, status, directional movement, damage and app return passed")
+print("Collage tape contact, label margins, both palettes, status, directional movement, damage and app return passed")

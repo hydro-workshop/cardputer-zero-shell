@@ -5,7 +5,6 @@ type Glyph = (usize, usize, usize);
 include!("assets/collage-assets.rs");
 include!("assets/collage-cards.rs");
 include!("assets/collage-type.rs");
-const MASKS: &[u8] = include_bytes!("assets/collage-masks.bin");
 const SPRITES: &[u8] = include_bytes!("assets/collage-sprites.bin");
 const TILE_INK: u16 = 0x18c3;
 const CARD_TYPE: &[u8] = include_bytes!("assets/collage-type.bin");
@@ -117,39 +116,42 @@ pub(super) fn draw(p: &mut Pixel, cfg: &crate::Config, frame: &crate::Frame<'_>)
     if p.full {
         p.data.fill(bg);
         sprite(p, SPRITES, 80, 27, TITLE);
-        sprite(p, SPRITES, 43, 30, TAPE);
+        // Cross the left tear before the title lettering begins.
+        sprite(p, SPRITES, 55, 35, TAPE);
     }
     let short_date = frame.date.rsplit_once(' ').map_or(frame.date.as_str(), |(date, _)| date);
-    let date_x = 15 + width(&frame.clock, BODY);
-    let short_date = fit_label(short_date, 120usize.saturating_sub(date_x), BODY);
+    let date_x = 15 + width(&frame.clock, STATUS_LETTERS);
+    let short_date = fit_label(short_date, 120usize.saturating_sub(date_x), STATUS_LETTERS);
     if cfg.visible {
         let status = frame.status;
-        let network = fit_label(&status.name(32), 119, BODY);
+        let network = fit_label(&status.name(32), 119, STATUS_LETTERS);
         let battery = status.battery_percent();
         let zone = [6, 4, 308, 18];
         if dirty(p, 4, zone, &format!("{}\n{short_date}\n{network}\n{battery}\n{}", frame.clock, status.signal)) {
             if !p.full { fill(p, zone, bg); }
-            text(p, MASKS, 8, 5, &frame.clock, BODY, ink);
-            text(p, MASKS, date_x, 5, &short_date, BODY, ink);
-            let battery_x = 312-width(battery,BODY);
-            let network_x = battery_x-13-width(&network,BODY);
+            text(p, CARD_TYPE, 8, 5, &frame.clock, STATUS_LETTERS, ink);
+            text(p, CARD_TYPE, date_x, 5, &short_date, STATUS_LETTERS, ink);
+            let battery_x = 312-width(battery,STATUS_LETTERS);
+            let network_x = battery_x-13-width(&network,STATUS_LETTERS);
             let strong = if status.wifi != "Connected" { rgb565([133,128,119]) } else { ink };
-            mask(p, MASKS, network_x-16, 8, ICONS[4], strong, 8);
-            text(p, MASKS, network_x, 5, &network, BODY, ink);
-            text(p, MASKS, battery_x, 5, battery, BODY, ink);
+            mask(p, CARD_TYPE, network_x-16, 8, STATUS_WIFI, strong, 8);
+            text(p, CARD_TYPE, network_x, 5, &network, STATUS_LETTERS, ink);
+            text(p, CARD_TYPE, battery_x, 5, battery, STATUS_LETTERS, ink);
         }
     } else {
         let zone = [6, 4, 116, 18];
         if dirty(p, 4, zone, &format!("{}\n{short_date}", frame.clock)) {
             if !p.full { fill(p,zone,bg); }
-            text(p, MASKS, 8, 5, &frame.clock,BODY,ink);
-            text(p, MASKS, date_x, 5, &short_date,BODY,ink);
+            text(p, CARD_TYPE, 8, 5, &frame.clock,STATUS_LETTERS,ink);
+            text(p, CARD_TYPE, date_x, 5, &short_date,STATUS_LETTERS,ink);
         }
     }
     for (index, &(left, width, top)) in SLOTS.iter().enumerate() {
         let selected = index == frame.selected;
         let tile = TILES[index][usize::from(selected)];
-        let tape_room = if index == 3 { 15 } else { 9 };
+        // One strip per card. Settings swaps its diagonal strip on focus
+        // so the static and focus cuts cannot leave overlapping fragments.
+        let tape_room = if index == 3 { 12 } else { 5 };
         let height = tile.2 + tape_room + usize::from(cfg.home_light);
         let zone = [left as u16, (top - tape_room) as u16, width as u16, height as u16];
         let label = fit_label(&cfg.labels[index], tile.1 - 2 * LABEL_INSET, CARD_LABELS);
@@ -159,17 +161,19 @@ pub(super) fn draw(p: &mut Pixel, cfg: &crate::Config, frame: &crate::Frame<'_>)
         if cfg.home_light { paper_shadow(p, paper_x, top + 1, tile); }
         sprite(p, CARDS, paper_x, top, tile);
         if index == 3 && !selected {
-            sprite(p, CARDS, left + width - SIDE_TAPE.1, top - 15, SIDE_TAPE);
+            sprite(p, CARDS, left + width - SIDE_TAPE.1 - 2, top - 12, SIDE_TAPE);
         }
-        if selected {
-            sprite(p, CARDS, left + (width - FOCUS_TAPE.1) / 2, top - 9, FOCUS_TAPE);
+        if selected || index == 0 {
+            sprite(p, CARDS, left + (width - FOCUS_TAPE.1) / 2, top - 5, FOCUS_TAPE);
         }
         let icon = CARD_ICONS[index];
         let center = left + width / 2;
         let icon_x = center - icon.1.div_ceil(2);
         let icon_y = top + ICON_CENTER - icon.2.div_ceil(2);
         mask(p, CARD_TYPE, icon_x, icon_y, icon, TILE_INK, icon.2);
-        let label_x = center - self::width(&label, CARD_LABELS).div_ceil(2);
+        // The rightmost cutout leans away from the start of the word.
+        let label_x = center + if index == 3 { 2 } else { 0 }
+            - self::width(&label, CARD_LABELS).div_ceil(2);
         text(p, CARD_TYPE, label_x, top + LABEL_TOP, &label, CARD_LABELS, TILE_INK);
     }
 }

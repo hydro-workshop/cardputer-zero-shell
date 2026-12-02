@@ -32,3 +32,12 @@ from the existing masks. The face keeps its original letter height with
 narrower advances. The contents use a consistent centered icon-and-label
 stack with space reserved around the paper edges. Custom labels are fitted
 to the paper with an ellipsis when needed.
+
+Collage Home uses baked ASCII masks from Kalam Bold by Indian Type Foundry.
+The label and status masks use 14 px and 13 px, respectively. Regenerate via
+**python3 collage-type.py /path/to/Kalam-Bold.ttf**. The source font has SHA-256
+**2f6576601db015d4f6c08678120277fc8510b98c06e932ce7a6a9cbff4cbdded**.
+[Kalam source](https://github.com/google/fonts/tree/main/ofl/kalam) and the
+[local OFL notice](Kalam-OFL.txt) document redistribution. Font loading and
+rasterizing are asset-authoring steps. The title remains the original collage
+art; only the location of its tape changes.

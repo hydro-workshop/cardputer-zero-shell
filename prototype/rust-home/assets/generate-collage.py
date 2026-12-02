@@ -26,8 +26,7 @@ for face, size in [("BODY", 12), ("LABEL", 13)]:
         im = Image.new("L", (max(1, round(font.getlength(ch))), size+3))
         ImageDraw.Draw(im).text((0, -2), ch, font=font, fill=255)
         glyphs.append(str(add_mask(im)))
-    if face == "LABEL":
-        meta.append("#[allow(dead_code)] // Source for collage-type.py.")
+    meta.append("#[allow(dead_code)]")
     meta.append(f"const {face}: &[Glyph] = &[\n    " + ",\n    ".join(glyphs) + ",\n];")
 
 def sticker(box, size, tape=False):
@@ -64,6 +63,7 @@ for x,y in [(0,1),(9,0),(0,10),(9,9)]:
     draw.rounded_rectangle((x,y,x+7,y+6), radius=1, fill=255)
 icons=[add_mask(apps), icon((248,123,293,151),(21,12)), icon((607,118,650,157),(18,17)),
        icon((483,122,532,160),(21,17)), icon((1381,56,1410,75),(13,9))]
+meta.append("#[allow(dead_code)] // Source for collage-type.py.")
 meta.append("const ICONS: &[Glyph] = &["+", ".join(map(str,icons))+"];")
 (out/"collage-masks.bin").write_bytes(masks)
 (out/"collage-sprites.bin").write_bytes(sprites)

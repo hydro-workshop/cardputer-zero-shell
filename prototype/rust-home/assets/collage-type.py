@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Bake the compact Home face and optically sized icons from existing masks."""
+"""Bake Home type and icons. Pass the licensed Kalam-Bold.ttf as the only argument."""
 from ast import literal_eval
 from pathlib import Path
 import re
+import sys
 
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 OUT = Path(__file__).parent
 INDEX = (OUT / "collage-assets.rs").read_text()
@@ -24,14 +25,33 @@ def pack(image):
     return entry
 
 
-labels = []
-for mask in masks("LABEL"):
-    # Keep the original cap height, and leave more room for longer words.
-    width = max(1, (mask.width * 6 + 3) // 7)
-    labels.append(pack(mask.resize((width, mask.height), Image.Resampling.LANCZOS)))
+def face(size):
+    font = ImageFont.truetype(sys.argv[1], size)
+    glyphs = []
+    for codepoint in range(32, 127):
+        ch = chr(codepoint)
+        advance = max(1, round(font.getlength(ch)))
+        # Kalam's pen strokes lean beyond some nominal cell advances.
+        # Keep those strokes without letting them collide with the next cell.
+        scratch = Image.new("L", (advance + 12, 16))
+        ImageDraw.Draw(scratch).text((6, 11), ch, font=font, anchor="ls", fill=255)
+        ink = scratch.getbbox()
+        left = min(6, ink[0]) if ink else 6
+        right = max(6 + advance, ink[2]) if ink else 6 + advance
+        glyph = scratch.crop((left, 0, right, 16))
+        if glyph.width != advance:
+            glyph = glyph.resize((advance, 16), Image.Resampling.LANCZOS)
+        glyphs.append(pack(glyph))
+    return glyphs
 
+
+labels = face(14)
+status = face(13)
+
+source_icons = list(masks("ICONS"))
+wifi = pack(source_icons[4])
 icons = []
-for index, mask in enumerate(list(masks("ICONS"))[:4]):
+for index, mask in enumerate(source_icons[:4]):
     ink = mask.point(lambda value: 255 if value > 32 else 0)
     mask = mask.crop(ink.getbbox())
     if index == 0:
@@ -51,5 +71,9 @@ for index, mask in enumerate(list(masks("ICONS"))[:4]):
     + "const CARD_LABELS: &[Glyph] = &[\n"
     + "".join(f"    {glyph},\n" for glyph in labels)
     + "];\n"
+    + "const STATUS_LETTERS: &[Glyph] = &[\n"
+    + "".join(f"    {glyph},\n" for glyph in status)
+    + "];\n"
+    + f"const STATUS_WIFI: Glyph = {wifi};\n"
     + f"const CARD_ICONS: &[Glyph] = &[{', '.join(map(str, icons))}];\n"
 )
