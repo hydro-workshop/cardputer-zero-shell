@@ -160,6 +160,14 @@ def check_highlight(frame, top, height, edge_rail=False, accent=None):
     assert sample(frame, right, top - 1) == sample(frame, right, top + height) == background
 
 
+def collage_selection(frame):
+    def teal(x, y):
+        r,g,b = sample(frame, x, y)
+        return g > r + 24 and b > r + 14
+    return [sum(teal(slot*80+x, y) for x in range(9,71) for y in range(116,159)) > 800
+            for slot in range(4)]
+
+
 def verify_home_menu(rust, work):
     config = work / "home-options.ini"
     image = work / "home.png"
@@ -173,20 +181,18 @@ def verify_home_menu(rust, work):
         subprocess.run(command, env=env, check=True)
         return png_rgb(image)
     dark = render()
-    assert sample(dark, 300, 10) != sample(dark, 300, 50)
-    assert sample(dark, 300, 50) == sample(dark, 300, 90) == sample(dark, 300, 130)
+    assert collage_selection(dark) == [True,False,False,False]
     light = render("[display]\nhome_theme=light\n")
-    assert sum(sample(dark, 2, 2)) < 100
+    assert sum(sample(dark, 2, 2)) < 110
     assert sum(sample(light, 2, 2)) > 600
-    for frame in (dark, light):
-        assert sample(frame, 300, 10) != sample(frame, 300, 50)
-        assert sample(frame, 300, 50) == sample(frame, 300, 130)
+    assert collage_selection(light) == [True,False,False,False]
+    assert sum(sum(sample(dark, x, y)) > 450 for x in range(110,210) for y in range(37,77)) > 1500, "torn-paper title is missing"
     hidden = render("[status]\nvisible=no\n")
-    assert any(sample(dark, x, y) != sample(hidden, x, y) for x in range(9, 185) for y in range(7, 27))
-    assert dark[27*960:] == hidden[27*960:], "Only system status should hide"
+    assert dark[22*960:] == hidden[22*960:], "Only system status should hide"
+    assert dark[:22*960] != hidden[:22*960]
     settings = render("[navigation]\ndefault_item=settings\n")
-    assert sample(settings, 300, 130) == sample(dark, 300, 10)
-    assert sample(settings, 300, 10) == sample(dark, 300, 130)
+    assert collage_selection(settings) == [False,False,False,True]
+    assert dark[:101*960] == settings[:101*960], "focus must not change the title"
 
 
 def verify_apps(rust, fixture_binary, work):
@@ -705,9 +711,9 @@ def verify(baseline, rust, fixture_binary, work):
         with Pty(memory_argv(entry, entry == rust, ["--demo", "home"]), work, pixels=True) as pty:
             assert_damage(pty, 108_800)
             pty.send(b"x")
-            assert_damage(pty, 20_160 if entry == rust else 24_320)
+            assert_damage(pty, 21_760 if entry == rust else 24_320)
             pty.send(b"\x1b[A")
-            assert_damage(pty, 20_160 if entry == rust else 24_320)
+            assert_damage(pty, 21_760 if entry == rust else 24_320)
             pty.send(b"?")
             assert pty.drain() == b""
 

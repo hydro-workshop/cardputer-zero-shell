@@ -191,7 +191,7 @@ impl Config {
 }
 
 struct Frame<'a> {
-    screen: Screen, selected: usize, status: &'a Status, clock: String, date: String, home_date: String,
+    screen: Screen, selected: usize, status: &'a Status, clock: String, date: String,
     lock_clock: String, lock_date: String, state: &'a State, files: Option<&'a files::View>, wifi: Option<wifi::View>,
     timezone: Option<timezone::View>,
     store_offset: u16, store_redraw: Option<Instant>, hold_popup: Option<(gesture::Hold, u8)>, escape_hold: bool,
@@ -199,7 +199,7 @@ struct Frame<'a> {
 impl<'a> Frame<'a> {
     fn new(state: &'a mut State, status: &'a Status, opts: &Options, cfg: &Config,
            size: (usize, usize), pixels: bool) -> Self {
-        let (clock, date, lock_clock, lock_date, home_date) = linux::clock(opts.demo.is_some(), cfg.twelve, state.timezone.clock.as_ref());
+        let (clock, date, lock_clock, lock_date) = linux::clock(opts.demo.is_some(), cfg.twelve, state.timezone.clock.as_ref());
         let show_files = if state.screen == Screen::Files && (pixels || (size.0 >= 40 && size.1 >= 14)) {
             if let Some(file) = state.files.as_mut() {
                 // Use the same width for browser and reader requests; the app
@@ -228,7 +228,7 @@ impl<'a> Frame<'a> {
         let (store_offset, store_redraw) = state.store.as_ref()
             .filter(|_| pixels && state.screen == Screen::Store)
             .map_or((0, None), |store| pixel::store_motion(store, Instant::now()));
-        Self { screen: state.screen, selected: state.selected, status, clock, date, home_date,
+        Self { screen: state.screen, selected: state.selected, status, clock, date,
                lock_clock, lock_date, state, files, wifi, timezone, store_offset, store_redraw, hold_popup: None, escape_hold: false }
     }
 }

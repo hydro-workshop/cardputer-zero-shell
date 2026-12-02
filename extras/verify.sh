@@ -30,7 +30,7 @@ python3 -B tests/test_apps.py "$build/candidate-fixture" "$build"
 python3 -B tests/test_tab_popup.py "$build/candidate-fixture"
 python3 -B tests/test_esc_hold.py "$build/candidate-fixture"
 python3 -B tests/test_app_switch.py "$build/candidate-fixture"
-python3 -B tests/test_fieldnotes_home.py "$build/candidate-fixture"
+python3 -B tests/test_collage_home.py "$build/candidate-fixture"
 python3 -B tests/test_updates.py
 python3 -B tests/test_update_ui.py
 PYTHONPATH=$repo/tests python3 -B - <<'PY'

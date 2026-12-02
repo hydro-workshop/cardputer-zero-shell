@@ -1,7 +1,7 @@
 use crate::{Config, Frame, Screen, store::Store};
 use std::time::Instant;
-#[path = "fieldnotes.rs"]
-mod fieldnotes;
+#[path = "collage.rs"]
+mod collage;
 
 pub const W: usize = 320;
 pub const H: usize = 170;
@@ -574,7 +574,7 @@ impl Pixel {
             self.damage.push(FULL);
         }
         match frame.screen {
-            Screen::Home => fieldnotes::draw(self, cfg, frame),
+            Screen::Home => collage::draw(self, cfg, frame),
             Screen::Apps => self.apps(cfg, frame),
             Screen::Files => self.files(cfg, frame),
             Screen::Terminal => self.terminal(frame),

@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "prototype/rust-home"))
-from verify import Pty, memory_argv, png_rgb, sample, verify_home_menu
+from verify import Pty, memory_argv, png_rgb, collage_selection, verify_home_menu
 
 binary = str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory() as d:
@@ -29,14 +29,13 @@ with tempfile.TemporaryDirectory() as d:
         for button, focus in buttons.items():
             ui.send(button)
             copied, screen = frame(ui)
-            assert copied == 20160, (button, copied)
-            assert all(home[y*960:y*960+194*3] == screen[y*960:y*960+194*3] for y in range(170))
-            background = sample(screen, 300, 10+((focus+1)%4)*40)
-            assert [sample(screen, 300, 10+i*40) != background for i in range(4)] == [i==focus for i in range(4)]
+            assert copied == 21760, (button, copied)
+            assert home[:101*960] == screen[:101*960]
+            assert collage_selection(screen) == [i==focus for i in range(4)]
         ui.send(b"\r")
         _, apps = frame(ui)
         assert apps[:121*960] != home[:121*960]
         ui.send(b"b")
         _, restored = frame(ui)
         assert restored == home
-print("Fieldnotes dark/light layout, status visibility, directional movement, damage and app return passed")
+print("Collage dark/light layout, status visibility, directional movement, damage and app return passed")
