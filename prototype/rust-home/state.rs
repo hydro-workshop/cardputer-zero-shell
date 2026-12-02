@@ -50,6 +50,7 @@ pub struct State {
     pub updates: Updates,
     pub timezone: Timezone,
     files_origin: Screen,
+    terminal_origin: Screen,
     directory: Option<PathBuf>,
 }
 
@@ -62,11 +63,11 @@ impl State {
         let mut timezone = Timezone::new(demo);
         if cfg.start == Screen::Timezone { timezone.open(); }
         Self { screen: cfg.start, return_to: Screen::Home, selected: cfg.selected, idle_since: now,
-               last_session: now, managed, apps: if installed { vec![cfg.labels[1].clone(), "Terminal".into(), "Store".into()] } else { fixture },
+               last_session: now, managed, apps: if installed { vec![cfg.files_label.clone(), crate::TERM_LABEL.into(), "Store".into()] } else { fixture },
                installed, app: 0, settings: 0, notice: String::new(), confirm: false, signout: false,
                files: if cfg.start == Screen::Files { Some(Files::open()) } else { None },
                terminal: None, store: None, demo,
-               files_origin: Screen::Apps, directory, wifi, updates: Updates::new(demo), timezone }
+               files_origin: Screen::Apps, terminal_origin: Screen::Apps, directory, wifi, updates: Updates::new(demo), timezone }
     }
 
     pub fn interact(&mut self, key: Key, cfg: &mut Config, width: usize, escape_hold: bool) -> bool {
@@ -146,8 +147,8 @@ impl State {
             Screen::Home => {
                 self.selected = cycle(self.selected, step, 4);
                 if key == Key::Enter {
-                    self.screen = [Screen::Apps, Screen::Files, Screen::System, Screen::Settings][self.selected];
-                    if self.screen == Screen::Files { self.open_files(Screen::Home); }
+                    self.screen = [Screen::Apps, Screen::Terminal, Screen::System, Screen::Settings][self.selected];
+                    if self.screen == Screen::Terminal { self.open_terminal(Screen::Home); }
                 }
             }
             Screen::Apps => {
@@ -159,8 +160,7 @@ impl State {
                         self.screen = Screen::Store;
                     }
                     else {
-                        self.terminal = Some(Terminal::open(self.demo));
-                        self.screen = Screen::Terminal;
+                        self.open_terminal(Screen::Apps);
                     }
                 }
                 else if !self.apps.is_empty() {
@@ -216,10 +216,16 @@ impl State {
         if self.return_to == Screen::Store { self.return_to = Screen::Apps; }
     }
 
+    fn open_terminal(&mut self, origin: Screen) {
+        self.terminal = Some(Terminal::open(self.demo));
+        self.terminal_origin = origin;
+        self.screen = Screen::Terminal;
+    }
+
     pub fn close_terminal(&mut self) {
         self.terminal = None;
-        if self.screen == Screen::Terminal { self.screen = Screen::Apps; }
-        if self.return_to == Screen::Terminal { self.return_to = Screen::Apps; }
+        if self.screen == Screen::Terminal { self.screen = self.terminal_origin; }
+        if self.return_to == Screen::Terminal { self.return_to = self.terminal_origin; }
     }
 
     pub fn lock(&mut self) {

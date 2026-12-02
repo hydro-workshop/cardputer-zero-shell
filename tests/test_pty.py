@@ -191,9 +191,9 @@ def test_home():
             assert p.screen.rows[lines - 2][0][0] != "-"
             assert p.screen.rows[lines - 1][0][0] == " "
             p.send(b"\x1b[B\r")
-            p.expect("> Files")
-            p.send(b"b")
-            p.expect("Files", selected=True)
+            p.expect("> Term")
+            p.send(b"\x1d")
+            p.expect("Term", selected=True)
             p.send(b"x\r")
             p.expect("Battery")
             p.expect("Connected")
@@ -354,7 +354,7 @@ def test_config():
                           "[keys]\nup=k\ndown=j\nleft=a\nview=x\nquit=z\n"
                           "[labels]\napps=Library\n", encoding="ascii")
         with terminal(63, 20, "--config", str(config), "--demo", "home") as p:
-            p.expect("Files", selected=True)
+            p.expect("Term", selected=True)
             p.expect("02:15 AM")
             p.send(b"k\r")
             p.expect("Library")

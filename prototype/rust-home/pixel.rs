@@ -160,7 +160,7 @@ impl Pixel {
     }
     fn home(&mut self, cfg: &Config, frame: &Frame<'_>) {
         let menu = if cfg.visible { 190 } else { CONTENT_WIDTH };
-        for (index, icon) in ICONS.iter().enumerate() {
+        for (index, icon) in [ICONS[0], TERMINAL_ICON, ICONS[2], ICONS[3]].into_iter().enumerate() {
             let y = 3 + 41 * index as u16;
             let selected = index == frame.selected;
             let bounds = [CONTENT_MARGIN, y, menu, 37];
@@ -371,7 +371,7 @@ impl Pixel {
 
     fn terminal(&mut self, f: &Frame<'_>) {
         let pane = &f.state.terminal.as_ref().unwrap().view;
-        self.header("Terminal", if pane.offset > 0 { "History" } else { "" });
+        self.header(crate::TERM_LABEL, if pane.offset > 0 { "History" } else { "" });
         for row in 0..15 {
             let y = 25 + row as u16 * 8;
             let empty = if row == 0 { pane.message } else { "" };
@@ -388,7 +388,7 @@ impl Pixel {
         use crate::files::Body;
         let files = f.files.as_ref().unwrap();
         let preview = files.body.preview();
-        self.header(&cfg.labels[1], if preview { "Read" } else { "" });
+        self.header(&cfg.files_label, if preview { "Read" } else { "" });
         self.zone(11, [2, 22, 316, 10], &files.location, |p| p.text(LIST_LABEL_X, 23, &files.location, p.quiet, 1));
         match &files.body {
             Body::Directory { rows, first, count } => {

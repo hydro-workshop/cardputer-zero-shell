@@ -23,7 +23,8 @@ use std::{env, fs, io::{self, IsTerminal, Write}, path::{Path, PathBuf},
 
 const VERSION: &str = include_str!("../../VERSION");
 const COLORS: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
-const ITEMS: [&str; 4] = ["apps", "files", "system", "settings"];
+const ITEMS: [&str; 4] = ["apps", "term", "system", "settings"];
+const TERM_LABEL: &str = "Term";
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Screen { Home, Apps, Files, Terminal, Store, System, Settings, Wifi, Updates, Timezone, Lock(bool), Sleep }
@@ -43,14 +44,14 @@ impl Screen {
 struct Config {
     fg: usize, bg: usize, bright: bool, visible: bool, twelve: bool, pixel: bool,
     refresh: u64, timeouts: [u64; 3], fixed: [bool; 3], selected: usize,
-    labels: [String; 4], keys: [u8; 7], grid: bool, start: Screen,
+    labels: [String; 4], files_label: String, keys: [u8; 7], grid: bool, start: Screen,
     base: (usize, usize), theme: usize,
 }
 impl Default for Config {
     fn default() -> Self {
         Self { fg: 2, bg: 0, bright: true, visible: true, twelve: false, pixel: false,
                refresh: 30, timeouts: [60, 10, 0], fixed: [false; 3], selected: 0,
-               labels: ["Apps", "Files", "System", "Settings"].map(str::to_owned), keys: *b"fxzcblv",
+               labels: ["Apps", TERM_LABEL, "System", "Settings"].map(str::to_owned), files_label: "Files".into(), keys: *b"fxzcblv",
                grid: true, start: Screen::Home, base: (2, 0), theme: 0 }
     }
 }
@@ -126,15 +127,19 @@ impl Config {
                 ("status", "visible") => cfg.visible = flag(value)?,
                 ("status", "refresh_seconds") => cfg.refresh = number(value, 5)?,
                 ("navigation", "default_item") => {
-                    cfg.selected = ITEMS.iter().position(|&item| item == value)
+                    let item = if value == "files" { "term" } else { value }; // Previous name of the second Home slot.
+                    cfg.selected = ITEMS.iter().position(|&name| name == item)
                         .ok_or_else(|| invalid("unsupported default item"))?;
                 }
                 ("labels", name) => {
-                    let index = ITEMS.iter().position(|&item| item == name).ok_or_else(|| invalid("unknown label"))?;
                     if !(1..=14).contains(&value.len()) || !value.bytes().all(|b| (32..=126).contains(&b)) {
                         return Err(invalid("labels require 1 to 14 printable ASCII characters"));
                     }
-                    cfg.labels[index] = value.into();
+                    if name == "files" { cfg.files_label = value.into(); }
+                    else {
+                        let index = ITEMS.iter().position(|&item| item == name).ok_or_else(|| invalid("unknown label"))?;
+                        cfg.labels[index] = value.into();
+                    }
                 }
                 ("keys", name) if ["up", "down", "left", "right", "back", "lock", "view"].contains(&name) => {
                     let index = ["up", "down", "left", "right", "back", "lock", "view"].iter().position(|&k| k == name).unwrap();

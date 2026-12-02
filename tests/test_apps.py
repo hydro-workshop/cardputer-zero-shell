@@ -51,12 +51,12 @@ def test_lifecycle(work):
             path.write_text("#!/usr/bin/python3 -I\n" + data + "\n")
             path.chmod(0o755)
         with Pty([SHELL, "--demo", "home", "--renderer", "ansi"], work, env_extra=env) as ui:
-            ui.until(b"Files")
-            ui.send(b"x\r")
+            ui.until(b"Term")
+            ui.send(b"\r\r")
             ui.until(expected)
             assert ui.process.poll() is None
             ui.send(b"b")
-            ui.until(b"Settings")
+            ui.until(b"[GRID]")
 
 
 def test_terminal(work):
@@ -72,7 +72,7 @@ def test_terminal(work):
                 assert b"\x1b]52;" not in data
                 screen.feed(data)
 
-        expect("Terminal")
+        expect("Term")
         ui.send(b"c\r")
         expect("Ctrl-]")
         ui.send(b"stty size; printf '%s:%s\\n' \"$TERM\" \"$(test -t 0 && echo tty)\"\r")
@@ -201,7 +201,7 @@ print("read:" + (received.hex() or "eof"), flush=True)
     for managed in (False, True):
         with Pty(command, work, managed=managed,
                  env_extra={"TERM": "linux" if managed else "xterm"}) as ui:
-            ui.until(b"Terminal")
+            ui.until(b"Term")
             ui.send(b"c\r")
             shown = ui.until(b"Ctrl-]")
             if prompt not in shown:
@@ -239,7 +239,7 @@ link.recv(256)
     executable.chmod(0o755)
     with Pty([SHELL, "--demo", "apps", "--renderer", "ansi"], work,
              env_extra={"CZ_TEST_APPS_DIR": str(work)}) as ui:
-        ui.until(b"Terminal")
+        ui.until(b"Term")
         # A single write deliberately queues the launch key and PTY bytes together.
         ui.send(b"c\r\x04\x1b[AaA")
         received = work / "received"
@@ -256,7 +256,7 @@ def test_terminal_idle(work):
     config.write_text("[display]\ntimeout_seconds=1\nlock_timeout_seconds=0\n")
     command = [SHELL, "--demo", "apps", "--renderer", "ansi", "--config", config]
     with Pty(command, work) as ui:
-        ui.until(b"Terminal")
+        ui.until(b"Term")
         ui.send(b"c\r")
         ui.until(b"Ctrl-]")
         ui.send(b"printf '%s-%s\\n' BEFORE IDLE\r")

@@ -170,6 +170,8 @@ def verify_home_menu(rust, work):
     split = png_rgb(image)
     accent = sample(split, 2, 3)
     assert sample(split, 191, 3) == accent
+    font = json.loads((HERE / "assets/bitmap.json").read_text())["font"]
+    assert bitmap_matches(split, "Term", 41, 55, font, 2)
     assert sample(split, 192, 3) == sample(split, 317, 3) == sample(split, 319, 3)
     image.unlink()
     subprocess.run([*command, "--config", config], env=env, check=True)
@@ -333,7 +335,7 @@ def verify_apps(rust, fixture_binary, work):
                 grid_label(app_screen, 0, "Files", 2)
             opened = capture(ui, b"\r")
             assert any(bitmap_matches(opened, "Documents", 20, 39 + 28 * row, font, 2) for row in range(4))
-            assert capture(ui, b"\x1b") == app_screen
+            assert capture(ui, b"b") == app_screen
         assert capture(ui, b"\x1b") != app_screen
     assert (work / "cardputer-zero-ui/view").read_bytes() == b"grid\n"
 
@@ -367,7 +369,7 @@ def verify_files(rust, fixture_binary, work):
     with Pty(memory_argv(fixture_binary, True, ["--demo", "home"]), work, pixels=True,
              env_extra={"HOME": str(home), "CZ_TEST_MEMORY_IMAGE": str(frame)}) as ui:
         capture(ui)
-        launcher = capture(ui, b"x")
+        launcher = capture(ui, b"\r")
         top = capture(ui, b"\r")
         assert top == expected
         assert bitmap_matches(top, "Archive", 20, 39, font, 2)
@@ -396,7 +398,7 @@ def verify_files(rust, fixture_binary, work):
     with Pty([rust, "--demo", "home", "--renderer", "ansi"], work, size=(40, 14),
              env_extra={"HOME": str(home)}) as ui:
         ui.until(b"BAT")
-        ui.send(b"x\r")
+        ui.send(b"\r\r")
         ui.until(b"Archive")
         ui.send(b"xxxx")
         ui.until(b"Projects")
@@ -413,7 +415,7 @@ def verify_files(rust, fixture_binary, work):
         ui.send(b"\r")
         ui.until(clipped(34).encode())
         ui.send(b"b")
-        ui.until(b"BAT")
+        ui.until(b"[GRID]")
 
 
 def verify_settings(rust, fixture_binary, work):

@@ -51,7 +51,7 @@ impl Canvas {
         let menu = split - usize::from(cfg.visible);
         let body = self.h;
         for (index, icon) in [
-            ["+---+", "|>_ |", "+---+"], [" __  ", "/  \\_", "|___|"],
+            ["+---+", "|| ||", "+---+"], ["+---+", "|>_ |", "+---+"],
             [" /-\\ ", "| o |", " \\-/ "], ["-o---", "---o-", "-o---"],
         ].iter().enumerate() {
             let y = (body * index / 4 + body * (index + 1) / 4 - 1) / 2;
@@ -129,7 +129,7 @@ impl Canvas {
         use crate::files::Body;
         let files = f.files.as_ref().unwrap();
         let preview = files.body.preview();
-        self.header(&cfg.labels[1], if preview { "[READ]" } else { "" });
+        self.header(&cfg.files_label, if preview { "[READ]" } else { "" });
         self.text(0, 2, &files.location, DIM);
         match &files.body {
             Body::Directory { rows, .. } => {
@@ -190,7 +190,7 @@ impl Canvas {
 
     fn terminal(&mut self, f: &Frame<'_>) {
         let pane = &f.state.terminal.as_ref().unwrap().view;
-        self.header("Terminal", if pane.offset > 0 { "[HISTORY]" } else { "" });
+        self.header(crate::TERM_LABEL, if pane.offset > 0 { "[HISTORY]" } else { "" });
         for (y, text) in pane.lines.iter().take(self.h - 4).enumerate() {
             self.text(0, y + 2, text, BASE);
         }

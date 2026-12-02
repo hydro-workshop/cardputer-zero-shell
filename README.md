@@ -53,7 +53,7 @@ prerelease.
 
 ## Browse and read files
 
-Open **Files** from Home, or select **Files** in the Apps grid or list and press Enter. Browsing starts in your home directory. Use **F/X** or Up/Down to select, **C** or Enter to open, and **Z** or Left to go up a directory. In a text preview, **F/X** scrolls and **Z** or **Esc** returns to the listing. From the listing, **Esc** returns to the launcher screen you came from.
+Open **Files** from the Apps grid or list. Home has a **Term** shortcut to the terminal. Browsing starts in your home directory. Use **F/X** or Up/Down to select, **C** or Enter to open, and **Z** or Left to go up a directory. In a text preview, **F/X** scrolls and **Z** or **Esc** returns to the listing. From the listing, **Esc** returns to the launcher screen you came from.
 
 Files uses your existing permissions. It lists up to 512 entries per directory and previews the first 16 KiB of UTF-8 text. Long lines wrap. The UI displays only printable ASCII and replaces unsupported characters with question marks. Symlinks, devices, pipes, and binary files are listed with an unavailable preview. Files never edits or executes anything.
 
@@ -153,7 +153,7 @@ honors the old completion signal without showing the countdown.
 On older images, update Ground Zero's cardputer-console-keys helper to the three-second threshold. The UI uses the same marker regardless of that helper's configured duration.
 
 Hold the built-in **Esc** key for three seconds to exit Files, Store, or
-Terminal. The countdown starts after 300 ms and cancels if you let go.
+Term. The countdown starts after 300 ms and cancels if you let go.
 A tap still backs out of a Files preview or Store details, or reaches the
 program running in Terminal. The newer keyboard helper is needed to detect
 a physical Esc hold. With the older helper, use **B** from a Files or Store

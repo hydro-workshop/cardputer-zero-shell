@@ -68,10 +68,10 @@ the usual sudo authentication and typed confirmation. The installer checks the
 approval window before replacing the application. Store catalogue trust is
 provisioned separately through the trusted system image or authorized setup.
 
-## Terminal controls
+## Term controls
 
-Holding the built-in Esc for three seconds closes the session and returns to
-Apps. Without the matching keyboard helper, Ctrl-] is the fallback. Ctrl-^ locks the Shell while
+Open Term from Home or Apps. Holding the built-in Esc for three seconds closes
+the session and returns to the screen you launched it from. Without the matching keyboard helper, Ctrl-] is the fallback. Ctrl-^ locks the Shell while
 retaining the session. Ctrl-underscore and Ctrl-backslash page through
 history in opposite directions. Escape, letter keys, Ctrl-C and Ctrl-D reach
 the PTY. Ctrl-D produces EOF on empty canonical input. Raw programs receive
