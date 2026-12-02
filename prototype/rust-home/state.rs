@@ -66,7 +66,9 @@ impl State {
                files_origin: Screen::Apps, directory, wifi, updates: Updates::new(demo) }
     }
 
-    pub fn interact(&mut self, key: Key, cfg: &mut Config, width: usize) -> bool {
+    pub fn interact(&mut self, key: Key, cfg: &mut Config, width: usize, escape_hold: bool) -> bool {
+        let tap_escape = key == Key::Escape;
+        let key = if tap_escape { Key::Back } else { key };
         if self.screen == Screen::Wifi && self.wifi.typing() {
             self.last_session = Instant::now();
             self.wifi.interact(key);
@@ -102,12 +104,18 @@ impl State {
         self.notice.clear();
         if self.screen == Screen::Files {
             if let Some(files) = &mut self.files {
-                if !files.interact(key) { self.files = None; self.screen = self.files_origin; }
+                if key == Key::Back && !files.view.body.preview() {
+                    if !tap_escape && !escape_hold { self.close_app(); }
+                } else if !files.interact(key) {
+                    self.close_app();
+                }
             }
             return false;
         }
         if self.screen == Screen::Store {
-            if key == Key::Back && self.store.as_ref().is_none_or(|s| !s.view.enhanced()) { self.close_store(); }
+            if key == Key::Back && self.store.as_ref().is_none_or(|s| s.view.details.is_none()) {
+                if !tap_escape && !escape_hold { self.close_store(); }
+            }
             else if let Some(store) = &mut self.store { store.interact(key); }
             return false;
         }
@@ -174,6 +182,15 @@ impl State {
         self.files = Some(Files::open());
         self.files_origin = origin;
         self.screen = Screen::Files;
+    }
+
+    pub fn close_app(&mut self) {
+        match self.screen {
+            Screen::Files => { self.files = None; self.screen = self.files_origin; }
+            Screen::Store => self.close_store(),
+            Screen::Terminal => self.close_terminal(),
+            _ => {}
+        }
     }
 
     pub fn close_store(&mut self) {

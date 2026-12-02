@@ -1,9 +1,11 @@
-# Tab hold countdown
+# Keyboard hold countdowns
 
 On updated Cardputer installations, the popup appears after the built-in Tab
 key has been held for 300 ms. Its bar shows the time remaining in the original
 three-second hold. The v1.6-alpha keyboard helper already supports this, so
-no additional system update is needed for the popup delay.
+no additional system update is needed for the Tab popup delay. Holding the built-in
+Esc key for three seconds to exit an app does require the newer companion,
+even when the older Tab countdown already works.
 Releasing early dismisses it without locking. The keyboard service still
 decides when the screen locks; neither an animation nor a key repeat can lock it.
 
@@ -26,7 +28,10 @@ instead of overwriting the local implementation.
 
 For the previous stock three-second helper, the installed file SHA-256 is
 `ab1323ab5deb486a0f63ddfe3d2991a7be2837cd79648065670575df0b9f03eb`.
-On that system, install the verified new asset and restart the service:
+The v1.6-alpha Tab-countdown helper SHA-256 is
+`6c57507a475cbe7374bf6c51d8b40fd02f5611c464f9e26505259d6ce0604a55`.
+For Esc support, use an asset from a release that includes both gestures.
+Install the verified new asset and restart the service:
 
 ```sh
 sudo install -o root -g root -m 0755 cardputer-console-keys /usr/local/libexec/cardputer-console-keys

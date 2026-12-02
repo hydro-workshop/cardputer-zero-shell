@@ -28,7 +28,7 @@ impl Canvas {
             x += key.len() + meaning.len() + 3;
         }
     }
-    fn hold_popup(&mut self, remaining: u8) {
+    fn hold_popup(&mut self, kind: crate::gesture::Hold, remaining: u8) {
         let (width, height) = (25, 5);
         let (x, y) = ((self.w - width) / 2, (self.h - height) / 2);
         let border = format!("+{}+", "-".repeat(width - 2));
@@ -41,7 +41,7 @@ impl Canvas {
                 self.text(x + width - 1, y + row, "|", DIM);
             }
         }
-        self.text(x + 4, y + 1, "Hold Tab to lock", BASE);
+        self.text(x + (width - kind.title().len()) / 2, y + 1, kind.title(), BASE);
         let fill = (19 * usize::from(remaining) / 100).max(1);
         self.text(x + 3, y + 3, &"#".repeat(fill), SELECTED);
         self.text(x + 3 + fill, y + 3, &"-".repeat(19 - fill), DIM);
@@ -149,7 +149,7 @@ impl Canvas {
             }
         }
         self.text(0, self.h - 3, &files.status, DIM);
-        let keys = crate::file_keys(cfg, preview);
+        let keys = crate::file_keys(cfg, preview, f.escape_hold);
         self.footer(&keys.iter().map(|(k, action)| (&**k, *action)).collect::<Vec<_>>());
     }
     fn store(&mut self, cfg: &Config, f: &Frame<'_>) {
@@ -187,7 +187,11 @@ impl Canvas {
             if self.w < 44 { "Info" } else { "Details" }
         } else { "Get" };
         let move_label = if view.catalogue && self.w == 40 { "Nav" } else { "Move" };
-        self.footer(&[(&movement, move_label), ("Enter", enter), ("R", "Refresh"), ("Esc", "Back")]);
+        let exit = crate::app_exit_keys(cfg, f.escape_hold);
+        let mut keys = vec![(&*movement, move_label), ("Enter", enter)];
+        if !f.escape_hold || self.w >= 48 { keys.push(("R", "Refresh")); }
+        keys.push((&exit.0, exit.1));
+        self.footer(&keys);
     }
 
     fn terminal(&mut self, f: &Frame<'_>) {
@@ -200,7 +204,7 @@ impl Canvas {
             self.rows[row + 2][col].1 = SELECTED;
         }
         self.text(0, self.h - 2, pane.message, DIM);
-        self.footer(&[("Ctrl-]", "Back"), ("Ctrl-^", "Lock")]);
+        self.footer(&[(if f.escape_hold { "Hold Esc" } else { "Ctrl-]" }, "Exit"), ("Ctrl-^", "Lock")]);
     }
     fn system(&mut self, cfg: &Config, f: &Frame<'_>) {
         self.header(&cfg.labels[2], "");
@@ -358,7 +362,7 @@ impl Ansi {
                 Screen::Lock(armed) => c.lock(cfg, f, armed),
                 Screen::Sleep => unreachable!(),
             }
-            if let Some(remaining) = f.hold_remaining { c.hold_popup(remaining); }
+            if let Some((kind, remaining)) = f.hold_popup { c.hold_popup(kind, remaining); }
         }
         let attrs = [
             format!("\x1b[0;{};{};{}m", 30 + cfg.fg, 40 + cfg.bg, if cfg.bright { 1 } else { 22 }),

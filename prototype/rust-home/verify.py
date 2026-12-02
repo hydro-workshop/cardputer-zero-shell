@@ -292,13 +292,13 @@ def verify_apps(rust, fixture_binary, work):
         ui.until(b"[GRID]")
         ui.send(b"\r")
         ui.until(b"Documents")
-        ui.send(b"\x1b")
+        ui.send(b"b")
         ui.until(b"[GRID]")
         ui.send(b"v")
         ui.until(b"[LIST]")
         ui.send(b"\r")
         ui.until(b"Documents")
-        ui.send(b"\x1b")
+        ui.send(b"b")
         ui.until(b"[LIST]")
         ui.send(b"\x1b")
         ui.until(b"Lock")
@@ -377,7 +377,7 @@ def verify_files(rust, fixture_binary, work):
         assert bitmap_matches(scrolled, "Survey line 06", 3, 36, font)
         assert capture(ui, b"\x1b") == child
         assert capture(ui, b"z") == parent
-        assert capture(ui, b"\x1b") == launcher
+        assert capture(ui, b"b") == launcher
 
     with Pty([rust, "--demo", "home", "--renderer", "ansi"], work, size=(40, 14),
              env_extra={"HOME": str(home)}) as ui:
@@ -398,7 +398,7 @@ def verify_files(rust, fixture_binary, work):
         ui.until(b"Projects")
         ui.send(b"\r")
         ui.until(clipped(34).encode())
-        ui.send(b"\x1b")
+        ui.send(b"b")
         ui.until(b"Lock")
 
 

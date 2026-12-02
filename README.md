@@ -26,7 +26,7 @@ ui=./prototype/rust-home/build/cardputer-zero-ui-rust
 | Arrow keys or **F Z X C** | Move. Left and right also change a setting. |
 | **Enter** | Open a screen or change a setting. On the lock screen, press it after Tab. |
 | **Tab**, then **Enter** | Resume the current view from the screen lock. |
-| **Esc** or **B** | Return home. |
+| **Esc** or **B** | Go back in the Shell. Inside apps, a tap of Esc never exits the app. |
 | **V** | Toggle the apps screen between grid and list. |
 | **L** | Lock the current view immediately. |
 | **Hold Tab for 3 seconds** | Lock from the built-in keyboard when the optional hardware service is running. |
@@ -113,7 +113,7 @@ per-user profiles after successful activation when permitted. If saving fails, t
 screen reports a session-only connection. `--demo wifi` and Wi-Fi reached
 from Settings in any demo use simulated networks.
 
-## Built-in keyboard hold-to-lock
+## Built-in keyboard hold gestures
 
 The UI on tty1 listens for the optional hardware-key service. That service validates a continuous three-second Tab hold on updated Ground Zero builds on the built-in keyboard and atomically replaces **/run/cardputer-gestures/tab-hold**. The root-owned directory and regular file must be readable to the UI account and writable only by their owner. Typical modes are 0755 for the directory and 0644 for the marker. The file holds one unsigned decimal CLOCK_MONOTONIC timestamp in nanoseconds followed by a newline.
 
@@ -125,6 +125,14 @@ to an existing installation. If that helper is not installed, the Shell still
 honors the old completion signal without showing the countdown.
 
 On older images, update Ground Zero's cardputer-console-keys helper to the three-second threshold. The UI uses the same marker regardless of that helper's configured duration.
+
+Hold the built-in **Esc** key for three seconds to exit Files, Store, or
+Terminal. The countdown starts after 300 ms and cancels if you let go.
+A tap still backs out of a Files preview or Store details, or reaches the
+program running in Terminal. The newer keyboard helper is needed to detect
+a physical Esc hold. With the older helper, use **B** from a Files or Store
+listing, or **Ctrl-]** in Terminal, to exit. These legacy shortcuts are not
+needed once the new helper is installed.
 
 The UI watches for fresh replacements with inotify. If the directory is absent at launch, holds are unavailable until the next launch. L and Tab→Enter still work. Terminal Tab input and repeats by themselves never trigger a hold. A marker received while blanked or already locked leaves the screen and its timers alone.
 

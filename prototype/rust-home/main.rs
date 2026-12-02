@@ -27,6 +27,7 @@ const ITEMS: [&str; 4] = ["apps", "files", "system", "settings"];
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Screen { Home, Apps, Files, Terminal, Store, System, Settings, Wifi, Updates, Lock(bool), Sleep }
 impl Screen {
+    fn app(self) -> bool { matches!(self, Self::Files | Self::Store | Self::Terminal) }
     fn parse(name: &str) -> io::Result<Self> {
         match name {
             "home" => Ok(Self::Home), "apps" => Ok(Self::Apps), "files" => Ok(Self::Files),
@@ -180,7 +181,7 @@ impl Config {
 struct Frame<'a> {
     screen: Screen, selected: usize, status: &'a Status, clock: String, date: String,
     lock_clock: String, lock_date: String, state: &'a State, files: Option<&'a files::View>, wifi: Option<wifi::View>,
-    store_offset: u16, store_redraw: Option<Instant>, hold_remaining: Option<u8>,
+    store_offset: u16, store_redraw: Option<Instant>, hold_popup: Option<(gesture::Hold, u8)>, escape_hold: bool,
 }
 impl<'a> Frame<'a> {
     fn new(state: &'a mut State, status: &'a Status, opts: &Options, cfg: &Config,
@@ -212,22 +213,28 @@ impl<'a> Frame<'a> {
             .filter(|_| pixels && state.screen == Screen::Store)
             .map_or((0, None), |store| pixel::store_motion(store, Instant::now()));
         Self { screen: state.screen, selected: state.selected, status, clock, date,
-               lock_clock, lock_date, state, files, wifi, store_offset, store_redraw, hold_remaining: None }
+               lock_clock, lock_date, state, files, wifi, store_offset, store_redraw, hold_popup: None, escape_hold: false }
     }
 }
-fn file_keys(cfg: &Config, preview: bool) -> Vec<(String, &'static str)> {
+fn file_keys(cfg: &Config, preview: bool, escape_hold: bool) -> Vec<(String, &'static str)> {
     let mut keys = vec![(cfg.movement(), "Move")];
-    if preview { keys.push((format!("{}/Esc", cfg.key(2)), "Back")); }
+    if preview {
+        keys.push((format!("{}/Esc", cfg.key(2)), "Back"));
+        if escape_hold { keys.push(app_exit_keys(cfg, true)); }
+    }
     else {
         keys.push((format!("{}/Enter", cfg.key(3)), "Open"));
         keys.push((cfg.key(2), "Up"));
-        keys.push(("Esc".into(), "Back"));
+        keys.push(app_exit_keys(cfg, escape_hold));
     }
     keys
 }
+fn app_exit_keys(cfg: &Config, escape_hold: bool) -> (String, &'static str) {
+    (if escape_hold { "Hold Esc".into() } else { cfg.key(4) }, "Exit")
+}
 
 #[derive(Clone, Copy, PartialEq)]
-enum Key { Up, Down, Left, Right, Back, Enter, Tab, Lock, View, Signout, Byte(u8), Other }
+enum Key { Up, Down, Left, Right, Back, Escape, Enter, Tab, Lock, View, Signout, Byte(u8), Other }
 #[derive(Default)]
 struct Input { data: Vec<u8>, deadline: Option<Instant> }
 impl Input {
@@ -246,7 +253,7 @@ impl Input {
             } else if remaining.len() < 2 {
                 break;
             } else if !matches!(remaining[1], b'[' | b'O') {
-                (Key::Back, 1)
+                (Key::Escape, 1)
             } else if let Some(end) = remaining.iter().take(32).skip(2).position(|b| (64..=126).contains(b)) {
                 (match remaining[2 + end] {
                     b'A' => Key::Up, b'B' => Key::Down, b'D' => Key::Left, b'C' => Key::Right,
@@ -265,7 +272,7 @@ impl Input {
     }
     fn expire(&mut self, now: Instant) -> Option<Key> {
         let key = self.deadline.filter(|&due| now >= due)
-            .map(|_| if self.data == b"\x1b" { Key::Back } else { Key::Other });
+            .map(|_| if self.data == b"\x1b" { Key::Escape } else { Key::Other });
         if key.is_some() { *self = Self::default(); }
         key
     }
@@ -394,6 +401,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
     let mut input = Input::default();
     let mut due_status = last_input;
     let mut status = Status::unknown();
+    let mut gesture_screen = None;
     let result = (|| -> io::Result<i32> {
         loop {
             let active = !matches!(&display, Display::Native(backend, _) if !backend.active());
@@ -429,6 +437,14 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                     } else { deadlines.push(idle_due); }
                 }
             }
+            let gesture_active = active && (!console || !matches!(display, Display::Ansi(_))
+                || gesture.is_none() || kms::Vt::foreground().is_ok());
+            let in_app = gesture_active && state.screen.app();
+            if let Some(watch) = &mut gesture {
+                if !gesture_active || matches!(state.screen, Screen::Lock(_) | Screen::Sleep) { watch.clear(); }
+                else if gesture_screen != Some(state.screen) { watch.clear_escape(); }
+            }
+            gesture_screen = Some(state.screen);
             let size = match display { Display::Ansi(_) => linux::size()?, _ => (64, 21) };
             terminal.capture(active && state.screen == Screen::Terminal)?;
             if active {
@@ -448,14 +464,13 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                 }
                 if let Some(deadline) = input.deadline { deadlines.push(deadline); }
                 let mut frame = Frame::new(&mut state, &status, opts, &cfg, size, !matches!(display, Display::Ansi(_)));
-                if !matches!(frame.screen, Screen::Lock(_) | Screen::Sleep) {
-                    if let Some(watch) = &gesture {
-                        let sampled = Instant::now();
-                        let (remaining, redraw_after) = watch.popup();
-                        frame.hold_remaining = remaining;
-                        deadlines.extend(redraw_after.map(|delay| sampled + delay));
-                    }
-                } else if let Some(watch) = &mut gesture { watch.clear(); }
+                if let Some(watch) = &gesture {
+                    frame.escape_hold = watch.escape_available();
+                    let sampled = Instant::now();
+                    let (popup, redraw_after) = watch.popup(in_app);
+                    frame.hold_popup = popup;
+                    deadlines.extend(redraw_after.map(|delay| sampled + delay));
+                }
                 deadlines.extend(frame.store_redraw);
                 match &mut display {
                     Display::Ansi(terminal) => terminal.draw(&cfg, &frame, size)?,
@@ -525,15 +540,26 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                 }
             }
             if signout_due.is_some_and(|due| Instant::now() >= due) { return Ok(75); }
-            if hold && gesture.as_mut().is_some_and(|watch| watch.ready()) && active &&
-                !matches!(state.screen, Screen::Lock(_) | Screen::Sleep) {
-                state.lock();
-                input = Input::default();
-                unsafe { linux::tcflush(0, 0); }
-                continue;
+            let front = gesture_active && (!console || !matches!(display, Display::Ansi(_))
+                || !hold || kms::Vt::foreground().is_ok());
+            let completed = gesture.as_mut().filter(|_| hold).and_then(|watch| {
+                if !front { watch.clear(); }
+                watch.ready(in_app && front)
+            });
+            if let Some(kind) = completed {
+                if front && !matches!(state.screen, Screen::Lock(_) | Screen::Sleep) {
+                    match kind {
+                        gesture::Hold::Tab => state.lock(),
+                        gesture::Hold::Escape => state.close_app(),
+                    }
+                    input = Input::default();
+                    unsafe { linux::tcflush(0, 0); }
+                    continue;
+                }
             }
+            let escape_hold = gesture.as_ref().is_some_and(gesture::GestureWatch::escape_available);
             if let Some(key) = input.expire(Instant::now()) {
-                state.interact(key, &mut cfg, size.0);
+                state.interact(key, &mut cfg, size.0, escape_hold);
             }
             if !keystroke { continue; }
             let n = linux::bytes(0, &mut buffer)?;
@@ -546,7 +572,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
             let mut terminal_start = (state.screen == Screen::Terminal).then_some(0);
             if terminal_start.is_none() {
                 for (key, consumed) in input.read(&buffer[..n]) {
-                    let reset = state.interact(key, &mut cfg, size.0);
+                    let reset = state.interact(key, &mut cfg, size.0, escape_hold);
                     if state.signout { buffer[..n].fill(0); return Ok(75); }
                     if reset { input = Input::default(); break; }
                     if state.screen == Screen::Terminal {
@@ -560,7 +586,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
             if let Some(start) = terminal_start.filter(|&start| start < n) {
                 state.last_session = last_input;
                 let bytes = &buffer[start..n];
-                let shortcut = bytes.iter().position(|byte| matches!(byte, 0x1d | 0x1e));
+                let shortcut = bytes.iter().position(|&byte| byte == 0x1e || (!escape_hold && byte == 0x1d));
                 if let Some(pane) = &mut state.terminal {
                     pane.viewport(size, !matches!(display, Display::Ansi(_)));
                     pane.input(&bytes[..shortcut.unwrap_or(bytes.len())]);

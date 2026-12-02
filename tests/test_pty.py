@@ -192,7 +192,7 @@ def test_home():
             assert p.screen.rows[lines - 1][0][0] == "f"
             p.send(b"\x1b[B\r")
             p.expect("> Files")
-            p.send(b"\x1b")
+            p.send(b"b")
             p.expect("Files", selected=True)
             p.send(b"x\r")
             p.expect("Battery")
@@ -308,7 +308,7 @@ def test_files():
                     p.expect("Empty file" if name == "zero.txt" else "Unsupported file type")
                     p.send(b"z")
                     p.expect(name, selected=True)
-                p.send(b"\x1b")
+                p.send(b"b")
                 p.expect(mode, selected=True)
                 p.stop()
 

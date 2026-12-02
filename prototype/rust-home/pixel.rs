@@ -70,7 +70,7 @@ pub struct Pixel {
     cache: [String; 42],
     layout: Option<(Screen, usize, usize, bool, u8)>,
     clip: Rect,
-    hold_remaining: Option<u8>,
+    hold_overlay: Option<(crate::gesture::Hold, u8)>,
     full: bool,
     bg: u16, ink: u16, quiet: u16, accent: u16,
 }
@@ -79,7 +79,7 @@ impl Pixel {
     pub fn new(cfg: &Config) -> Self {
         let mut pixel = Self {
             data: vec![0; W * H], damage: Vec::with_capacity(24), batch: Vec::new(),
-            cache: std::array::from_fn(|_| String::new()), layout: None, clip: FULL, hold_remaining: None, full: true,
+            cache: std::array::from_fn(|_| String::new()), layout: None, clip: FULL, hold_overlay: None, full: true,
             bg: 0, ink: 0, quiet: 0, accent: 0,
         };
         pixel.palette(cfg);
@@ -364,7 +364,8 @@ impl Pixel {
             }
         }
         let enter = if view.catalogue { "Details" } else { "Get" };
-        self.footer(&[(&cfg.movement(), "Move"), ("Enter", enter), ("R", "Refresh"), ("Esc", "Back")], "");
+        let exit = crate::app_exit_keys(cfg, f.escape_hold);
+        self.footer(&[(&cfg.movement(), "Move"), ("Enter", enter), ("R", "Refresh"), (&exit.0, exit.1)], "");
     }
 
     fn terminal(&mut self, f: &Frame<'_>) {
@@ -380,7 +381,7 @@ impl Pixel {
                 if let Some(col) = cursor { p.rect(3 + 6 * col as u16, y + 7, 5, 1, p.accent); }
             });
         }
-        self.footer(&[("Ctrl-]", "Back"), ("Ctrl-^", "Lock")], "");
+        self.footer(&[(if f.escape_hold { "Hold Esc" } else { "Ctrl-]" }, "Exit"), ("Ctrl-^", "Lock")], "");
     }
     fn files(&mut self, cfg: &Config, f: &Frame<'_>) {
         use crate::files::Body;
@@ -408,7 +409,7 @@ impl Pixel {
             }
         }
         self.zone(12, [2, 145, 316, 7], &files.status, |p| p.text(3, 145, &files.status, p.quiet, 1));
-        let keys = crate::file_keys(cfg, preview);
+        let keys = crate::file_keys(cfg, preview, f.escape_hold);
         self.footer(&keys.iter().map(|(k, action)| (&**k, *action)).collect::<Vec<_>>(), "");
     }
     fn system(&mut self, cfg: &Config, f: &Frame<'_>) {
@@ -534,11 +535,11 @@ impl Pixel {
             else if armed { &[("Enter", "Resume")] } else { &[("Tab", "then Enter")] };
         self.footer(keys, "");
     }
-    fn hold_popup(&mut self, remaining: u8) {
+    fn hold_popup(&mut self, kind: crate::gesture::Hold, remaining: u8) {
         let [x, y, width, height] = HOLD_POPUP;
         self.rect(x, y, width, height, self.quiet);
         self.rect(x + 1, y + 1, width - 2, height - 2, self.bg);
-        self.center(y + 10, "Hold Tab to lock", self.ink, 1);
+        self.center(y + 10, kind.title(), self.ink, 1);
         const BAR: u16 = 128;
         let start = (W as u16 - BAR) / 2;
         self.rect(start, y + 24, BAR, 6, self.selection_tint());
@@ -564,7 +565,7 @@ impl Pixel {
         };
         let key = (screen, cfg.fg, cfg.bg, cfg.bright, option);
         self.full = self.layout != Some(key)
-            || (self.hold_remaining.is_some() && frame.hold_remaining.is_none());
+            || (self.hold_overlay.is_some() && frame.hold_popup.is_none());
         self.layout = Some(key);
         if self.full { self.palette(cfg); }
         if self.full {
@@ -584,14 +585,14 @@ impl Pixel {
             Screen::Lock(armed) => self.lock(cfg, frame, armed),
             Screen::Sleep => {}
         }
-        if let Some(remaining) = frame.hold_remaining {
-            if self.full || self.hold_remaining != Some(remaining)
+        if let Some((kind, remaining)) = frame.hold_popup {
+            if self.full || self.hold_overlay != Some((kind, remaining))
                 || self.damage.iter().any(|r| intersects(*r, HOLD_POPUP)) {
-                self.hold_popup(remaining);
+                self.hold_popup(kind, remaining);
                 if !self.full { self.damage.push(HOLD_POPUP); }
             }
         }
-        self.hold_remaining = frame.hold_remaining;
+        self.hold_overlay = frame.hold_popup;
         if !self.batch.is_empty() {
             // Every nonempty rectangle is clipped within this 320×170 u16 surface.
             unsafe { cz_rects(self.data.as_mut_ptr(), self.batch.as_ptr(), self.batch.len()); }

@@ -55,7 +55,7 @@ def test_lifecycle(work):
             ui.send(b"x\r")
             ui.until(expected)
             assert ui.process.poll() is None
-            ui.send(b"\x1b")
+            ui.send(b"b")
             ui.until(b"Settings")
 
 

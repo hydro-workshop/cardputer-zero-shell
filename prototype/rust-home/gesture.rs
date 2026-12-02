@@ -10,7 +10,16 @@ const MOVED_TO: u32 = 0x80;
 const OVERFLOW: u32 = 0x4000;
 const MAX_HOLD_NS: u64 = 10_000_000_000;
 const POPUP_DELAY_NS: u64 = 300_000_000;
+const ESC_HOLD_NS: u64 = 3_000_000_000;
 const POPUP_TICK_NS: u64 = 65_000_000;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Hold { Tab, Escape }
+impl Hold {
+    pub fn title(self) -> &'static str {
+        match self { Self::Tab => "Hold Tab to lock", Self::Escape => "Hold Esc to exit" }
+    }
+}
 
 pub struct GestureWatch {
     directory: File,
@@ -18,6 +27,10 @@ pub struct GestureWatch {
     timestamp: u64,
     since: u64,
     pending: Option<(u64, u64)>,
+    escape_since: u64,
+    escape_timestamp: u64,
+    escape_pending: Option<(u64, u64)>,
+    escape_available: bool,
     owner: u32,
 }
 impl GestureWatch {
@@ -38,7 +51,11 @@ impl GestureWatch {
         let path = CString::new(format!("/proc/self/fd/{}", directory.as_raw_fd())).unwrap();
         linux::checked(unsafe { inotify_add_watch(fd, path.as_ptr(), MOVED_TO) })?;
         let since = linux::monotonic_ns();
-        Ok(Self { directory, watch, timestamp: since, since, pending: None, owner })
+        let mut result = Self { directory, watch, timestamp: since, since, pending: None,
+                                escape_since: since, escape_timestamp: since, escape_pending: None,
+                                escape_available: false, owner };
+        result.escape_available = result.marker(c"esc-progress", 42).ok().flatten().is_some();
+        Ok(result)
     }
 
     pub fn fd(&self) -> i32 { self.watch.as_raw_fd() }
@@ -46,11 +63,23 @@ impl GestureWatch {
     pub fn clear(&mut self) {
         self.pending = None;
         self.since = linux::monotonic_ns();
+        self.clear_escape();
     }
 
-    pub fn popup(&self) -> (Option<u8>, Option<Duration>) {
-        self.pending.map_or((None, None), |(begin, end)|
-            popup_at(begin, end, linux::monotonic_ns()))
+    pub fn clear_escape(&mut self) {
+        self.escape_pending = None;
+        self.escape_since = linux::monotonic_ns();
+    }
+
+    pub fn escape_available(&self) -> bool { self.escape_available }
+
+    pub fn popup(&self, in_app: bool) -> (Option<(Hold, u8)>, Option<Duration>) {
+        let now = linux::monotonic_ns();
+        let (tab, tab_due) = self.pending.map_or((None, None), |(begin, end)| popup_at(begin, end, now));
+        let (esc, esc_due) = self.escape_pending.filter(|_| in_app)
+            .map_or((None, None), |(begin, end)| popup_at(begin, end, now));
+        let hold = tab.map(|n| (Hold::Tab, n)).or_else(|| esc.map(|n| (Hold::Escape, n)));
+        (hold, tab_due.into_iter().chain(esc_due).min())
     }
 
     fn marker(&self, name: &CStr, maximum: u64) -> io::Result<Option<String>> {
@@ -70,11 +99,18 @@ impl GestureWatch {
         Ok(data.strip_suffix('\n').map(str::to_owned))
     }
 
-    pub fn ready(&mut self) -> bool {
+    fn read_progress(&self, name: &CStr, since: u64, now: u64) -> Option<(u64, u64)> {
+        let (begin, end) = pair(&self.marker(name, 42).ok().flatten()?)?;
+        (begin >= since && begin <= now && now < end && end - begin <= MAX_HOLD_NS)
+            .then_some((begin, end))
+    }
+
+    pub fn ready(&mut self, in_app: bool) -> Option<Hold> {
         let mut events = [0; 8192];
-        let Ok(n) = linux::bytes(self.fd(), &mut events) else { return false; };
+        let n = linux::bytes(self.fd(), &mut events).ok()?;
         let mut offset = 0;
         let (mut completed, mut progress_changed) = (false, false);
+        let (mut esc_completed, mut esc_changed) = (false, false);
         while offset + 16 <= n {
             let mask = u32::from_ne_bytes(events[offset + 4..offset + 8].try_into().unwrap());
             let size = u32::from_ne_bytes(events[offset + 12..offset + 16].try_into().unwrap()) as usize;
@@ -83,28 +119,46 @@ impl GestureWatch {
             let name = events[offset..offset + size].split(|&b| b == 0).next();
             completed |= mask & MOVED_TO != 0 && name == Some(b"tab-hold");
             progress_changed |= mask & OVERFLOW != 0 || mask & MOVED_TO != 0 && name == Some(b"tab-progress");
+            esc_completed |= mask & MOVED_TO != 0 && name == Some(b"esc-hold");
+            esc_changed |= mask & OVERFLOW != 0 || mask & MOVED_TO != 0 && name == Some(b"esc-progress");
             offset += size;
         }
         let now = linux::monotonic_ns();
-        if progress_changed {
-            self.pending = self.marker(c"tab-progress", 42).ok().flatten().and_then(|data| {
-                let (begin, end) = data.split_once(' ')?;
-                let (begin, end) = (decimal(begin)?, decimal(end)?);
-                (begin >= self.since && begin <= now && now < end && end - begin <= MAX_HOLD_NS)
-                    .then_some((begin, end))
-            });
+        if progress_changed { self.pending = self.read_progress(c"tab-progress", self.since, now); }
+        if esc_changed {
+            self.escape_available = self.marker(c"esc-progress", 42).ok().flatten().is_some();
+            self.escape_pending = in_app.then(|| self.read_progress(c"esc-progress", self.escape_since, now)).flatten();
         }
         if completed {
             if let Some(timestamp) = self.marker(c"tab-hold", 21).ok().flatten().and_then(|s| decimal(&s)) {
                 if timestamp > self.timestamp && timestamp <= now {
                     self.timestamp = timestamp;
                     self.pending = None;
-                    return true;
+                    return Some(Hold::Tab);
                 }
             }
         }
-        false
+        if in_app && self.escape_available && esc_completed {
+            if let Some((begin, end)) = self.marker(c"esc-hold", 42).ok().flatten().and_then(|s| pair(&s)) {
+                if valid_escape(begin, end, self.escape_since, self.escape_timestamp, now) {
+                    self.escape_timestamp = end;
+                    self.escape_pending = None;
+                    return Some(Hold::Escape);
+                }
+            }
+        }
+        None
     }
+}
+
+fn pair(data: &str) -> Option<(u64, u64)> {
+    let (begin, end) = data.split_once(' ')?;
+    Some((decimal(begin)?, decimal(end)?))
+}
+
+fn valid_escape(begin: u64, end: u64, since: u64, prior: u64, now: u64) -> bool {
+    begin >= since && end > prior && end <= now
+        && end.checked_sub(begin).is_some_and(|hold| (ESC_HOLD_NS..=MAX_HOLD_NS).contains(&hold))
 }
 
 fn popup_at(begin: u64, end: u64, now: u64) -> (Option<u8>, Option<Duration>) {
@@ -123,6 +177,16 @@ fn popup_at(begin: u64, end: u64, now: u64) -> (Option<u8>, Option<Duration>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escape_completion_requires_a_new_continuous_hold_inside_the_app() {
+        let (begin, end) = (100, ESC_HOLD_NS + 100);
+        assert!(valid_escape(begin, end, begin, 0, end));
+        assert!(!valid_escape(begin, end - 1, begin, 0, end));
+        assert!(!valid_escape(begin, end, begin + 1, 0, end));
+        assert!(!valid_escape(begin, end, begin, end, end));
+        assert!(!valid_escape(begin, end, begin, 0, end - 1));
+    }
 
     #[test]
     fn popup_waits_300_ms_without_extending_the_hold() {

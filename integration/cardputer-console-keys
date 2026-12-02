@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""React to five built-in Cardputer hardware keys without grabbing the keyboard."""
+"""Handle built-in Cardputer hardware keys and hold gestures without grabbing the keyboard."""
 import os
 from pathlib import Path
 import re
@@ -17,12 +17,15 @@ BACKLIGHT = Path('/sys/class/backlight/backlight')
 CARDS = Path('/proc/asound/cards')
 RUNTIME = Path('/run/cardputer-console-keys/volume')
 GESTURES = Path('/run/cardputer-gestures')
-TAB_HOLD_NS = 3_000_000_000
+HOLD_NS = 3_000_000_000
+HOLD_KEYS = {"tab": 15, "esc": 1}
 
 
-class TabHold:
-    def __init__(self, hold_ns=TAB_HOLD_NS):
+class KeyHold:
+    def __init__(self, code, hold_ns=HOLD_NS):
+        self.code = code
         self.hold_ns = hold_ns
+        self.begin = None
         self.deadline = None
         self.pressed = False
         self.syn_dropped = False
@@ -30,24 +33,26 @@ class TabHold:
     def process(self, data, now):
         _, _, kind, code, value = EVENT.unpack(data)
         if kind == 0 and code == 3:  # SYN_DROPPED: state can no longer be trusted.
-            self.deadline = None
+            self.begin = self.deadline = None
             self.pressed = False
             self.syn_dropped = True
         elif kind == 0 and code == 0:
             self.syn_dropped = False
-        elif not self.syn_dropped and kind == 1 and code == 15:  # KEY_TAB on all layers
+        elif not self.syn_dropped and kind == 1 and code == self.code:
             if value == 1 and not self.pressed:
                 self.pressed = True
+                self.begin = now
                 self.deadline = now + self.hold_ns
             elif value == 0:
                 self.pressed = False
-                self.deadline = None
+                self.begin = self.deadline = None
 
     def fire(self, now):
-        if self.deadline is not None and now >= self.deadline:
-            self.deadline = None
-            return True
-        return False
+        if self.deadline is None or now < self.deadline:
+            return None
+        begin = self.begin
+        self.begin = self.deadline = None
+        return begin
 
 
 def publish_marker(name, text, directory=GESTURES):
@@ -67,14 +72,20 @@ def publish_marker(name, text, directory=GESTURES):
 
 
 
-def publish_tab(now, directory=GESTURES):
-    publish_marker("tab-hold", f"{now}\n", directory)
-
-
-def publish_progress(begin=None, end=None, directory=GESTURES):
+def publish_progress(key, begin=None, end=None, directory=GESTURES):
     text = "0\n" if begin is None else f"{begin} {end}\n"
     try:
-        publish_marker("tab-progress", text, directory)
+        publish_marker(f"{key}-progress", text, directory)
+    except OSError:
+        pass
+
+
+def publish_complete(key, begin, now, directory=GESTURES):
+    # Preserve the original Tab protocol. Esc needs its start time so a hold
+    # begun outside the focused app cannot accidentally exit that app.
+    text = f"{now}\n" if key == "tab" else f"{begin} {now}\n"
+    try:
+        publish_marker(f"{key}-hold", text, directory)
     except OSError:
         pass
 
@@ -138,8 +149,13 @@ def volume(action, cards=CARDS, state=RUNTIME, run=mixer):
             run(*args, 'sset', channel, '5%+' if action == 'volume-up' else '5%-')
 
 
+def clear_progress():
+    for key in HOLD_KEYS:
+        publish_progress(key)
+
+
 def main():
-    publish_progress()
+    clear_progress()
     while True:
         for entry in Path('/sys/class/input').glob('event*'):
             if not is_keypad(entry):
@@ -149,32 +165,30 @@ def main():
                 if not stat.S_ISCHR(path.stat().st_mode):
                     continue
                 # No EVIOCGRAB; normal console and VT processing run in parallel.
-                hold = TabHold()
+                holds = {key: KeyHold(code) for key, code in HOLD_KEYS.items()}
                 with path.open('rb', buffering=0) as events:
                     while True:
                         now = monotonic_ns()
-                        timeout = None if hold.deadline is None else max(0, hold.deadline - now) / 1e9
+                        deadline = min((hold.deadline for hold in holds.values()
+                                        if hold.deadline is not None), default=None)
+                        timeout = None if deadline is None else max(0, deadline - now) / 1e9
                         readable, _, _ = select.select((events,), (), (), timeout)
                         if not readable:
                             now = monotonic_ns()
-                            if hold.fire(now):
-                                publish_progress()
-                                try:
-                                    publish_tab(now)
-                                except OSError:
-                                    pass
+                            for key, hold in holds.items():
+                                if (begin := hold.fire(now)) is not None:
+                                    publish_progress(key)
+                                    publish_complete(key, begin, now)
                             continue
                         data = events.read(EVENT.size)
                         if len(data) != EVENT.size:
                             break
                         now = monotonic_ns()
-                        previous = hold.deadline
-                        hold.process(data, now)
-                        if previous != hold.deadline:
-                            if hold.deadline is None:
-                                publish_progress()
-                            else:
-                                publish_progress(now, hold.deadline)
+                        for key, hold in holds.items():
+                            previous = hold.deadline
+                            hold.process(data, now)
+                            if previous != hold.deadline:
+                                publish_progress(key, hold.begin, hold.deadline)
                         action = decode(data)
                         try:
                             if action and action.startswith('brightness-'):
@@ -186,7 +200,7 @@ def main():
             except OSError:
                 pass
             finally:
-                publish_progress()
+                clear_progress()
         sleep(2)
 
 
