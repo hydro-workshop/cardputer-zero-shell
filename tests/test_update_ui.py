@@ -1,5 +1,6 @@
 """Drive Settings → Updates through the actual ANSI and pixel entry points."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,15 +14,17 @@ SOURCE = ROOT / "prototype/rust-home"
 sys.path.insert(0, str(SOURCE))
 from verify import Pty, bitmap_matches, memory_argv, png_rgb
 
-BUILD = SOURCE / "build"
+BUILD = Path(os.environ.get("CZ_TEST_UPDATE_BUILD", SOURCE / "build"))
 CURRENT = (ROOT / "VERSION").read_text().strip()
+MAJOR, MINOR = CURRENT.removesuffix("-alpha").split(".")
+NEWER = f"{MAJOR}.{int(MINOR) + 1}-alpha"
 UP_TO_DATE = "You're already on the latest version."
 FONT = json.loads((SOURCE / "assets/bitmap.json").read_text())["font"]
 
 
 def run(work, pixels, user_updates=False):
     helper = work / "updater-fixture"
-    helper.write_text("""#!/bin/sh
+    helper.write_text(f"""#!/bin/sh
 echo "$*" >> helper-arguments
 /usr/bin/sleep 0.15
 case "$1" in
@@ -36,9 +39,9 @@ case "$1" in
             echo "GitHub HTTPS request failed"
             exit 1
         fi
-        echo "AVAILABLE 1.9-alpha"
+        echo "AVAILABLE {NEWER}"
         ;;
-    stage) echo "STAGED 1.9-alpha" ;;
+    stage) echo "STAGED {NEWER}" ;;
     *) exit 99 ;;
 esac
 """)
@@ -96,9 +99,9 @@ echo "INSTALLED $2"
             assert UP_TO_DATE.encode() not in failed
 
         ui.send(b"\r")
-        display("Available 1.9-alpha", 49)
+        display(f"Available {NEWER}", 49)
         ui.send(b"\r")
-        staged = display("Ready to install 1.9-alpha", 49)
+        staged = display(f"Ready to install {NEWER}", 49)
         if user_updates:
             if pixels:
                 display("Install for your account.", 72)
@@ -107,7 +110,7 @@ echo "INSTALLED $2"
             ui.send(b"\r")
             ui.expected_exit = 76
             assert ui.process.wait(timeout=5) == 76
-            assert (work / "install-arguments").read_text().splitlines() == ["install-shell 1.9-alpha"]
+            assert (work / "install-arguments").read_text().splitlines() == [f"install-shell {NEWER}"]
         else:
             if pixels:
                 display("sudo ./cardputer-zero-ui-update install", 115)
@@ -117,7 +120,7 @@ echo "INSTALLED $2"
             else:
                 display("Settings")
     assert (work / "helper-arguments").read_text().splitlines() == [
-        f"check {CURRENT}", f"check {CURRENT}", f"check {CURRENT}", f"stage {CURRENT} 1.9-alpha",
+        f"check {CURRENT}", f"check {CURRENT}", f"check {CURRENT}", f"stage {CURRENT} {NEWER}",
     ]
 
 

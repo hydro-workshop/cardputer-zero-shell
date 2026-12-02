@@ -430,6 +430,12 @@ fn set_timezone(zone: &str, terminal: &mut linux::Terminal, signals: &linux::Sig
     result
 }
 
+fn gesture_foreground(console: bool, display: &Display) -> bool {
+    #[cfg(cz_test)]
+    if env::var_os("CZ_TEST_TTY").is_some() { return true; }
+    !console || !matches!(display, Display::Ansi(_)) || kms::Vt::foreground().is_ok()
+}
+
 fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<i32> {
     let term = env::var("TERM").unwrap_or_default();
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() || term.is_empty() || term == "dumb" {
@@ -495,8 +501,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                     } else { deadlines.push(idle_due); }
                 }
             }
-            let gesture_active = active && (!console || !matches!(display, Display::Ansi(_))
-                || gesture.is_none() || kms::Vt::foreground().is_ok());
+            let gesture_active = active && (gesture.is_none() || gesture_foreground(console, &display));
             let in_app = gesture_active && state.screen.app();
             if let Some(watch) = &mut gesture {
                 if !gesture_active || matches!(state.screen, Screen::Lock(_) | Screen::Sleep) { watch.clear(); }
@@ -598,8 +603,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                 }
             }
             if signout_due.is_some_and(|due| Instant::now() >= due) { return Ok(75); }
-            let front = gesture_active && (!console || !matches!(display, Display::Ansi(_))
-                || !hold || kms::Vt::foreground().is_ok());
+            let front = gesture_active && (!hold || gesture_foreground(console, &display));
             let completed = gesture.as_mut().filter(|_| hold).and_then(|watch| {
                 if !front { watch.clear(); }
                 watch.ready(in_app && front)
