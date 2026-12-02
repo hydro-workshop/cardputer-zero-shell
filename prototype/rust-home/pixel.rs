@@ -1,5 +1,7 @@
 use crate::{Config, Frame, Screen, store::Store};
 use std::time::Instant;
+#[path = "horizon.rs"]
+mod horizon;
 
 pub const W: usize = 320;
 pub const H: usize = 170;
@@ -157,41 +159,6 @@ impl Pixel {
                 x += width + Self::width(action, 1) + 13;
             }
         });
-    }
-    fn home(&mut self, cfg: &Config, frame: &Frame<'_>) {
-        let menu = if cfg.visible { 190 } else { CONTENT_WIDTH };
-        for (index, icon) in [ICONS[0], TERMINAL_ICON, ICONS[2], ICONS[3]].into_iter().enumerate() {
-            let y = 3 + 41 * index as u16;
-            let selected = index == frame.selected;
-            let bounds = [CONTENT_MARGIN, y, menu, 37];
-            self.zone(index, bounds, if selected { "1" } else { "0" }, |p| {
-                let color = p.selection(bounds, selected);
-                p.spans(10, y + 10, icon, 2, color);
-                let label = &cfg.labels[index];
-                let scale = if Self::width(label, 2) > menu - 44 { 1 } else { 2 };
-                p.text(41, y + if scale == 2 { 11 } else { 15 }, label, color, scale);
-            });
-        }
-        if cfg.visible {
-            self.zone(4, [196, 3, 1, 164], "split", |p| p.rect(196, 3, 1, 164, p.quiet));
-            let status = frame.status;
-            self.zone(5, [205, 3, 113, 45], status.battery_percent(), |p| {
-                p.text(205, 3, "Battery", p.quiet, 1);
-                p.text(205, 15, status.battery_percent(), p.ink, 2);
-            });
-            let name = status.name(19);
-            self.zone(6, [205, 62, 113, 44], &format!("{name}\n{}", status.signal), |p| {
-                p.rect(205, 62, 113, 1, p.quiet);
-                p.text(205, 69, "Wi-Fi", p.quiet, 1);
-                p.text(205, 82, &name, p.ink, if Self::width(&name, 2) <= 113 { 2 } else { 1 });
-                p.text(205, 98, &status.signal, p.quiet, 1);
-            });
-            self.zone(7, [205, 112, 113, 54], &format!("{}\n{}", frame.clock, frame.date), |p| {
-                p.rect(205, 112, 113, 1, p.quiet);
-                p.text(205, 123, &frame.clock, p.ink, 2);
-                p.text(205, 145, &frame.date, p.quiet, 1);
-            });
-        }
     }
     fn right(&mut self, edge: u16, y: u16, text: &str, color: u16, scale: u16) {
         self.text(edge.saturating_sub(Self::width(text, scale)), y, text, color, scale);
@@ -600,11 +567,13 @@ impl Pixel {
         self.layout = Some(key);
         if self.full { self.palette(cfg); }
         if self.full {
-            self.rect(0, 0, 320, 170, if frame.screen == Screen::Sleep { 0 } else { self.bg });
+            if frame.screen != Screen::Home {
+                self.rect(0, 0, 320, 170, if frame.screen == Screen::Sleep { 0 } else { self.bg });
+            }
             self.damage.push(FULL);
         }
         match frame.screen {
-            Screen::Home => self.home(cfg, frame),
+            Screen::Home => horizon::draw(self, cfg, frame),
             Screen::Apps => self.apps(cfg, frame),
             Screen::Files => self.files(cfg, frame),
             Screen::Terminal => self.terminal(frame),

@@ -147,7 +147,8 @@ impl State {
         let mut step = delta(key);
         match self.screen {
             Screen::Home => {
-                self.selected = cycle(self.selected, step, 4);
+                let next = step + isize::from(key == Key::Right) - isize::from(key == Key::Left);
+                self.selected = cycle(self.selected, next, 4);
                 if key == Key::Enter {
                     self.screen = [Screen::Apps, Screen::Terminal, Screen::System, Screen::Settings][self.selected];
                     if self.screen == Screen::Terminal { self.open_app(Screen::Terminal, Screen::Home); }

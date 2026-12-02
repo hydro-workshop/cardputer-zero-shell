@@ -201,7 +201,7 @@ impl Drop for ClockZone {
     fn drop(&mut self) { unsafe { g_time_zone_unref(self.0.as_ptr()); } }
 }
 
-pub fn clock(demo: bool, twelve: bool, zone: Option<&ClockZone>) -> (String, String, String, String) {
+pub fn clock(demo: bool, twelve: bool, zone: Option<&ClockZone>) -> (String, String, String, String, String) {
     let mut tm = Tm::default();
     let mut now = 1_737_425_700;
     unsafe {
@@ -219,7 +219,7 @@ pub fn clock(demo: bool, twelve: bool, zone: Option<&ClockZone>) -> (String, Str
     let short = if twelve { format(c"%I:%M") } else { format(c"%H:%M") };
     let home = if twelve { format(c"%I:%M %p") } else { short.clone() };
     let lock_date = if twelve { format(c"%a  %d %b %Y  %p") } else { format(c"%a  %d %b %Y") };
-    (home, format(c"%d %b %Y"), short, lock_date)
+    (home, format(c"%d %b %Y"), short, lock_date, format(c"%a, %-d %b"))
 }
 
 #[repr(C)]

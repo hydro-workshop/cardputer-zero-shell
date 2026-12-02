@@ -167,23 +167,23 @@ def verify_home_menu(rust, work):
     env = dict(os.environ, HOME=str(work), XDG_CONFIG_HOME=str(work), XDG_STATE_HOME=str(work))
     command = [rust, "--demo", "home", "--snapshot", image]
     subprocess.run(command, env=env, check=True)
-    split = png_rgb(image)
-    accent = sample(split, 2, 3)
-    assert sample(split, 191, 3) == accent
-    font = json.loads((HERE / "assets/bitmap.json").read_text())["font"]
-    assert bitmap_matches(split, "Term", 41, 55, font, 2)
-    assert sample(split, 192, 3) == sample(split, 317, 3) == sample(split, 319, 3)
+    home = png_rgb(image)
+    assert sample(home, 5, 125) != sample(home, 85, 125), "Apps must have visible focus"
+    assert sample(home, 85, 125) == sample(home, 165, 125) == sample(home, 245, 125)
     image.unlink()
     subprocess.run([*command, "--config", config], env=env, check=True)
-    full = png_rgb(image)
-    check_highlight(full, 3, 37, accent=sample(full, 2, 3))
-    assert all(sample(full, x, 164) == sample(full, 0, 164) for x in range(320))
+    hidden = png_rgb(image)
+    assert home[121*960:] == hidden[121*960:], "Hiding status must leave the dock alone"
+    assert any(sample(home, x, y) != sample(hidden, x, y) for x in range(158, 312) for y in range(18, 58))
+    assert all(sample(home, x, y) == sample(hidden, x, y) for x in range(158) for y in range(121))
     config.write_text("[navigation]\ndefault_item=settings\n")
     image.unlink()
     subprocess.run([*command, "--config", config], env=env, check=True)
-    bottom = png_rgb(image)
-    assert sample(bottom, 3, 156) == accent  # The last Home row now extends into the old footer.
-    assert sample(bottom, 150, 152) == accent and sample(bottom, 217, 152) != accent
+    settings = png_rgb(image)
+    assert home[:121*960] == settings[:121*960], "Focus navigation must not change the sky"
+    r, g, b = sample(settings, 245, 125)
+    assert g > r and g > b, "Settings selection should match the mint mockup"
+    assert sample(settings, 5, 125) == sample(home, 85, 125)
 
 
 def verify_apps(rust, fixture_binary, work):
@@ -702,9 +702,9 @@ def verify(baseline, rust, fixture_binary, work):
         with Pty(memory_argv(entry, entry == rust, ["--demo", "home"]), work, pixels=True) as pty:
             assert_damage(pty, 108_800)
             pty.send(b"x")
-            assert_damage(pty, 28_120 if entry == rust else 24_320)
+            assert_damage(pty, 15_680 if entry == rust else 24_320)
             pty.send(b"\x1b[A")
-            assert_damage(pty, 28_120 if entry == rust else 24_320)
+            assert_damage(pty, 15_680 if entry == rust else 24_320)
             pty.send(b"?")
             assert pty.drain() == b""
 
