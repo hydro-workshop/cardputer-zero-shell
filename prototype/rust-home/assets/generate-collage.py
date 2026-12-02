@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bake Home art from the owner-selected collage. Pillow/NumPy/SciPy are dev-only."""
+"""Bake the Collage title, lettering and shortcut glyphs. Pillow/NumPy/SciPy are dev-only."""
 from pathlib import Path
 import sys
 import numpy as np
@@ -28,7 +28,7 @@ for face, size in [("BODY", 12), ("LABEL", 13)]:
         glyphs.append(str(add_mask(im)))
     meta.append(f"const {face}: &[Glyph] = &[\n    " + ",\n    ".join(glyphs) + ",\n];")
 
-def sticker(box, size, paper=None, tape=False):
+def sticker(box, size, tape=False):
     a = np.array(ref.crop(box), dtype=float)
     bright = a.max(2)
     # The cut edge is bright against charcoal. Fill enclosed ink holes so the
@@ -39,21 +39,6 @@ def sticker(box, size, paper=None, tape=False):
         warm = (a[:,:,0] - a[:,:,2] > 38) & (a[:,:,1] > 105)
         opaque = ndimage.binary_fill_holes(ndimage.binary_closing(warm, iterations=1))
         alpha = np.where(opaque,255,0).astype("uint8")
-    if paper is not None:
-        # Remove the mock's demo labels/icons, but retain paper's shadows and
-        # edge fibres. Device names/icons below are placed at runtime.
-        height, w = opaque.shape
-        y, x = np.mgrid[:height,:w]
-        interior = opaque & (x > .075*w) & (x < .94*w) & (y > .09*height) & (y < .96*height)
-        usable = opaque & (a.min(2) > 177)
-        plain = np.median(a[usable],axis=0)
-        texture = (2*np.sin(x*.23+y*.1)+2*np.cos(y*.35-x*.15))[:,:,None]
-        shade = plain[None,None,:] + texture
-        if paper:
-            # Leave a torn cream perimeter around the teal focus paper.
-            inner = (ndimage.distance_transform_edt(opaque) > 7) & interior
-            shade = np.where(inner[:,:,None],shade+np.array([-91,-38,-32]),shade)
-        a = np.where(interior[:,:,None],shade,a)
     rgba = np.dstack((a.clip(0,255).astype("uint8"),alpha))
     image = Image.fromarray(rgba).resize(size, Image.Resampling.LANCZOS)
     entry = len(sprites), *image.size
@@ -67,13 +52,6 @@ def sticker(box, size, paper=None, tape=False):
 
 meta.append("const TITLE: Glyph = "+str(sticker((322,16,577,112),(160,65)))+";")
 meta.append("const TAPE: Glyph = "+str(sticker((247,25,323,72),(43,26),tape=True))+";")
-meta.append("const SIDE_TAPE: Glyph = "+str(sticker((624,86,689,125),(35,22),tape=True))+";")
-meta.append("const FOCUS_TAPE: Glyph = "+str(sticker((239,97,305,114),(39,11),tape=True))+";")
-tiles=[]
-for box in [(335,116,437,187),(455,114,561,188),(577,113,677,187),(335,116,437,187)]:
-    tiles.extend(sticker(box,(72,59),selected) for selected in [False,True])
-meta.append("const TILES: &[Glyph] = &["+", ".join(map(str,tiles))+"];")
-
 def icon(box, size):
     arr=np.array(ref.crop(box))
     s=arr.mean(2)

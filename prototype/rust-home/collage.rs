@@ -3,11 +3,18 @@ use super::{Pixel, Rect, W, rgb565};
 
 type Glyph = (usize, usize, usize);
 include!("assets/collage-assets.rs");
+include!("assets/collage-cards.rs");
 const MASKS: &[u8] = include_bytes!("assets/collage-masks.bin");
 const SPRITES: &[u8] = include_bytes!("assets/collage-sprites.bin");
 const TILE_INK: u16 = 0x18c3;
-const TILE_TOP: usize = 101;
-const TILE_HEIGHT: usize = 68;
+const CARDS: &[u8] = include_bytes!("assets/collage-cards.bin");
+// Left, width, paper top, and the independent icon/label baselines.
+const SLOTS: [(usize, usize, usize, usize, usize); 4] = [
+    (20, 75, 110, 121, 140), (96, 66, 121, 131, 144),
+    (163, 70, 116, 127, 141), (234, 69, 113, 124, 139),
+];
+const CARDS_TOP: u16 = 98;
+const CARDS_BOTTOM: u16 = 167;
 
 fn glyph(ch: char, face: &[Glyph]) -> Glyph {
     face[if (' '..='~').contains(&ch) { ch as usize - 32 } else { b'?' as usize - 32 }]
@@ -61,12 +68,12 @@ fn fill(p: &mut Pixel, [x,y,w,h]: Rect, color: u16) {
 }
 
 
-fn sprite(p: &mut Pixel, x: usize, y: usize, (offset,w,h): Glyph) {
+fn sprite(p: &mut Pixel, data: &[u8], x: usize, y: usize, (offset,w,h): Glyph) {
     debug_assert!(x+w<=W && y+h<=super::H);
     for iy in 0..h {
         let source = offset + 3*iy*w;
         let row = &mut p.data[(y+iy)*W+x..(y+iy)*W+x+w];
-        for (dst, sample) in row.iter_mut().zip(SPRITES[source..source+3*w].chunks_exact(3)) {
+        for (dst, sample) in row.iter_mut().zip(data[source..source+3*w].chunks_exact(3)) {
             if sample[2] != 0 {
                 *dst = blend(*dst, u16::from_le_bytes([sample[0],sample[1]]), sample[2]);
             }
@@ -92,9 +99,8 @@ pub(super) fn draw(p: &mut Pixel, cfg: &crate::Config, frame: &crate::Frame<'_>)
     let ink = rgb565(if cfg.home_light { [33,27,21] } else if cfg.bright { [254,244,222] } else { [212,201,186] });
     if p.full {
         p.data.fill(bg);
-        sprite(p, 80, 27, TITLE);
-        sprite(p, 43, 30, TAPE);
-        sprite(p, 247, 74, SIDE_TAPE);
+        sprite(p, SPRITES, 80, 27, TITLE);
+        sprite(p, SPRITES, 43, 30, TAPE);
     }
     let short_date = frame.date.rsplit_once(' ').map_or(frame.date.as_str(), |(date, _)| date);
     let date_x = 15 + width(&frame.clock, BODY);
@@ -123,21 +129,22 @@ pub(super) fn draw(p: &mut Pixel, cfg: &crate::Config, frame: &crate::Frame<'_>)
             text(p,date_x,5,&short_date,BODY,ink);
         }
     }
-    for index in 0..4 {
-        let left = index*80;
-        let zone = [left as u16, TILE_TOP as u16, 80, TILE_HEIGHT as u16];
+    for (index, &(left, width, top, icon_top, label_top)) in SLOTS.iter().enumerate() {
+        let zone = [left as u16, CARDS_TOP, width as u16, CARDS_BOTTOM - CARDS_TOP];
         let selected = index == frame.selected;
-        let label = fit_label(&cfg.labels[index], 62, LABEL);
+        let label = fit_label(&cfg.labels[index], width - 4, LABEL);
         if !dirty(p, index, zone, &format!("{selected}\n{label}")) { continue; }
         fill(p, zone, bg);
-        let y = TILE_TOP + [5,7,6,5][index];
-        sprite(p, left+4, y, TILES[index*2 + usize::from(selected)]);
+        let tile = TILES[index][usize::from(selected)];
+        sprite(p, CARDS, left + (width - tile.1) / 2, top, tile);
+        if index == 3 {
+            sprite(p, CARDS, left + width - SIDE_TAPE.1, top - 15, SIDE_TAPE);
+        }
         if selected {
-            // A small torn tape at the top of the card follows keyboard focus.
-            sprite(p, left+18, TILE_TOP, FOCUS_TAPE);
+            sprite(p, CARDS, left + (width - FOCUS_TAPE.1) / 2, top - 9, FOCUS_TAPE);
         }
         let icon = ICONS[index];
-        mask(p, left+(80-icon.1)/2, y+8+(20-icon.2)/2, icon, TILE_INK, icon.2);
-        text(p, left+(80-width(&label,LABEL))/2, y+32, &label, LABEL, TILE_INK);
+        mask(p, left + (width - icon.1) / 2, icon_top, icon, TILE_INK, icon.2);
+        text(p, left + (width - self::width(&label, LABEL)) / 2, label_top, &label, LABEL, TILE_INK);
     }
 }

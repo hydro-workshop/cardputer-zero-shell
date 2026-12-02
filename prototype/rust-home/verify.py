@@ -164,8 +164,8 @@ def collage_selection(frame):
     def teal(x, y):
         r,g,b = sample(frame, x, y)
         return g > r + 24 and b > r + 14
-    return [sum(teal(slot*80+x, y) for x in range(9,71) for y in range(116,159)) > 800
-            for slot in range(4)]
+    return [sum(teal(x, y) for x in range(left, left + width) for y in range(112,164)) > 800
+            for left, width in ((20, 75), (96, 66), (163, 70), (234, 69))]
 
 
 def verify_home_menu(rust, work):
@@ -192,7 +192,7 @@ def verify_home_menu(rust, work):
     assert dark[:22*960] != hidden[:22*960]
     settings = render("[navigation]\ndefault_item=settings\n")
     assert collage_selection(settings) == [False,False,False,True]
-    assert dark[:101*960] == settings[:101*960], "focus must not change the title"
+    assert dark[:98*960] == settings[:98*960], "focus must not change the title"
 
 
 def verify_apps(rust, fixture_binary, work):
