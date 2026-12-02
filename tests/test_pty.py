@@ -185,11 +185,11 @@ def test_home():
             assert "78% +" not in p.screen.text()
             p.expect("21 Jan 2025")
             assert "2h 14m" not in p.screen.text()
-            p.expect("l Lock")
+            assert "Enter Open" not in p.screen.text() and "l Lock" not in p.screen.text()
             assert p.screen.rows[0][-1][0] == "%"
             assert p.screen.rows[0][0][1]
-            assert p.screen.rows[lines - 2][0][0] == "-"
-            assert p.screen.rows[lines - 1][0][0] == "f"
+            assert p.screen.rows[lines - 2][0][0] != "-"
+            assert p.screen.rows[lines - 1][0][0] == " "
             p.send(b"\x1b[B\r")
             p.expect("> Files")
             p.send(b"b")
@@ -675,7 +675,6 @@ def measure(configured):
         args = ("--config", str(config)) if configured else ()
         with terminal(63, 20, *args, term="linux") as p:
             p.expect("Apps", selected=True)
-            p.expect("l Lock")
             while p.read(0):
                 pass
             first_ticks, first_rss = proc_usage(p.process.pid)

@@ -81,7 +81,6 @@ impl Config {
 
     fn key(&self, i: usize) -> String { char::from(self.keys[i]).into() }
     fn movement(&self) -> String { format!("{}/{}", char::from(self.keys[0]), char::from(self.keys[1])) }
-    fn lock_key(&self) -> String { char::from(self.keys[5]).into() }
 
     fn load(explicit: Option<&Path>, demo: bool) -> io::Result<Self> {
         let default = xdg("XDG_CONFIG_HOME", ".config").join("config.ini");

@@ -49,7 +49,7 @@ impl Canvas {
     fn home(&mut self, cfg: &Config, f: &Frame<'_>) {
         let split = if cfg.visible { self.w * 5 / 8 } else { self.w };
         let menu = split - usize::from(cfg.visible);
-        let body = self.h - 2;
+        let body = self.h;
         for (index, icon) in [
             ["+---+", "|>_ |", "+---+"], [" __  ", "/  \\_", "|___|"],
             [" /-\\ ", "| o |", " \\-/ "], ["-o---", "---o-", "-o---"],
@@ -79,12 +79,6 @@ impl Canvas {
             self.line(x, clock - 1, n);
             self.text(x, clock, &f.clock, BASE);
             self.text(x, clock + 1, &f.date, DIM);
-        }
-        if f.state.notice.is_empty() {
-            self.footer(&[(&cfg.movement(), "Move"), ("Enter", "Open"), (&cfg.lock_key(), "Lock")]);
-        } else {
-            self.line(0, self.h - 2, self.w);
-            self.text(0, self.h - 1, &f.state.notice, BASE);
         }
     }
     fn padded(&mut self, x: usize, y: usize, width: usize, text: &str, style: usize) {

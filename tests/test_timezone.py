@@ -273,7 +273,7 @@ def run(binary, folder, pixel, mode, geometry):
         if applied:
             clock = datetime.now(ZoneInfo(zone)).strftime("%H:%M")
             ui.send(b"zz\x1b")
-            home_at = (205, 115)
+            home_at = (205, 123)
             display.expect(clock, home_at, 2)
             ui.send(b"l")
             display.expect(clock, ((320 - (len(clock) * 6 - 1) * 8) // 2, 39), 8)

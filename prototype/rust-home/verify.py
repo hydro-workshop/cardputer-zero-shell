@@ -148,8 +148,8 @@ def sample(frame, x, y):
     return frame[at:at + 3]
 
 
-def check_highlight(frame, top, height, edge_rail=False):
-    accent = sample(frame, 3, 156)  # Accent color from the footer's first key.
+def check_highlight(frame, top, height, edge_rail=False, accent=None):
+    if accent is None: accent = sample(frame, 3, 156)
     background = sample(frame, 0, top)
     right = 315 if edge_rail else 317
     assert accent != background
@@ -168,11 +168,20 @@ def verify_home_menu(rust, work):
     command = [rust, "--demo", "home", "--snapshot", image]
     subprocess.run(command, env=env, check=True)
     split = png_rgb(image)
-    assert sample(split, 191, 3) == sample(split, 3, 156)
+    accent = sample(split, 2, 3)
+    assert sample(split, 191, 3) == accent
     assert sample(split, 192, 3) == sample(split, 317, 3) == sample(split, 319, 3)
     image.unlink()
     subprocess.run([*command, "--config", config], env=env, check=True)
-    check_highlight(png_rgb(image), 3, 32)
+    full = png_rgb(image)
+    check_highlight(full, 3, 37, accent=sample(full, 2, 3))
+    assert all(sample(full, x, 164) == sample(full, 0, 164) for x in range(320))
+    config.write_text("[navigation]\ndefault_item=settings\n")
+    image.unlink()
+    subprocess.run([*command, "--config", config], env=env, check=True)
+    bottom = png_rgb(image)
+    assert sample(bottom, 3, 156) == accent  # The last Home row now extends into the old footer.
+    assert sample(bottom, 150, 152) == accent and sample(bottom, 217, 152) != accent
 
 
 def verify_apps(rust, fixture_binary, work):
@@ -306,7 +315,7 @@ def verify_apps(rust, fixture_binary, work):
         ui.send(b"b")
         ui.until(b"[LIST]")
         ui.send(b"\x1b")
-        ui.until(b"Lock")
+        ui.until(b"BAT")
     assert (work / "cardputer-zero-ui/view").read_bytes() == b"list\n"
     with Pty(memory_argv(fixture_binary, True, real), work, pixels=True,
              env_extra={"CZ_TEST_MEMORY_IMAGE": str(png)}) as ui:
@@ -386,7 +395,7 @@ def verify_files(rust, fixture_binary, work):
 
     with Pty([rust, "--demo", "home", "--renderer", "ansi"], work, size=(40, 14),
              env_extra={"HOME": str(home)}) as ui:
-        ui.until(b"Lock")
+        ui.until(b"BAT")
         ui.send(b"x\r")
         ui.until(b"Archive")
         ui.send(b"xxxx")
@@ -404,7 +413,7 @@ def verify_files(rust, fixture_binary, work):
         ui.send(b"\r")
         ui.until(clipped(34).encode())
         ui.send(b"b")
-        ui.until(b"Lock")
+        ui.until(b"BAT")
 
 
 def verify_settings(rust, fixture_binary, work):
@@ -656,7 +665,7 @@ def verify(baseline, rust, fixture_binary, work):
     config = work / "custom.ini"
     config.write_text("[display]\nforeground=cyan\nclock=12h\nbright=off\n"
                       "[navigation]\ndefault_item=files\n[labels]\napps=Applications\n")
-    rg = ["home", "system", "lock"]
+    rg = ["system", "lock"]
     home = work / "fixture-home"
     home.mkdir()
     (home / "docs").mkdir()
@@ -671,7 +680,7 @@ def verify(baseline, rust, fixture_binary, work):
             assert png_rgb(native) == png_rgb(original), (screen, args)
 
     for size in ((64, 21), (63, 20), (40, 14)):
-        for args in (["--demo", "home"], ["--demo", "system"], ["--demo", "lock"]):
+        for args in (["--demo", "system"], ["--demo", "lock"]):
             frames = []
             for entry in (baseline, rust):
                 with Pty([entry, *args, "--renderer", "ansi"], work, size=size,
@@ -684,16 +693,16 @@ def verify(baseline, rust, fixture_binary, work):
                 raise AssertionError((size, args, offset, excerpts))
 
     with Pty([rust, "--demo", "home", "--renderer", "pixel"], work) as pty:
-        frame = pty.until(b"Lock")
-        assert b"using ANSI" in frame and b"Apps" in frame
+        frame = pty.until(b"Apps") + pty.drain()
+        assert b"using ANSI" in frame and b"Enter Open" not in frame and b"l Lock" not in frame
 
     for entry in (baseline, rust):
         with Pty(memory_argv(entry, entry == rust, ["--demo", "home"]), work, pixels=True) as pty:
             assert_damage(pty, 108_800)
             pty.send(b"x")
-            assert_damage(pty, 24_320)
+            assert_damage(pty, 28_120 if entry == rust else 24_320)
             pty.send(b"\x1b[A")
-            assert_damage(pty, 24_320)
+            assert_damage(pty, 28_120 if entry == rust else 24_320)
             pty.send(b"?")
             assert pty.drain() == b""
 
@@ -717,7 +726,7 @@ def verify(baseline, rust, fixture_binary, work):
     before = transitions(baseline, False, unchanged)
     after = transitions(fixture_binary, True, unchanged + settings)
     for index, (left, right) in enumerate(zip(before, after[:len(unchanged)], strict=True)):
-        if index in (0, 6, 7, 12, 13):  # Unchanged Home and Lock frames.
+        if index in (6, 7):  # Unchanged Lock frames.
             assert left == right, f"pixel or damage mismatch after transition {index}"
     for i in range(len(unchanged), len(after)):
         assert after[i - 1][1] != after[i][1], f"Settings failed to redraw after transition {i}"
