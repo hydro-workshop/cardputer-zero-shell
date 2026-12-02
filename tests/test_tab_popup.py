@@ -78,7 +78,7 @@ def test(binary, destination, pixel):
             locked = png_rgb(image)
             assert not bitmap_matches(locked, TITLE, (320 - (len(TITLE) * 6 - 1)) // 2, 75, FONT)
         else:
-            p.until(b"Tab then Enter")
+            p.until(b"[ LOCKED ]")
 
 if __name__ == "__main__":
     fixture = Path(sys.argv[1]).resolve()
