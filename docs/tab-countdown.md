@@ -1,7 +1,7 @@
 # Tab hold countdown
 
 On updated Cardputer installations, the popup appears after the built-in Tab
-key has been held for 500 ms. Its bar shows the time remaining in the original
+key has been held for 300 ms. Its bar shows the time remaining in the original
 three-second hold. The v1.6-alpha keyboard helper already supports this, so
 no additional system update is needed for the popup delay.
 Releasing early dismisses it without locking. The keyboard service still

@@ -9,7 +9,7 @@ unsafe extern "C" {
 const MOVED_TO: u32 = 0x80;
 const OVERFLOW: u32 = 0x4000;
 const MAX_HOLD_NS: u64 = 10_000_000_000;
-const POPUP_DELAY_NS: u64 = 500_000_000;
+const POPUP_DELAY_NS: u64 = 300_000_000;
 const POPUP_TICK_NS: u64 = 65_000_000;
 
 pub struct GestureWatch {
@@ -125,15 +125,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn popup_waits_half_a_second_without_extending_the_hold() {
+    fn popup_waits_300_ms_without_extending_the_hold() {
         let begin = 1_000_000_000;
         let end = begin + 3_000_000_000;
-        assert_eq!(popup_at(begin, end, begin), (None, Some(Duration::from_millis(500))));
-        assert_eq!(popup_at(begin, end, begin + 499_999_999), (None, Some(Duration::from_nanos(1))));
-        assert_eq!(popup_at(begin, end, begin + 500_000_000), (Some(84), Some(Duration::from_millis(65))));
+        assert_eq!(popup_at(begin, end, begin), (None, Some(Duration::from_millis(300))));
+        assert_eq!(popup_at(begin, end, begin + 299_999_999), (None, Some(Duration::from_nanos(1))));
+        assert_eq!(popup_at(begin, end, begin + 300_000_000), (Some(90), Some(Duration::from_millis(65))));
         assert_eq!(popup_at(begin, end, end - 1), (Some(1), Some(Duration::from_nanos(1))));
         assert_eq!(popup_at(begin, end, end), (None, None));
-        assert_eq!(popup_at(begin, begin + 400_000_000, begin), (None, None));
+        assert_eq!(popup_at(begin, begin + 200_000_000, begin), (None, None));
     }
 }
 
