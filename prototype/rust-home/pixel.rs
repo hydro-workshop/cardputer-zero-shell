@@ -304,9 +304,28 @@ impl Pixel {
         let key = cfg.key(6);
         let mut move_keys = cfg.movement();
         if cfg.grid { move_keys.push_str(&format!(" {}/{}", cfg.key(2), cfg.key(3))); }
-        let mut keys = vec![(&*move_keys, "Move"), (&*key, "View"), ("Esc", "Back")];
+        let mut keys = vec![(&*move_keys, "Move"), (&*key, "View"), ("Shift+R", "Running")];
         if state.installed { keys.insert(1, ("Enter", "Open")); }
         self.footer(&keys, "");
+    }
+    fn running(&mut self, cfg: &Config, f: &Frame<'_>) {
+        self.header("Running apps", "");
+        let apps = f.state.running_apps();
+        let selected = f.state.current_running(&apps);
+        if apps.is_empty() {
+            for slot in 0..3 { self.list_row(slot, LIST_TOP + slot as u16 * LIST_ROW, LIST_ROW, ("", ""), false, None); }
+            self.zone(8, [2, 62, 316, 34], "empty", |p| p.center(73, "No apps running", p.quiet, 2));
+        } else {
+            self.zone(8, [2, 62, 316, 34], "list", |_| {});
+            for slot in 0..3 {
+                let app = apps.get(slot).copied();
+                let label = app.map_or("", |app| crate::State::running_label(app, cfg));
+                self.list_row(slot, LIST_TOP + slot as u16 * LIST_ROW, LIST_ROW,
+                              (label, ""), app.is_some() && app == selected, None);
+            }
+        }
+        if apps.is_empty() { self.footer(&[("Esc", "Back")], ""); }
+        else { self.footer(&[("Enter", "Resume"), ("Esc", "Back")], ""); }
     }
     fn store_name(&mut self, y: u16, name: &str, offset: u16, color: u16) {
         let clip = self.clip;
@@ -382,7 +401,7 @@ impl Pixel {
                 if let Some(col) = cursor { p.rect(3 + 6 * col as u16, y + 7, 5, 1, p.accent); }
             });
         }
-        self.footer(&[(if f.escape_hold { "Hold Esc" } else { "Ctrl-]" }, "Exit"), ("Ctrl-^", "Lock")], "");
+        self.footer(&[(if f.escape_hold { "Hold Esc" } else { "Ctrl-]" }, "Exit"), ("Ctrl-^", "Lock"), ("^Space", "Home")], "");
     }
     fn files(&mut self, cfg: &Config, f: &Frame<'_>) {
         use crate::files::Body;
@@ -606,6 +625,7 @@ impl Pixel {
         match frame.screen {
             Screen::Home => self.home(cfg, frame),
             Screen::Apps => self.apps(cfg, frame),
+            Screen::Running => self.running(cfg, frame),
             Screen::Files => self.files(cfg, frame),
             Screen::Terminal => self.terminal(frame),
             Screen::Store => self.store(cfg, frame),

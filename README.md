@@ -33,7 +33,7 @@ ui=./prototype/rust-home/build/cardputer-zero-ui-rust
 | **Shift+S**, then **Enter** | From the lock screen, confirm sign-out of the managed tty1 session. **Esc** cancels. |
 | **Switch to tty2** | Use the stock console. |
 
-Use lowercase **f** for ↑, **z** for ←, **x** for ↓, and **c** for →. These mirror the matching positions in the stock V5 Fn layer. Fn plus those keys also works through the arrow sequences, as do external arrow keys. Login and shell typing use the system keymap. The letter shortcuts keep navigation usable without switching layers. Files opens from Home or from either Apps layout. System displays status read from Linux. The demo Apps fixture is display-only.
+Use lowercase **f** for ↑, **z** for ←, **x** for ↓, and **c** for →. These mirror the matching positions in the stock V5 Fn layer. Fn plus those keys also works through the arrow sequences, as do external arrow keys. Login and shell typing use the system keymap. The letter shortcuts keep navigation usable without switching layers. Term opens from Home; Files, Term and Store are available in either Apps layout. System displays status read from Linux. The demo Apps fixture is display-only.
 
 By default the unlocked UI blanks after 60 seconds of inactivity. Press any key that the terminal delivers to wake to the clock and lock screen. The lock screen defaults to a separate 10-second visible period after a manual lock or wake. The wake key is discarded. Press Tab followed by Enter to resume where you left off. An intervening or reversed key press cannot unlock it. Press **L** to open the same lock screen immediately.
 
@@ -53,7 +53,7 @@ prerelease.
 
 ## Browse and read files
 
-Open **Files** from the Apps grid or list. Home has a **Term** shortcut to the terminal. Browsing starts in your home directory. Use **F/X** or Up/Down to select, **C** or Enter to open, and **Z** or Left to go up a directory. In a text preview, **F/X** scrolls and **Z** or **Esc** returns to the listing. From the listing, **Esc** returns to the launcher screen you came from.
+Open **Files** from the Apps grid or list. Home has a **Term** shortcut to the terminal. Browsing starts in your home directory. Use **F/X** or Up/Down to select, **C** or Enter to open, and **Z** or Left to go up a directory. In a text preview, **F/X** scrolls and **Z** or **Esc** returns to the listing. From the listing, use the Shell’s hold-to-close shortcut to return to the launcher.
 
 Files uses your existing permissions. It lists up to 512 entries per directory and previews the first 16 KiB of UTF-8 text. Long lines wrap. The UI displays only printable ASCII and replaces unsupported characters with question marks. Symlinks, devices, pipes, and binary files are listed with an unavailable preview. Files never edits or executes anything.
 
@@ -112,6 +112,20 @@ it in process arguments or writing it to disk. NetworkManager saves new
 per-user profiles after successful activation when permitted. If saving fails, the
 screen reports a session-only connection. `--demo wifi` and Wi-Fi reached
 from Settings in any demo use simulated networks.
+
+## Switch between running apps
+
+Press **Ctrl+Space** in an app to go Home without closing it. From Home or
+Apps, press **Shift+R** to see **Running apps**. Use **F/X** or **Up/Down**
+to select an app and **Enter** to resume it; **Esc** goes back. Opening an
+already running app from Home or Apps also resumes the same session.
+
+Files keeps its current folder or preview. Term keeps its command and shell
+running while you switch, without drawing the terminal in the background.
+Hold the built-in **Esc** for three seconds to close the active app when the
+keyboard companion is installed. App sessions do not survive signing out,
+restarting the Shell, or rebooting. **Ctrl+Space** is reserved by the Shell
+and is not passed to Term.
 
 ## Timezone
 

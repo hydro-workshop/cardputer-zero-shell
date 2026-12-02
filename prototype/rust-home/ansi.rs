@@ -121,9 +121,22 @@ impl Canvas {
             if start + columns * rows < state.apps.len() { self.text(self.w - 1, self.h - 3, "v", DIM); }
         }
         let key = cfg.key(6);
-        let mut keys = vec![(&*key, "View"), ("Esc", "Back")];
+        let mut keys = vec![(&*key, "View"), ("Shift+R", "Running")];
+        if self.w >= 46 { keys.push(("Esc", "Back")); }
         if state.installed { keys.insert(0, ("Enter", "Open")); }
         self.footer(&keys);
+    }
+    fn running(&mut self, cfg: &Config, f: &Frame<'_>) {
+        self.header("Running apps", "");
+        let apps = f.state.running_apps();
+        let selected = f.state.current_running(&apps);
+        if apps.is_empty() { self.center(self.h / 2, "No apps running", BASE); }
+        for (i, &app) in apps.iter().enumerate() {
+            let label = crate::State::running_label(app, cfg);
+            self.padded(1, 3 + i * 2, self.w - 2, label, if selected == Some(app) { SELECTED } else { BASE });
+        }
+        if apps.is_empty() { self.footer(&[("Esc", "Back")]); }
+        else { self.footer(&[("Enter", "Resume"), ("Esc", "Back")]); }
     }
     fn files(&mut self, cfg: &Config, f: &Frame<'_>) {
         use crate::files::Body;
@@ -198,7 +211,7 @@ impl Canvas {
             self.rows[row + 2][col].1 = SELECTED;
         }
         self.text(0, self.h - 2, pane.message, DIM);
-        self.footer(&[(if f.escape_hold { "Hold Esc" } else { "Ctrl-]" }, "Exit"), ("Ctrl-^", "Lock")]);
+        self.footer(&[(if f.escape_hold { "Hold Esc" } else { "Ctrl-]" }, "Exit"), ("Ctrl-^", "Lock"), ("^Space", "Home")]);
     }
     fn system(&mut self, cfg: &Config, f: &Frame<'_>) {
         self.header(&cfg.labels[2], "");
@@ -381,6 +394,7 @@ impl Ansi {
             match f.screen {
                 Screen::Home => c.home(cfg, f),
                 Screen::Apps => c.apps(cfg, f),
+                Screen::Running => c.running(cfg, f),
                 Screen::Files => c.files(cfg, f),
                 Screen::Terminal => c.terminal(f),
                 Screen::Store => c.store(cfg, f),

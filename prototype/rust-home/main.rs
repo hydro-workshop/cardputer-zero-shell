@@ -25,11 +25,13 @@ const VERSION: &str = include_str!("../../VERSION");
 const COLORS: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
 const ITEMS: [&str; 4] = ["apps", "term", "system", "settings"];
 const TERM_LABEL: &str = "Term";
+const SWITCH_KEY: u8 = 0; // Ctrl+Space on the Linux console.
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Screen { Home, Apps, Files, Terminal, Store, System, Settings, Wifi, Updates, Timezone, Lock(bool), Sleep }
+enum Screen { Home, Apps, Running, Files, Terminal, Store, System, Settings, Wifi, Updates, Timezone, Lock(bool), Sleep }
 impl Screen {
-    fn app(self) -> bool { matches!(self, Self::Files | Self::Store | Self::Terminal) }
+    const APP_SCREENS: [Self; 3] = [Self::Files, Self::Terminal, Self::Store];
+    fn app(self) -> bool { Self::APP_SCREENS.contains(&self) }
     fn parse(name: &str) -> io::Result<Self> {
         match name {
             "home" => Ok(Self::Home), "apps" => Ok(Self::Apps), "files" => Ok(Self::Files),
@@ -476,15 +478,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
             let mut deadlines = Vec::with_capacity(5);
             state.wifi.poll();
             state.timezone.poll();
-            if let Some(file) = &mut state.files {
-                file.pump(0);
-            }
-            if let Some(pane) = &mut state.terminal {
-                if !pane.pump() { state.close_terminal(); }
-            }
-            if let Some(pane) = &mut state.store {
-                if !pane.pump() { state.close_store(); }
-            }
+            state.pump_apps();
             if state.wifi.busy() || state.timezone.busy() { deadlines.push(now + Duration::from_millis(100)); }
             let signout_due = (managed && cfg.timeouts[2] != 0)
                 .then(|| state.last_session + Duration::from_secs(cfg.timeouts[2]));
@@ -560,16 +554,30 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                     }
                 }
             }
-            deadlines.extend(state.files.as_ref().and_then(files::Files::deadline));
-            deadlines.extend(state.terminal.as_ref().and_then(terminal::Terminal::deadline));
-            deadlines.extend(state.store.as_ref().and_then(store::Store::deadline));
-            let store_fd = state.store.as_ref().map_or(-1, store::Store::fd);
             let gesture_fd = gesture.as_ref().map_or(-1, |watch| watch.fd());
-            let files_fd = state.files.as_ref().map_or(-1, files::Files::fd);
-            let terminal_fd = state.terminal.as_ref().map_or(-1, terminal::Terminal::fd);
-            let [keystroke, notification, hold, update_done, _, _, _] = linux::wait(
-                [if active { 0 } else { -1 }, signals.fd(), gesture_fd, state.updates.fd(), files_fd, terminal_fd, store_fd],
-                deadlines.into_iter().min())?;
+            let deadline = deadlines.into_iter().min();
+            // Keep draining hidden panes (notably Term's PTY) without constructing or
+            // repainting the visible frame just because a hidden command produced output.
+            let [keystroke, notification, hold, update_done, _, _, _] = loop {
+                let [files_fd, terminal_fd, store_fd] = Screen::APP_SCREENS.map(|app| state.app_fd(app));
+                let app_deadline = [state.files.as_ref().and_then(files::Files::deadline),
+                                    state.terminal.as_ref().and_then(terminal::Terminal::deadline),
+                                    state.store.as_ref().and_then(store::Store::deadline)]
+                    .into_iter().flatten().min();
+                let due = deadline.into_iter().chain(app_deadline).min();
+                let ready = linux::wait([if active { 0 } else { -1 }, signals.fd(), gesture_fd,
+                    state.updates.fd(), files_fd, terminal_fd, store_fd], due)?;
+                let now = Instant::now();
+                if ready[..4].iter().any(|&event| event) || !ready[4..].iter().any(|&event| event)
+                    || due.is_some_and(|due| now >= due)
+                    || (active && Screen::APP_SCREENS.iter().zip(&ready[4..]).any(|(app, &event)| event && *app == state.screen)) {
+                    break ready;
+                }
+                let before = (active && state.screen == Screen::Running).then(|| state.running_apps());
+                state.pump_apps();
+                // The list only changes when a hidden app starts or exits, not when it prints.
+                if before.is_some_and(|apps| apps != state.running_apps()) { break ready; }
+            };
             if update_done {
                 state.updates.complete();
                 if state.updates.restart() { return Ok(76); }
@@ -652,14 +660,17 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
             if let Some(start) = terminal_start.filter(|&start| start < n) {
                 state.last_session = last_input;
                 let bytes = &buffer[start..n];
-                let shortcut = bytes.iter().position(|&byte| byte == 0x1e || (!escape_hold && byte == 0x1d));
+                let shortcut = bytes.iter().position(|&byte| matches!(byte, SWITCH_KEY | 0x1e) || (!escape_hold && byte == 0x1d));
                 if let Some(pane) = &mut state.terminal {
                     pane.viewport(size, !matches!(display, Display::Ansi(_)));
                     pane.input(&bytes[..shortcut.unwrap_or(bytes.len())]);
                 }
                 if let Some(at) = shortcut {
-                    if bytes[at] == 0x1d { state.close_terminal(); }
-                    else { state.lock(); }
+                    match bytes[at] {
+                        SWITCH_KEY => state.switch_apps(),
+                        0x1d => state.close_terminal(),
+                        _ => state.lock(),
+                    }
                     input = Input::default();
                 }
             }
