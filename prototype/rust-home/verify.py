@@ -425,22 +425,22 @@ def verify_settings(rust, fixture_binary, work):
         background = sample(frame, 0, 30)
         marks = []
         for row, label in enumerate(labels):
-            y = 30 + row * 30
+            y = 27 + row * 24
             assert bitmap_matches(frame, label, 20, y, font, 2), (row, label)
             if sample(frame, 8, y) != background:
                 marks.append(row)
-                check_highlight(frame, y - 7, 28, edge_rail=True)
+                check_highlight(frame, y - 4, 22, edge_rail=True)
         assert marks == [focus]
 
     with Pty(memory_argv(fixture_binary, True, ["--demo", "settings"]), work, pixels=True,
              env_extra=env) as ui:
         top = capture(ui)
         assert top == snapshots["settings"]
-        check(top, ("Apps view", "Clock", "Home / lock status", "Bright text"), 0)
+        check(top, ("Apps view", "Clock", "Home / lock status", "Bright text", "Theme"), 0)
         middle = capture(ui, b"xxxx")
-        check(middle, ("Home / lock status", "Bright text", "Theme", "Screen timeout"), 2)
+        check(middle, ("Home / lock status", "Bright text", "Theme", "Screen timeout", "Lock timeout"), 2)
         bottom = capture(ui, b"xxxx")
-        check(bottom, ("Screen timeout", "Lock timeout", "Updates", "Wi-Fi"), 3)
+        check(bottom, ("Theme", "Screen timeout", "Lock timeout", "Updates", "Wi-Fi"), 4)
         assert capture(ui, b"\r") == snapshots["wifi"]
         assert capture(ui, b"\x1b") == bottom
         assert capture(ui, b"\x1b") == snapshots["home"]
@@ -455,11 +455,11 @@ def verify_settings(rust, fixture_binary, work):
     with Pty(memory_argv(fixture_binary, True, ["--config", str(config)]), work,
              pixels=True, managed=True, env_extra=env) as ui:
         top = capture(ui)
-        check(top, ("Apps view", "Clock", "Home / lock status", "Bright text"), 0)
+        check(top, ("Apps view", "Clock", "Home / lock status", "Bright text", "Theme"), 0)
         middle = capture(ui, b"xxxx")
-        check(middle, ("Home / lock status", "Bright text", "Theme", "Screen timeout"), 2)
+        check(middle, ("Home / lock status", "Bright text", "Theme", "Screen timeout", "Lock timeout"), 2)
         bottom = capture(ui, b"xxxxx")
-        check(bottom, ("Lock timeout", "Sign-out timeout", "Updates", "Wi-Fi"), 3)
+        check(bottom, ("Screen timeout", "Lock timeout", "Sign-out timeout", "Updates", "Wi-Fi"), 4)
         at = (320 * 22 + 319) * 3
         quiet = top[at:at + 3]
         rail_y = 22
@@ -474,8 +474,8 @@ def verify_settings(rust, fixture_binary, work):
         capture(ui)
         fixed = capture(ui, b"fff")
         value = "3599 s (config)"
-        assert bitmap_matches(fixed, "Sign-out timeout", 20, 93, font)
-        assert bitmap_matches(fixed, value, 293 - (len(value) * 6 - 1), 93, font)
+        assert bitmap_matches(fixed, "Sign-out timeout", 20, 78, font)
+        assert bitmap_matches(fixed, value, 293 - (len(value) * 6 - 1), 78, font)
 
 
 def verify_wifi(rust, fixture_binary, work):

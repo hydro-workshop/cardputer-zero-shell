@@ -9,6 +9,8 @@ const CONTENT_RIGHT: u16 = W as u16 - CONTENT_MARGIN;
 const CONTENT_WIDTH: u16 = CONTENT_RIGHT - CONTENT_MARGIN;
 const LIST_TOP: u16 = 22;
 const LIST_ROW: u16 = 30;
+const SETTINGS_ROW: u16 = 24;
+const SETTINGS_VISIBLE: usize = 5;
 const LIST_LABEL_X: u16 = 20;
 const LIST_VALUE_RIGHT: u16 = 293;
 const STORE_NAME_WIDTH: u16 = 320 - 2 * LIST_LABEL_X;
@@ -441,10 +443,10 @@ impl Pixel {
         let values = f.state.values(cfg);
         let count = values.len();
         let focus = f.state.settings;
-        let first = focus.saturating_sub(LIST_VISIBLE / 2).min(count.saturating_sub(LIST_VISIBLE));
-        let rail = ScrollRail::new(LIST_TOP, LIST_ROW * LIST_VISIBLE as u16, first, count, LIST_VISIBLE);
-        for (slot, (label, value)) in values.into_iter().skip(first).take(LIST_VISIBLE).enumerate() {
-            self.list_row(slot, LIST_TOP + slot as u16 * LIST_ROW, LIST_ROW, (label, &value), first + slot == focus, None);
+        let first = focus.saturating_sub(SETTINGS_VISIBLE / 2).min(count.saturating_sub(SETTINGS_VISIBLE));
+        let rail = ScrollRail::new(LIST_TOP, SETTINGS_ROW * SETTINGS_VISIBLE as u16, first, count, SETTINGS_VISIBLE);
+        for (slot, (label, value)) in values.into_iter().skip(first).take(SETTINGS_VISIBLE).enumerate() {
+            self.list_row(slot, LIST_TOP + slot as u16 * SETTINGS_ROW, SETTINGS_ROW, (label, &value), first + slot == focus, None);
         }
         if let Some(rail) = rail {
             let edge = [316, rail.top, 4, rail.height];
