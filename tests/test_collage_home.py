@@ -1,17 +1,86 @@
 #!/usr/bin/env python3
 """Exercise the live pixel renderer at its 320×170 LCD resolution."""
 from pathlib import Path
+from ast import literal_eval
+import re
 import struct
+import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "prototype/rust-home"))
-from verify import Pty, memory_argv, png_rgb, collage_selection, verify_home_menu
+from verify import Pty, memory_argv, png_rgb, collage_selection, verify_home_menu, sample
+
+ASSETS = Path(__file__).resolve().parents[1] / "prototype/rust-home/assets"
+SLOTS = [(15, 74, 108), (90, 73, 114), (164, 73, 112), (237, 75, 109)]
+TOP, BOTTOM = 94, 167
+LABEL_TOP = 28
+LABELS = ("Apps", "Term", "System", "Settings")
+
+
+def data_table(file, name):
+    return literal_eval(re.search(rf"const {name}: [^=]*= &(\[.*?\]);",
+                                  (ASSETS / file).read_text(), re.S)[1])
+
+
+def check_labels(screen, selected):
+    face = data_table("collage-type.rs", "CARD_LABELS")
+    mask = (ASSETS / "collage-type.bin").read_bytes()
+    cutouts = data_table("collage-cards.rs", "TILES")
+    paper = (ASSETS / "collage-cards.bin").read_bytes()
+    for slot, (name, (left, width, top)) in enumerate(zip(LABELS, SLOTS)):
+        letters = [face[ord(ch) - 32] for ch in name]
+        advance = sum(glyph[1] for glyph in letters)
+        offset, cutout_width, _ = cutouts[slot][slot == selected]
+        assert advance <= cutout_width - 18, name
+        x = left + width // 2 - (advance + 1) // 2
+        y = top + LABEL_TOP
+        paper_x = left + (width - cutout_width) // 2
+        for start, w, h in letters:
+            for row in range(h):
+                for col in range(w):
+                    if mask[start + row * w + col] < 225:
+                        continue
+                    assert max(sample(screen, x + col, y + row)) < 72, (name, x, row, col)
+                    for margin in (-5, 5):
+                        px = x + col - paper_x + margin
+                        assert 0 <= px < cutout_width, name
+                        alpha = paper[offset + 3 * ((LABEL_TOP + row) * cutout_width + px) + 2]
+                        assert alpha >= 192, (name, row, col, margin)
+            x += w
+
 
 binary = str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory() as d:
     work = Path(d)
     verify_home_menu(binary, work)
+    snapshots = {}
+    for palette in ("dark", "light"):
+        for selected, name in enumerate(LABELS):
+            config = work / "label-check.ini"
+            config.write_text(f"[display]\nhome_theme={palette}\n[navigation]\ndefault_item={name.lower()}\n")
+            snapshot = work / "labels.png"
+            subprocess.run([binary, "--demo", "home", "--config", config, "--snapshot", snapshot], check=True)
+            screen = png_rgb(snapshot)
+            snapshots[palette, selected] = screen
+            assert collage_selection(screen) == [i == selected for i in range(4)]
+            check_labels(screen, selected)
+            if palette == "dark" and selected == 3:
+                default_settings = screen
+    config.write_text("[labels]\nsettings=WWWWWWWWWWWWWW\n[navigation]\ndefault_item=settings\n")
+    subprocess.run([binary, "--demo", "home", "--config", config, "--snapshot", snapshot], check=True)
+    custom = png_rgb(snapshot)
+    assert collage_selection(custom) == [False, False, False, True]
+    assert custom != default_settings
+    left, width, _ = SLOTS[-1]
+    for y in range(170):
+        row = y * 320 * 3
+        if TOP <= y < BOTTOM:
+            assert custom[row:row + 3 * left] == default_settings[row:row + 3 * left]
+            end = row + 3 * (left + width)
+            assert custom[end:row + 960] == default_settings[end:row + 960]
+        else:
+            assert custom[row:row + 960] == default_settings[row:row + 960]
     image = work / "live-home.png"
     buttons = [
         (b"c", 1), (b"c", 2), (b"c", 3), (b"z", 2), (b"z", 1), (b"z", 0),
@@ -22,33 +91,40 @@ with tempfile.TemporaryDirectory() as d:
         while len(data) < 8:
             data += ui.receive()
         return struct.unpack("<Q", data)[0], png_rgb(image)
-    with Pty(memory_argv(binary, True, ["--demo", "home"]), work, pixels=True,
-             env_extra={"CZ_TEST_MEMORY_IMAGE": str(image)}) as ui:
-        copied, home = frame(ui)
-        assert copied == 108800
-        slots = [(20, 75), (96, 66), (163, 70), (234, 69)]
-        prior_focus = 0
-        prior_frame = home
-        for button, focus in buttons:
-            ui.send(button)
-            copied, screen = frame(ui)
-            expected = 2 * (167 - 98) * (slots[prior_focus][1] + slots[focus][1])
-            assert copied == expected, (button, copied, expected)
-            assert home[:98*960] == screen[:98*960], "focus must leave the title and status intact"
-            for slot, (left, width) in enumerate(slots):
-                if slot not in (prior_focus, focus):
-                    for y in range(98, 167):
-                        start = (y * 320 + left) * 3
-                        end = start + width * 3
-                        assert prior_frame[start:end] == screen[start:end], (button, slot)
-            prior_focus, prior_frame = focus, screen
-            assert collage_selection(screen) == [i==focus for i in range(4)]
-        ui.send(b"?")
-        assert ui.drain() == b"", "no-op input must produce no damage"
-        ui.send(b"\r")
-        _, apps = frame(ui)
-        assert apps[:121*960] != home[:121*960]
-        ui.send(b"b")
-        _, restored = frame(ui)
-        assert restored == home
-print("Collage dark/light layout, status visibility, directional movement, damage and app return passed")
+    for palette in ("dark", "light"):
+        config.write_text(f"[display]\nhome_theme={palette}\n")
+        with Pty(memory_argv(binary, True, ["--demo", "home", "--config", str(config)]), work, pixels=True,
+                 env_extra={"CZ_TEST_MEMORY_IMAGE": str(image)}) as ui:
+            copied, home = frame(ui)
+            assert copied == 108800
+            assert home == snapshots[palette, 0]
+            slots = [(left, width) for left, width, _ in SLOTS]
+            tiles = data_table("collage-cards.rs", "TILES")
+            area = [2 * width * (tiles[i][0][2] + (15 if i == 3 else 9) + (palette == "light"))
+                    for i, (_, width, _) in enumerate(SLOTS)]
+            prior_focus = 0
+            prior_frame = home
+            for button, focus in buttons:
+                ui.send(button)
+                copied, screen = frame(ui)
+                expected = area[prior_focus] + area[focus]
+                assert copied == expected, (button, copied, expected)
+                assert home[:TOP*960] == screen[:TOP*960], "focus must leave the title and status intact"
+                for slot, (left, width) in enumerate(slots):
+                    if slot not in (prior_focus, focus):
+                        for y in range(TOP, BOTTOM):
+                            start = (y * 320 + left) * 3
+                            end = start + width * 3
+                            assert prior_frame[start:end] == screen[start:end], (button, slot)
+                prior_focus, prior_frame = focus, screen
+                assert screen == snapshots[palette, focus], (palette, button)
+                assert collage_selection(screen) == [i==focus for i in range(4)]
+            ui.send(b"?")
+            assert ui.drain() == b"", "no-op input must produce no damage"
+            ui.send(b"\r")
+            _, apps = frame(ui)
+            assert apps[:121*960] != home[:121*960]
+            ui.send(b"b")
+            _, restored = frame(ui)
+            assert restored == home
+print("Collage label margins, both palettes, status, directional movement, damage and app return passed")

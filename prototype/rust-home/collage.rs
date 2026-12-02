@@ -4,17 +4,19 @@ use super::{Pixel, Rect, W, rgb565};
 type Glyph = (usize, usize, usize);
 include!("assets/collage-assets.rs");
 include!("assets/collage-cards.rs");
+include!("assets/collage-type.rs");
 const MASKS: &[u8] = include_bytes!("assets/collage-masks.bin");
 const SPRITES: &[u8] = include_bytes!("assets/collage-sprites.bin");
 const TILE_INK: u16 = 0x18c3;
+const CARD_TYPE: &[u8] = include_bytes!("assets/collage-type.bin");
 const CARDS: &[u8] = include_bytes!("assets/collage-cards.bin");
-// Left, width, paper top, and the independent icon/label baselines.
-const SLOTS: [(usize, usize, usize, usize, usize); 4] = [
-    (20, 75, 110, 121, 140), (96, 66, 121, 131, 144),
-    (163, 70, 116, 127, 141), (234, 69, 113, 124, 139),
+// Left, width, paper top. Each cutout has a separate dirty rectangle.
+const SLOTS: [(usize, usize, usize); 4] = [
+    (15, 74, 108), (90, 73, 114), (164, 73, 112), (237, 75, 109),
 ];
-const CARDS_TOP: u16 = 98;
-const CARDS_BOTTOM: u16 = 167;
+const LABEL_TOP: usize = 28;
+const ICON_CENTER: usize = 17;
+const LABEL_INSET: usize = 9;
 
 fn glyph(ch: char, face: &[Glyph]) -> Glyph {
     face[if (' '..='~').contains(&ch) { ch as usize - 32 } else { b'?' as usize - 32 }]
@@ -35,21 +37,21 @@ fn blend(under: u16, over: u16, alpha: u8) -> u16 {
     mix(11, 31) | mix(5, 63) | mix(0, 31)
 }
 
-fn mask(p: &mut Pixel, x: usize, y: usize, (offset, w, h): Glyph, color: u16, height: usize) {
+fn mask(p: &mut Pixel, data: &[u8], x: usize, y: usize, (offset, w, h): Glyph, color: u16, height: usize) {
     debug_assert!(x + w <= W && y + h <= super::H);
     for row in 0..h.min(height) {
         let pstart = (y + row) * W + x;
         let mstart = offset + row * w;
-        for (dest, &alpha) in p.data[pstart..pstart + w].iter_mut().zip(&MASKS[mstart..mstart + w]) {
+        for (dest, &alpha) in p.data[pstart..pstart + w].iter_mut().zip(&data[mstart..mstart + w]) {
             if alpha != 0 { *dest = blend(*dest, color, alpha); }
         }
     }
 }
 
-fn text(p: &mut Pixel, mut x: usize, y: usize, value: &str, face: &[Glyph], color: u16) {
+fn text(p: &mut Pixel, data: &[u8], mut x: usize, y: usize, value: &str, face: &[Glyph], color: u16) {
     for ch in value.chars() {
         let mask_glyph = glyph(ch, face);
-        mask(p, x, y, mask_glyph, color, mask_glyph.2);
+        mask(p, data, x, y, mask_glyph, color, mask_glyph.2);
         x += mask_glyph.1;
     }
 }
@@ -80,9 +82,24 @@ fn sprite(p: &mut Pixel, data: &[u8], x: usize, y: usize, (offset,w,h): Glyph) {
         }
     }
 }
+// A one-pixel cast edge is only needed on the low-contrast light paper.
+fn paper_shadow(p: &mut Pixel, x: usize, y: usize, (offset, w, h): Glyph) {
+    let shade = rgb565([126, 100, 76]);
+    for row in 0..h {
+        let start = offset + row * w * 3;
+        let target = (y + row) * W + x;
+        for (dest, sample) in p.data[target..target + w].iter_mut()
+            .zip(CARDS[start..start + w * 3].chunks_exact(3)) {
+            if sample[2] != 0 {
+                *dest = blend(*dest, shade, sample[2] / 5);
+            }
+        }
+    }
+}
+
 fn fit_label(value: &str, room: usize, face: &[Glyph]) -> String {
     if width(value, face) <= room { return value.to_owned(); }
-    let mut remaining = room.saturating_sub(width("...", face));
+    let Some(mut remaining) = room.checked_sub(width("...", face)) else { return String::new(); };
     let mut out = String::new();
     for ch in value.chars() {
         let w = glyph(ch,face).1;
@@ -112,39 +129,47 @@ pub(super) fn draw(p: &mut Pixel, cfg: &crate::Config, frame: &crate::Frame<'_>)
         let zone = [6, 4, 308, 18];
         if dirty(p, 4, zone, &format!("{}\n{short_date}\n{network}\n{battery}\n{}", frame.clock, status.signal)) {
             if !p.full { fill(p, zone, bg); }
-            text(p, 8, 5, &frame.clock, BODY, ink);
-            text(p, date_x, 5, &short_date, BODY, ink);
+            text(p, MASKS, 8, 5, &frame.clock, BODY, ink);
+            text(p, MASKS, date_x, 5, &short_date, BODY, ink);
             let battery_x = 312-width(battery,BODY);
             let network_x = battery_x-13-width(&network,BODY);
             let strong = if status.wifi != "Connected" { rgb565([133,128,119]) } else { ink };
-            mask(p, network_x-16, 8, ICONS[4], strong, 8);
-            text(p, network_x, 5, &network, BODY, ink);
-            text(p, battery_x, 5, battery, BODY, ink);
+            mask(p, MASKS, network_x-16, 8, ICONS[4], strong, 8);
+            text(p, MASKS, network_x, 5, &network, BODY, ink);
+            text(p, MASKS, battery_x, 5, battery, BODY, ink);
         }
     } else {
         let zone = [6, 4, 116, 18];
         if dirty(p, 4, zone, &format!("{}\n{short_date}", frame.clock)) {
             if !p.full { fill(p,zone,bg); }
-            text(p,8,5,&frame.clock,BODY,ink);
-            text(p,date_x,5,&short_date,BODY,ink);
+            text(p, MASKS, 8, 5, &frame.clock,BODY,ink);
+            text(p, MASKS, date_x, 5, &short_date,BODY,ink);
         }
     }
-    for (index, &(left, width, top, icon_top, label_top)) in SLOTS.iter().enumerate() {
-        let zone = [left as u16, CARDS_TOP, width as u16, CARDS_BOTTOM - CARDS_TOP];
+    for (index, &(left, width, top)) in SLOTS.iter().enumerate() {
         let selected = index == frame.selected;
-        let label = fit_label(&cfg.labels[index], width - 4, LABEL);
+        let tile = TILES[index][usize::from(selected)];
+        let tape_room = if index == 3 { 15 } else { 9 };
+        let height = tile.2 + tape_room + usize::from(cfg.home_light);
+        let zone = [left as u16, (top - tape_room) as u16, width as u16, height as u16];
+        let label = fit_label(&cfg.labels[index], tile.1 - 2 * LABEL_INSET, CARD_LABELS);
         if !dirty(p, index, zone, &format!("{selected}\n{label}")) { continue; }
         fill(p, zone, bg);
-        let tile = TILES[index][usize::from(selected)];
-        sprite(p, CARDS, left + (width - tile.1) / 2, top, tile);
-        if index == 3 {
+        let paper_x = left + (width - tile.1) / 2;
+        if cfg.home_light { paper_shadow(p, paper_x, top + 1, tile); }
+        sprite(p, CARDS, paper_x, top, tile);
+        if index == 3 && !selected {
             sprite(p, CARDS, left + width - SIDE_TAPE.1, top - 15, SIDE_TAPE);
         }
         if selected {
             sprite(p, CARDS, left + (width - FOCUS_TAPE.1) / 2, top - 9, FOCUS_TAPE);
         }
-        let icon = ICONS[index];
-        mask(p, left + (width - icon.1) / 2, icon_top, icon, TILE_INK, icon.2);
-        text(p, left + (width - self::width(&label, LABEL)) / 2, label_top, &label, LABEL, TILE_INK);
+        let icon = CARD_ICONS[index];
+        let center = left + width / 2;
+        let icon_x = center - icon.1.div_ceil(2);
+        let icon_y = top + ICON_CENTER - icon.2.div_ceil(2);
+        mask(p, CARD_TYPE, icon_x, icon_y, icon, TILE_INK, icon.2);
+        let label_x = center - self::width(&label, CARD_LABELS).div_ceil(2);
+        text(p, CARD_TYPE, label_x, top + LABEL_TOP, &label, CARD_LABELS, TILE_INK);
     }
 }

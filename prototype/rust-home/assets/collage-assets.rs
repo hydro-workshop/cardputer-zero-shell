@@ -96,6 +96,7 @@ const BODY: &[Glyph] = &[
     (10905, 9, 15),
     (11040, 10, 15),
 ];
+#[allow(dead_code)] // Source for collage-type.py.
 const LABEL: &[Glyph] = &[
     (11190, 5, 16),
     (11270, 6, 16),

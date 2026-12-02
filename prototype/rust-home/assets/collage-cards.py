@@ -55,8 +55,19 @@ def bake(pixels, alpha, scale, tilt=0):
     return entry
 
 
-def cards(box, scale, tilt, erase=None):
+def cards(box, scale, tilt, erase=None, detach_tape=False):
     rgb = np.asarray(REFERENCE.crop(box), dtype="int16")
+    if detach_tape:
+        # The mock's diagonal tape crosses the Settings paper. Remove its
+        # baked pigment before extracting the paper; the two layers can
+        # then be shown independently as focus moves onto this card.
+        r, g, b = rgb.transpose(2, 0, 1)
+        y, x = np.mgrid[:r.shape[0], :r.shape[1]]
+        warm = (x >= 63) & (y < 15) & (r > g + 9) & (r > b + 35) & (g > 112)
+        taped = np.asarray(Image.fromarray(warm.astype("uint8") * 255).filter(ImageFilter.MaxFilter(3))) > 0
+        covered = taped & (y >= 4) & (x <= 94)
+        repair_ink(rgb, covered, ~taped & (x > 15) & (rgb.min(2) > 200))
+        rgb[taped & ~covered] = 0
     shape = silhouette(rgb)
     red, green, blue = rgb.transpose(2, 0, 1)
     teal = shape & (green > red + 22) & (blue > red + 14)
@@ -103,9 +114,9 @@ def tape(box, scale):
 
 tiles = [
     cards((212, 106, 327, 189), .62, 0),
-    cards((341, 118, 438, 187), .62, -2, (359, 125, 424, 178)),
-    cards((454, 115, 561, 187), .61, 1, (469, 120, 551, 179)),
-    cards((575, 112, 680, 187), .61, 2, (597, 118, 661, 179)),
+    cards((341, 118, 438, 187), .68, -2, (359, 125, 424, 178)),
+    cards((454, 115, 561, 187), .65, 1, (469, 120, 551, 179)),
+    cards((575, 112, 680, 187), .67, 2, (597, 118, 661, 179), detach_tape=True),
 ]
 focus = tape((237, 97, 307, 123), .61)
 side = tape((623, 86, 690, 128), .62)

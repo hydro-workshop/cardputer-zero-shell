@@ -26,3 +26,9 @@ stretching it to 320×170. The status line uses live time, date, network and
 battery. Apps, Term, System and Settings use the Shell’s actual labels and
 icons. Their staggered paper bounds and focus tape are contained in four
 independent dirty rectangles.
+
+Run **python3 collage-type.py** to regenerate the shortcut labels and icons
+from the existing masks. The face keeps its original letter height with
+narrower advances. The contents use a consistent centered icon-and-label
+stack with space reserved around the paper edges. Custom labels are fitted
+to the paper with an ellipsis when needed.

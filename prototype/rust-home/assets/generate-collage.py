@@ -26,6 +26,8 @@ for face, size in [("BODY", 12), ("LABEL", 13)]:
         im = Image.new("L", (max(1, round(font.getlength(ch))), size+3))
         ImageDraw.Draw(im).text((0, -2), ch, font=font, fill=255)
         glyphs.append(str(add_mask(im)))
+    if face == "LABEL":
+        meta.append("#[allow(dead_code)] // Source for collage-type.py.")
     meta.append(f"const {face}: &[Glyph] = &[\n    " + ",\n    ".join(glyphs) + ",\n];")
 
 def sticker(box, size, tape=False):
