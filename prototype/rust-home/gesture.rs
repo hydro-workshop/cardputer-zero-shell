@@ -74,7 +74,7 @@ impl GestureWatch {
         let mut events = [0; 8192];
         let Ok(n) = linux::bytes(self.fd(), &mut events) else { return false; };
         let mut offset = 0;
-        let mut (completed, progress_changed) = (false, false);
+        let (mut completed, mut progress_changed) = (false, false);
         while offset + 16 <= n {
             let mask = u32::from_ne_bytes(events[offset + 4..offset + 8].try_into().unwrap());
             let size = u32::from_ne_bytes(events[offset + 12..offset + 16].try_into().unwrap()) as usize;
