@@ -187,7 +187,7 @@ def test_home():
             assert "2h 14m" not in p.screen.text()
             assert "Enter Open" not in p.screen.text() and "l Lock" not in p.screen.text()
             assert p.screen.rows[0][-1][0] == "%"
-            assert p.screen.rows[0][0][1]
+            assert p.screen.rows[(lines // 4 - 1) // 2][0][1]
             assert p.screen.rows[lines - 2][0][0] != "-"
             assert p.screen.rows[lines - 1][0][0] == " "
             p.send(b"\x1b[B\r")
