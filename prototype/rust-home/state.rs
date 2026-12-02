@@ -1,4 +1,4 @@
-use crate::{Config, Key, Screen, SWITCH_KEY, files::Files, terminal::Terminal, store::Store, timezone::Timezone, updates::Updates, wifi::Wifi};
+use crate::{Config, Key, Screen, files::Files, terminal::Terminal, store::Store, timezone::Timezone, updates::Updates, wifi::Wifi};
 use std::{borrow::Cow, fs::{self, DirBuilder, File, OpenOptions}, io::{self, Write}, os::unix::fs::{DirBuilderExt, OpenOptionsExt},
           path::{Path, PathBuf}, time::Instant};
 
@@ -52,8 +52,6 @@ pub struct State {
     files_origin: Screen,
     terminal_origin: Screen,
     store_origin: Screen,
-    running_origin: Screen,
-    running_selected: Option<Screen>,
     directory: Option<PathBuf>,
 }
 
@@ -71,21 +69,10 @@ impl State {
                files: if cfg.start == Screen::Files { Some(Files::open()) } else { None },
                terminal: None, store: None, demo,
                files_origin: Screen::Apps, terminal_origin: Screen::Apps, store_origin: Screen::Apps,
-               running_origin: Screen::Home, running_selected: None, directory, wifi, updates: Updates::new(demo), timezone }
+               directory, wifi, updates: Updates::new(demo), timezone }
     }
 
     pub fn interact(&mut self, key: Key, cfg: &mut Config, width: usize, escape_hold: bool) -> bool {
-        if key == Key::Byte(b'R') && matches!(self.screen, Screen::Home | Screen::Apps) {
-            self.last_session = Instant::now();
-            self.running_origin = self.screen;
-            self.screen = Screen::Running;
-            return true;
-        }
-        if key == Key::Byte(SWITCH_KEY) && !matches!(self.screen, Screen::Lock(_) | Screen::Sleep) {
-            if self.screen == Screen::Home { return false; }
-            self.switch_apps();
-            return true;
-        }
         let tap_escape = key == Key::Escape;
         let key = if tap_escape { Key::Back } else { key };
         if self.screen == Screen::Wifi && self.wifi.typing() {
@@ -156,10 +143,7 @@ impl State {
             if matches!(key, Key::Enter | Key::Right) { self.updates.activate(); }
             return false;
         }
-        if key == Key::Back {
-            self.screen = if self.screen == Screen::Running { self.running_origin } else { Screen::Home };
-            return false;
-        }
+        if key == Key::Back { self.screen = Screen::Home; return false; }
         let mut step = delta(key);
         match self.screen {
             Screen::Home => {
@@ -182,16 +166,6 @@ impl State {
                         step += isize::from(key == Key::Right) - isize::from(key == Key::Left);
                     }
                     self.app = self.app.saturating_add_signed(step).min(self.apps.len() - 1);
-                }
-            }
-            Screen::Running => {
-                let apps = self.running_apps();
-                if let Some(current) = self.current_running(&apps) {
-                    if matches!(key, Key::Enter | Key::Right) { self.open_app(current, Screen::Running); }
-                    else {
-                        let index = apps.iter().position(|app| *app == current).unwrap();
-                        self.running_selected = Some(apps[cycle(index, step, apps.len())]);
-                    }
                 }
             }
             Screen::Settings => {
@@ -227,36 +201,18 @@ impl State {
         }
     }
 
-    pub fn running_apps(&self) -> Vec<Screen> {
-        Screen::APP_SCREENS.into_iter().filter(|&app| self.app_fd(app) >= 0).collect()
-    }
-
-    pub fn current_running(&self, apps: &[Screen]) -> Option<Screen> {
-        self.running_selected.filter(|app| apps.contains(app)).or_else(|| apps.first().copied())
-    }
-
-    pub fn running_label<'a>(app: Screen, cfg: &'a Config) -> &'a str {
-        match app {
-            Screen::Files => &cfg.files_label,
-            Screen::Terminal => crate::TERM_LABEL,
-            Screen::Store => "Store",
-            _ => "",
-        }
-    }
-
-    pub fn switch_apps(&mut self) {
+    pub fn cycle_apps(&mut self) {
+        if matches!(self.screen, Screen::Lock(_) | Screen::Sleep) { return; }
         self.last_session = Instant::now();
         self.notice.clear();
-        match self.screen {
-            Screen::Home => {},
-            Screen::Lock(_) | Screen::Sleep => {},
-            _ => {
-                if self.screen.app() { self.running_selected = Some(self.screen); }
-                self.wifi.conceal();
-                self.timezone.conceal();
-                self.screen = Screen::Home;
-            }
-        }
+        if self.screen == Screen::Wifi { self.wifi.conceal(); }
+        if self.screen == Screen::Timezone { self.timezone.conceal(); }
+        let [files, term, store] = Screen::APP_SCREENS;
+        let ring = [Screen::Home, files, term, store];
+        self.screen = ring.iter().position(|&slot| slot == self.screen)
+            .and_then(|current| ring.iter().cycle().skip(current + 1).take(ring.len())
+                .copied().find(|&slot| slot == Screen::Home || self.app_fd(slot) >= 0))
+            .unwrap_or(Screen::Home);
     }
 
     fn open_app(&mut self, app: Screen, origin: Screen) {

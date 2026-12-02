@@ -25,10 +25,12 @@ const VERSION: &str = include_str!("../../VERSION");
 const COLORS: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
 const ITEMS: [&str; 4] = ["apps", "term", "system", "settings"];
 const TERM_LABEL: &str = "Term";
-const SWITCH_KEY: u8 = 0; // Ctrl+Space on the Linux console.
+const ESC: u8 = 27;
+const ALT_TAB: &[u8; 2] = b"\x1b\t";
+const ESCAPE_WAIT: Duration = Duration::from_millis(40);
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Screen { Home, Apps, Running, Files, Terminal, Store, System, Settings, Wifi, Updates, Timezone, Lock(bool), Sleep }
+enum Screen { Home, Apps, Files, Terminal, Store, System, Settings, Wifi, Updates, Timezone, Lock(bool), Sleep }
 impl Screen {
     const APP_SCREENS: [Self; 3] = [Self::Files, Self::Terminal, Self::Store];
     fn app(self) -> bool { Self::APP_SCREENS.contains(&self) }
@@ -245,7 +247,7 @@ fn app_exit_keys(cfg: &Config, escape_hold: bool) -> (String, &'static str) {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Key { Up, Down, Left, Right, Back, Escape, Enter, Tab, Lock, View, Signout, Byte(u8), Other }
+enum Key { Up, Down, Left, Right, Back, Escape, Enter, Tab, Lock, View, Signout, CycleApps, Byte(u8), Other }
 #[derive(Default)]
 struct Input { data: Vec<u8>, deadline: Option<Instant> }
 impl Input {
@@ -263,6 +265,8 @@ impl Input {
                 }, 1)
             } else if remaining.len() < 2 {
                 break;
+            } else if remaining.starts_with(ALT_TAB) {
+                (Key::CycleApps, ALT_TAB.len())
             } else if !matches!(remaining[1], b'[' | b'O') {
                 (Key::Escape, 1)
             } else if let Some(end) = remaining.iter().take(32).skip(2).position(|b| (64..=126).contains(b)) {
@@ -278,7 +282,7 @@ impl Input {
         }
         self.data[..at].fill(0);
         self.data.drain(..at);
-        self.deadline = (!self.data.is_empty()).then(|| Instant::now() + Duration::from_millis(40));
+        self.deadline = (!self.data.is_empty()).then(|| Instant::now() + ESCAPE_WAIT);
         actions
     }
     fn expire(&mut self, now: Instant) -> Option<Key> {
@@ -442,6 +446,15 @@ fn gesture_foreground(console: bool, display: &Display) -> bool {
     !console || !matches!(display, Display::Ansi(_)) || kms::Vt::foreground().is_ok()
 }
 
+fn cycle_app_input(state: &mut State, mut tail: &[u8]) {
+    state.cycle_apps();
+    while let Some(next) = tail.strip_prefix(ALT_TAB) {
+        state.cycle_apps();
+        tail = next;
+    }
+    // Other buffered bytes belonged to the previous focus (e.g. a password).
+}
+
 fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<i32> {
     let term = env::var("TERM").unwrap_or_default();
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() || term.is_empty() || term == "dumb" {
@@ -468,6 +481,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
     state.updates.enable(managed);
     let mut last_input = state.idle_since;
     let mut input = Input::default();
+    let mut terminal_escape: Option<Instant> = None;
     let mut due_status = last_input;
     let mut status = Status::unknown();
     let mut gesture_screen = None;
@@ -507,6 +521,8 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
             }
             gesture_screen = Some(state.screen);
             let size = match display { Display::Ansi(_) => linux::size()?, _ => (64, 21) };
+            if !active || state.screen != Screen::Terminal { terminal_escape = None; }
+            deadlines.extend(terminal_escape);
             terminal.capture(active && state.screen == Screen::Terminal)?;
             if active {
                 let big = size.0 >= 40 && size.1 >= 14;
@@ -573,10 +589,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                     || (active && Screen::APP_SCREENS.iter().zip(&ready[4..]).any(|(app, &event)| event && *app == state.screen)) {
                     break ready;
                 }
-                let before = (active && state.screen == Screen::Running).then(|| state.running_apps());
                 state.pump_apps();
-                // The list only changes when a hidden app starts or exits, not when it prints.
-                if before.is_some_and(|apps| apps != state.running_apps()) { break ready; }
             };
             if update_done {
                 state.updates.complete();
@@ -611,7 +624,9 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                 }
                 if changed_vt {
                     if let Some(watch) = &mut gesture { watch.clear(); }
-                    state.wifi.conceal(); state.timezone.conceal(); input = Input::default(); continue;
+                    state.wifi.conceal(); state.timezone.conceal(); input = Input::default();
+                    terminal_escape = None;
+                    continue;
                 }
             }
             if signout_due.is_some_and(|due| Instant::now() >= due) { return Ok(75); }
@@ -627,11 +642,16 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                         gesture::Hold::Escape => state.close_app(),
                     }
                     input = Input::default();
+                    terminal_escape = None;
                     unsafe { linux::tcflush(0, 0); }
                     continue;
                 }
             }
             let escape_hold = gesture.as_ref().is_some_and(gesture::GestureWatch::escape_available);
+            if terminal_escape.is_some_and(|due| Instant::now() >= due) {
+                terminal_escape = None;
+                if let Some(pane) = state.terminal.as_mut() { pane.input(&[ESC]); }
+            }
             if let Some(key) = input.expire(Instant::now()) {
                 state.interact(key, &mut cfg, size.0, escape_hold);
             }
@@ -646,6 +666,11 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
             let mut terminal_start = (state.screen == Screen::Terminal).then_some(0);
             if terminal_start.is_none() {
                 for (key, consumed) in input.read(&buffer[..n]) {
+                    if key == Key::CycleApps {
+                        cycle_app_input(&mut state, &buffer[consumed..n]);
+                        input = Input::default();
+                        break;
+                    }
                     let reset = state.interact(key, &mut cfg, size.0, escape_hold);
                     if state.signout { buffer[..n].fill(0); return Ok(75); }
                     if reset { input = Input::default(); break; }
@@ -660,18 +685,30 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
             if let Some(start) = terminal_start.filter(|&start| start < n) {
                 state.last_session = last_input;
                 let bytes = &buffer[start..n];
-                let shortcut = bytes.iter().position(|&byte| matches!(byte, SWITCH_KEY | 0x1e) || (!escape_hold && byte == 0x1d));
-                if let Some(pane) = &mut state.terminal {
-                    pane.viewport(size, !matches!(display, Display::Ansi(_)));
-                    pane.input(&bytes[..shortcut.unwrap_or(bytes.len())]);
-                }
-                if let Some(at) = shortcut {
-                    match bytes[at] {
-                        SWITCH_KEY => state.switch_apps(),
-                        0x1d => state.close_terminal(),
-                        _ => state.lock(),
+                let pending_escape = terminal_escape.take().is_some();
+                if pending_escape && bytes[0] == b'\t' {
+                    cycle_app_input(&mut state, &bytes[1..]);
+                } else {
+                    let shortcut = bytes.iter().enumerate().find(|&(i, &byte)|
+                        byte == 0x1e || (!escape_hold && byte == 0x1d)
+                        || (byte == ESC && bytes.get(i + 1) == Some(&b'\t')));
+                    let mut end = shortcut.map_or(bytes.len(), |(i, _)| i);
+                    if shortcut.is_none() && bytes.last() == Some(&ESC) {
+                        end -= 1;
+                        terminal_escape = Some(Instant::now() + ESCAPE_WAIT);
                     }
-                    input = Input::default();
+                    if let Some(pane) = &mut state.terminal {
+                        pane.viewport(size, !matches!(display, Display::Ansi(_)));
+                        if pending_escape { pane.input(&[ESC]); }
+                        pane.input(&bytes[..end]);
+                    }
+                    if let Some((at, &key)) = shortcut {
+                        match key {
+                            ESC => cycle_app_input(&mut state, &bytes[at + ALT_TAB.len()..]),
+                            0x1d => state.close_terminal(),
+                            _ => state.lock(),
+                        }
+                    }
                 }
             }
             buffer[..n].fill(0);

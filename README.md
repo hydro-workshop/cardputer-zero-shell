@@ -115,17 +115,17 @@ from Settings in any demo use simulated networks.
 
 ## Switch between running apps
 
-Press **Ctrl+Space** in an app to go Home without closing it. From Home or
-Apps, press **Shift+R** to see **Running apps**. Use **F/X** or **Up/Down**
-to select an app and **Enter** to resume it; **Esc** goes back. Opening an
-already running app from Home or Apps also resumes the same session.
+Press **Alt+Tab** to cycle through Home and any open apps. There is no
+separate switcher screen. If you are in Settings or another Shell screen,
+the first press takes you Home. Opening an already running app from Home
+or Apps resumes the same session.
 
-Files keeps its current folder or preview. Term keeps its command and shell
-running while you switch, without drawing the terminal in the background.
+Files keeps its current folder or preview. Term keeps commands running
+without drawing the terminal in the background. A regular Tab, Escape and
+Ctrl+Space still go to Term; the Shell intercepts only the switch chord.
 Hold the built-in **Esc** for three seconds to close the active app when the
 keyboard companion is installed. App sessions do not survive signing out,
-restarting the Shell, or rebooting. **Ctrl+Space** is reserved by the Shell
-and is not passed to Term.
+restarting the Shell, or rebooting.
 
 ## Timezone
 
