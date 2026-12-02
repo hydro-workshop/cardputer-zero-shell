@@ -1,5 +1,5 @@
-use std::{ffi::{CStr, OsStr, c_char, c_long, c_ulong}, os::unix::ffi::OsStrExt, path::PathBuf, io, os::fd::{AsRawFd, FromRawFd, OwnedFd},
-          sync::atomic::{AtomicI32, Ordering}, time::Instant};
+use std::{ffi::{CStr, CString, OsStr, c_char, c_long, c_ulong, c_void}, os::unix::ffi::OsStrExt, path::PathBuf, io, os::fd::{AsRawFd, FromRawFd, OwnedFd},
+          ptr::NonNull, sync::atomic::{AtomicI32, Ordering}, time::Instant};
 
 pub const RELEASE: u8 = 10;
 pub const ACQUIRE: u8 = 12;
@@ -38,8 +38,8 @@ unsafe extern "C" {
     fn tcgetattr(fd: i32, term: *mut Termios) -> i32;
     fn tcsetattr(fd: i32, action: i32, term: *const Termios) -> i32;
     fn ttyname_r(fd: i32, name: *mut u8, len: usize) -> i32;
-    fn read(fd: i32, data: *mut u8, len: usize) -> isize;
-    fn write(fd: i32, data: *const u8, len: usize) -> isize;
+    fn read(fd: i32, data: *mut c_void, len: usize) -> isize;
+    fn write(fd: i32, data: *const c_void, len: usize) -> isize;
     fn poll(fds: *mut PollFd, count: c_ulong, millis: i32) -> i32;
     fn pipe2(fds: *mut i32, flags: i32) -> i32;
     fn signal(number: i32, handler: usize) -> usize;
@@ -75,7 +75,7 @@ pub fn size() -> io::Result<(usize, usize)> {
     Ok((dimensions[1].into(), dimensions[0].into()))
 }
 pub fn bytes(fd: i32, output: &mut [u8]) -> io::Result<usize> {
-    let result = unsafe { read(fd, output.as_mut_ptr(), output.len()) };
+    let result = unsafe { read(fd, output.as_mut_ptr().cast(), output.len()) };
     if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result as usize) }
 }
 
@@ -93,6 +93,21 @@ impl Terminal {
         raw.keys[5] = 0; // VTIME
         checked(unsafe { tcsetattr(0, 2, &raw) })?;
         Ok(Self { original, shell: raw, captured: false })
+    }
+
+    pub fn authentication(&mut self, enabled: bool) -> io::Result<()> {
+        let mut mode = if enabled { self.original } else { self.shell };
+        if enabled {
+            mode.input &= !0x400; // IXON
+            // Start canonical with signals enabled and echo disabled. Only polkit reads the tty.
+            mode.local = (mode.local | 0x2 | 1) & !(0x8 | 0x10 | 0x20 | 0x40 | 0x80);
+            mode.keys[0] = 3; // VINTR, Ctrl+C
+            mode.keys[1] = 0; // VQUIT
+            mode.keys[10] = 0; // VSUSP
+        }
+        checked(unsafe { tcsetattr(0, 2, &mode) })?;
+        self.captured = false;
+        Ok(())
     }
 
     pub fn capture(&mut self, capture: bool) -> io::Result<()> {
@@ -118,7 +133,7 @@ extern "C" fn wake(number: i32) {
     unsafe {
         let errno = __errno_location();
         let saved = *errno;
-        write(fd, &byte, 1);
+        write(fd, (&raw const byte).cast(), 1);
         *errno = saved;
     }
 }
@@ -161,12 +176,40 @@ pub fn wait<const N: usize>(fds: [i32; N], due: Option<Instant>) -> io::Result<[
     }
 }
 
-pub fn clock(demo: bool, twelve: bool) -> (String, String, String, String) {
+#[link(name = "libglib-2.0.so.0", kind = "dylib", modifiers = "+verbatim")]
+unsafe extern "C" {
+    fn g_time_zone_new_identifier(name: *const c_char) -> *mut c_void;
+    fn g_time_zone_find_interval(zone: *mut c_void, kind: i32, time: i64) -> i32;
+    fn g_time_zone_get_offset(zone: *mut c_void, interval: i32) -> i32;
+    fn g_time_zone_unref(zone: *mut c_void);
+}
+
+pub struct ClockZone(NonNull<c_void>);
+impl ClockZone {
+    pub fn new(name: &str) -> Option<Self> {
+        let name = CString::new(name).ok()?;
+        NonNull::new(unsafe { g_time_zone_new_identifier(name.as_ptr()) }).map(Self)
+    }
+
+    fn offset(&self, seconds: i64) -> i64 {
+        // G_TIME_TYPE_UNIVERSAL. A Unix timestamp also disambiguates DST transitions.
+        let interval = unsafe { g_time_zone_find_interval(self.0.as_ptr(), 2, seconds) };
+        if interval < 0 { 0 } else { unsafe { g_time_zone_get_offset(self.0.as_ptr(), interval) }.into() }
+    }
+}
+impl Drop for ClockZone {
+    fn drop(&mut self) { unsafe { g_time_zone_unref(self.0.as_ptr()); } }
+}
+
+pub fn clock(demo: bool, twelve: bool, zone: Option<&ClockZone>) -> (String, String, String, String) {
     let mut tm = Tm::default();
     let mut now = 1_737_425_700;
     unsafe {
-        if demo { gmtime_r(&now, &mut tm); }
-        else { time(&mut now); localtime_r(&now, &mut tm); }
+        if !demo { time(&mut now); }
+        if let Some(zone) = zone {
+            gmtime_r(&(now + zone.offset(now)), &mut tm);
+        } else if demo { gmtime_r(&now, &mut tm); }
+        else { localtime_r(&now, &mut tm); }
     }
     let format = |code: &std::ffi::CStr| {
         let mut buf = [0; 48];

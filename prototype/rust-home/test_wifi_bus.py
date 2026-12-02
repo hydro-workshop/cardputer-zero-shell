@@ -230,7 +230,7 @@ class Fixture:
 def ansi(entry, work, env, fixture):
     with Pty([entry, "--renderer", "ansi"], work, size=(40, 14), env_extra=env) as ui:
         ui.until(b"Apps")
-        ui.send(b"f\rf\r")
+        ui.send(b"f\rff\r")
         initial = ui.until(b"Fixture Wi-Fi")
         assert b"Saved Networks" in initial
         ui.send(b"x\r")
@@ -335,7 +335,7 @@ def pixel_view(entry, work, env, args=()):
 def pixel(entry, work, env, fixture):
     with pixel_view(entry, work, env) as (ui, present, has_text):
         present()
-        ui.send(b"f\rf\r")
+        ui.send(b"f\rff\r")
         initial = present("Fixture Wi-Fi", 20, 60, 2)
         assert has_text(initial, "Saved Networks", 20, 30, 2)
         ui.send(b"x")
@@ -370,7 +370,7 @@ def pixel(entry, work, env, fixture):
 
 def offline_actions(ui, expect, fixture):
     expect("Settings", 3, 3, 2)
-    ui.send(b"f\r")
+    ui.send(b"ff\r")
     status = {
         "no-ap": ("No nearby networks", 20, 60, 2),
         "scan-failed": ("Wi-Fi scan unavailable", 3, 144),
@@ -414,7 +414,7 @@ def offline_pixel(entry, work, env, fixture):
 
 
 def long_lists(ui, expect, fixture):
-    ui.send(b"f\r")
+    ui.send(b"ff\r")
     expect("Nearby 01", 20, 60, 2)
     ui.send(b"x" * 12)
     nearby = expect("Nearby 12", 20, 120, 2)

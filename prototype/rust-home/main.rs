@@ -14,6 +14,7 @@ mod png;
 mod wifi;
 mod network_manager;
 mod updates;
+mod timezone;
 use state::{State, TIMEOUTS, TIMEOUT_FILES, THEMES};
 
 use status::{Status, invalid};
@@ -25,14 +26,14 @@ const COLORS: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta",
 const ITEMS: [&str; 4] = ["apps", "files", "system", "settings"];
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Screen { Home, Apps, Files, Terminal, Store, System, Settings, Wifi, Updates, Lock(bool), Sleep }
+enum Screen { Home, Apps, Files, Terminal, Store, System, Settings, Wifi, Updates, Timezone, Lock(bool), Sleep }
 impl Screen {
     fn app(self) -> bool { matches!(self, Self::Files | Self::Store | Self::Terminal) }
     fn parse(name: &str) -> io::Result<Self> {
         match name {
             "home" => Ok(Self::Home), "apps" => Ok(Self::Apps), "files" => Ok(Self::Files),
             "system" => Ok(Self::System), "settings" => Ok(Self::Settings), "wifi" => Ok(Self::Wifi), "lock" => Ok(Self::Lock(false)),
-            "updates" => Ok(Self::Updates),
+            "updates" => Ok(Self::Updates), "timezone" => Ok(Self::Timezone),
             _ => Err(invalid(format!("unsupported screen {name}"))),
         }
     }
@@ -181,12 +182,13 @@ impl Config {
 struct Frame<'a> {
     screen: Screen, selected: usize, status: &'a Status, clock: String, date: String,
     lock_clock: String, lock_date: String, state: &'a State, files: Option<&'a files::View>, wifi: Option<wifi::View>,
+    timezone: Option<timezone::View>,
     store_offset: u16, store_redraw: Option<Instant>, hold_popup: Option<(gesture::Hold, u8)>, escape_hold: bool,
 }
 impl<'a> Frame<'a> {
     fn new(state: &'a mut State, status: &'a Status, opts: &Options, cfg: &Config,
            size: (usize, usize), pixels: bool) -> Self {
-        let (clock, date, lock_clock, lock_date) = linux::clock(opts.demo.is_some(), cfg.twelve);
+        let (clock, date, lock_clock, lock_date) = linux::clock(opts.demo.is_some(), cfg.twelve, state.timezone.clock.as_ref());
         let show_files = if state.screen == Screen::Files && (pixels || (size.0 >= 40 && size.1 >= 14)) {
             if let Some(file) = state.files.as_mut() {
                 // Use the same width for browser and reader requests; the app
@@ -209,11 +211,14 @@ impl<'a> Frame<'a> {
         let wifi = (state.screen == Screen::Wifi && (pixels || (size.0 >= 40 && size.1 >= 14)))
             .then(|| if pixels { state.wifi.view(45, pixel::LIST_VISIBLE) }
                   else { state.wifi.view(size.0.min(64) - 2, size.1.min(21) - 5) });
+        let timezone = (state.screen == Screen::Timezone && (pixels || (size.0 >= 40 && size.1 >= 14)))
+            .then(|| if pixels { state.timezone.view(47, 4) }
+                  else { state.timezone.view(size.0.min(64) - 4, size.1.min(21) - 7) });
         let (store_offset, store_redraw) = state.store.as_ref()
             .filter(|_| pixels && state.screen == Screen::Store)
             .map_or((0, None), |store| pixel::store_motion(store, Instant::now()));
         Self { screen: state.screen, selected: state.selected, status, clock, date,
-               lock_clock, lock_date, state, files, wifi, store_offset, store_redraw, hold_popup: None, escape_hold: false }
+               lock_clock, lock_date, state, files, wifi, timezone, store_offset, store_redraw, hold_popup: None, escape_hold: false }
     }
 }
 fn file_keys(cfg: &Config, preview: bool, escape_hold: bool) -> Vec<(String, &'static str)> {
@@ -299,7 +304,7 @@ impl Options {
                 std::process::exit(0);
             }
             if arg == "--help" || arg == "-h" {
-                println!("usage: cardputer-zero-ui [--version] [--config FILE] [--demo home|apps|files|system|settings|wifi|updates|lock] [--fixture FILE] [--renderer ansi|pixel] [--snapshot PNG]");
+                println!("usage: cardputer-zero-ui [--version] [--config FILE] [--demo home|apps|files|system|settings|wifi|updates|timezone|lock] [--fixture FILE] [--renderer ansi|pixel] [--snapshot PNG]");
                 std::process::exit(0);
             }
             let (name, value) = if let Some((name, value)) = arg.split_once('=') {
@@ -373,6 +378,58 @@ fn start_ansi(linux: bool, error: Option<&io::Error>) -> io::Result<Display> {
     Ok(Display::Ansi(ansi::Ansi::enter(linux)?))
 }
 
+fn set_timezone(zone: &str, terminal: &mut linux::Terminal, signals: &linux::Signals)
+    -> io::Result<(timezone::Outcome, Option<i32>)>
+{
+    use std::{io::Read, os::unix::process::ExitStatusExt, thread};
+    use timezone::Outcome;
+
+    if unsafe { linux::getuid() == 0 || linux::getuid() != linux::geteuid() } {
+        return Ok((Outcome::Denied, None));
+    }
+    terminal.authentication(true)?;
+    let result = (|| {
+        ansi::authentication_prompt()?;
+        let Ok(mut child) = timezone::set_command(zone).spawn() else { return Ok((Outcome::Error, None)); };
+        let errors = child.stderr.take().unwrap();
+        let diagnostic = thread::Builder::new().spawn(move || {
+            let mut text = String::new();
+            let _ = errors.take(4096).read_to_string(&mut text);
+            text
+        });
+        let limit = Instant::now() + Duration::from_secs(125);
+        let result = (|| {
+            loop {
+                let now = Instant::now();
+                let [ready] = linux::wait([signals.fd()], Some(limit.min(now + Duration::from_millis(50))))?;
+                if ready {
+                    let mut bytes = [0u8; 128];
+                    let count = linux::bytes(signals.fd(), &mut bytes)?;
+                    if bytes[..count].iter().any(|sig| matches!(sig, 1 | 3 | 15 | 20)) {
+                        return Ok((Outcome::Cancelled, Some(0)));
+                    }
+                    if bytes[..count].contains(&2) { return Ok((Outcome::Cancelled, None)); }
+                }
+                if let Some(status) = child.try_wait()? {
+                    let text = diagnostic.ok().and_then(|reader| reader.join().ok()).unwrap_or_default();
+                    let outcome = if status.success() { Outcome::Applied }
+                        else if status.signal() == Some(2) { Outcome::Cancelled }
+                        else { timezone::failure(&text) };
+                    return Ok((outcome, None));
+                }
+                if Instant::now() >= limit { return Ok((Outcome::Error, None)); }
+            }
+        })();
+        if child.try_wait().ok().flatten().is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        result
+    })();
+    terminal.authentication(false)?;
+    result
+}
+
 fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<i32> {
     let term = env::var("TERM").unwrap_or_default();
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() || term.is_empty() || term == "dumb" {
@@ -408,6 +465,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
             let now = Instant::now();
             let mut deadlines = Vec::with_capacity(5);
             state.wifi.poll();
+            state.timezone.poll();
             if let Some(file) = &mut state.files {
                 file.pump(0);
             }
@@ -417,7 +475,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
             if let Some(pane) = &mut state.store {
                 if !pane.pump() { state.close_store(); }
             }
-            if state.wifi.busy() { deadlines.push(now + Duration::from_millis(100)); }
+            if state.wifi.busy() || state.timezone.busy() { deadlines.push(now + Duration::from_millis(100)); }
             let signout_due = (managed && cfg.timeouts[2] != 0)
                 .then(|| state.last_session + Duration::from_secs(cfg.timeouts[2]));
             if let Some(due) = signout_due {
@@ -536,7 +594,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                 }
                 if changed_vt {
                     if let Some(watch) = &mut gesture { watch.clear(); }
-                    state.wifi.conceal(); input = Input::default(); continue;
+                    state.wifi.conceal(); state.timezone.conceal(); input = Input::default(); continue;
                 }
             }
             if signout_due.is_some_and(|due| Instant::now() >= due) { return Ok(75); }
@@ -598,6 +656,24 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                 }
             }
             buffer[..n].fill(0);
+            if let Some(zone) = state.timezone.take_request() {
+                if let Display::Native(backend, _) = &mut display { backend.close()?; }
+                if let Some(watch) = &mut gesture { watch.clear(); }
+                let (outcome, exit) = set_timezone(&zone, &mut terminal, &signals)?;
+                if let Some(code) = exit { return Ok(code); }
+                state.timezone.finish(&zone, outcome);
+                last_input = Instant::now();
+                state.last_session = last_input;
+                match &mut display {
+                    Display::Ansi(ansi) => ansi.resume()?,
+                    Display::Memory(_, _, pixels) => pixels.invalidate(),
+                    Display::Native(backend, pixels) => match Native::open(console && managed) {
+                        Ok(new) => { *backend = new; pixels.invalidate(); }
+                        Err(kms::Failure::Unavailable(error)) => display = start_ansi(console, Some(&error))?,
+                        Err(kms::Failure::Restore(error)) => return Err(error),
+                    },
+                }
+            }
         }
     })();
     if let Display::Native(backend, _) = &mut display { backend.close()?; }

@@ -113,6 +113,32 @@ per-user profiles after successful activation when permitted. If saving fails, t
 screen reports a session-only connection. `--demo wifi` and Wi-Fi reached
 from Settings in any demo use simulated networks.
 
+## Timezone
+
+Open **Settings → Timezone** to see the system's current timezone. Choose a
+region with **F/X** (or **Up/Down**) and open it with **Enter**. Press **/** to
+search all regions and type a city, region, or both, for example
+`new york america`. Search ignores case and treats spaces like underscores.
+Use **Fn+F/Fn+X** or an external keyboard's **Up/Down** in the search results so
+the unmodified letters can be used for typing. **Esc** leaves search or backs
+out one level.
+
+Pick a timezone and press **Enter** again to apply it, or **Esc** to cancel.
+On tty1, Fedora's console authorization prompt opens if the existing polkit
+policy requires authentication. In pixel mode the Shell gives the display back
+to the text console for this step and resumes its own display afterward.
+Use **Ctrl+C** to cancel the authorization prompt. Fedora may ask for an
+administrator account. The Shell shows whether the change succeeded and
+updates the Home and lock clocks immediately on success.
+
+This uses Fedora's existing `systemd-timedated`, `busctl`, `timedatectl`, and
+`pkttyagent`. The only write requested is timedated's
+`org.freedesktop.timedate1.set-timezone` action. The Shell runs as the signed-in
+user. Fedora handles the authorization policy and credential entry. Demo
+sessions, including `--demo timezone`, use a simulated list and selection.
+See [Timezone verification](docs/timezone-verification.md) for the private-bus
+test and the remaining handheld checks.
+
 ## Built-in keyboard hold gestures
 
 The UI on tty1 listens for the optional hardware-key service. That service validates a continuous three-second Tab hold on updated Ground Zero builds on the built-in keyboard and atomically replaces **/run/cardputer-gestures/tab-hold**. The root-owned directory and regular file must be readable to the UI account and writable only by their owner. Typical modes are 0755 for the directory and 0644 for the marker. The file holds one unsigned decimal CLOCK_MONOTONIC timestamp in nanoseconds followed by a newline.

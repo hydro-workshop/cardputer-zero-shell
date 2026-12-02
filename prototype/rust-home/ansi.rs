@@ -261,8 +261,35 @@ impl Canvas {
             }
         }
         if !state.notice.is_empty() { self.text(2, self.h - 3, &state.notice, BASE); }
-        let action = if state.settings + 2 >= len { "Open" } else { "Change" };
+        let action = state.settings_action();
         self.footer(&[(&cfg.movement(), "Move"), ("Enter", action), ("Esc", "Back")]);
+    }
+    fn timezone(&mut self, f: &Frame<'_>) {
+        let Some(view) = &f.timezone else { return; };
+        self.header("Timezone", "");
+        self.text(2, 2, &view.current, BASE);
+        if let Some(zone) = &view.confirm {
+            self.text(2, 4, "Set system timezone to", DIM);
+            self.text(2, 6, zone, SELECTED);
+            self.text(2, 8, "System authorization may be required", DIM);
+        } else {
+            self.text(2, 3, &view.heading, DIM);
+            if view.rows.is_empty() {
+                self.text(2, 5, view.message, BASE);
+            }
+            for (slot, (name, selected, current)) in view.rows.iter().enumerate() {
+                let y = 4 + slot;
+                let style = if *selected { SELECTED } else { BASE };
+                if *selected {
+                    self.padded(1, y, self.w - 2, "", style);
+                    self.text(1, y, ">", style);
+                }
+                self.text(3, y, name, style);
+                if *current { self.text(self.w - 9, y, "Current", style); }
+            }
+            self.text(2, self.h - 3, view.notice, BASE);
+        }
+        self.footer(&view.actions);
     }
     fn updates(&mut self, f: &Frame<'_>) {
         self.header("Updates", "");
@@ -329,11 +356,19 @@ fn write(data: &str) -> io::Result<()> {
     out.write_all(data.as_bytes())?;
     out.flush()
 }
+pub fn authentication_prompt() -> io::Result<()> {
+    write("\x1b[0m\x1b[2J\x1b[H\x1b[?25hTimezone authorization\r\nCtrl+C cancels\r\n\r\n")
+}
+
 pub struct Ansi { linux: bool, previous: Vec<Row>, geometry: (usize, usize), asleep: bool, palette: Option<(usize, usize, bool)> }
 impl Ansi {
     pub fn enter(linux: bool) -> io::Result<Self> {
         write(if linux { "\x1b[?25l" } else { "\x1b[?1049h\x1b[?25l" })?;
         Ok(Self { linux, previous: Vec::new(), geometry: (0, 0), asleep: false, palette: None })
+    }
+    pub fn resume(&mut self) -> io::Result<()> {
+        self.previous.clear();
+        write("\x1b[?25l")
     }
     pub fn draw(&mut self, cfg: &Config, f: &Frame<'_>, size: (usize, usize)) -> io::Result<()> {
         if f.screen == Screen::Sleep {
@@ -359,6 +394,7 @@ impl Ansi {
                 Screen::Settings => c.settings(cfg, f),
                 Screen::Wifi => c.wifi(cfg, f),
                 Screen::Updates => c.updates(f),
+                Screen::Timezone => c.timezone(f),
                 Screen::Lock(armed) => c.lock(cfg, f, armed),
                 Screen::Sleep => unreachable!(),
             }

@@ -1,4 +1,4 @@
-use crate::{Config, Key, Screen, files::Files, terminal::Terminal, store::Store, updates::Updates, wifi::Wifi};
+use crate::{Config, Key, Screen, files::Files, terminal::Terminal, store::Store, timezone::Timezone, updates::Updates, wifi::Wifi};
 use std::{borrow::Cow, fs::{self, DirBuilder, File, OpenOptions}, io::{self, Write}, os::unix::fs::{DirBuilderExt, OpenOptionsExt},
           path::{Path, PathBuf}, time::Instant};
 
@@ -48,6 +48,7 @@ pub struct State {
     demo: bool,
     pub wifi: Wifi,
     pub updates: Updates,
+    pub timezone: Timezone,
     files_origin: Screen,
     directory: Option<PathBuf>,
 }
@@ -58,12 +59,14 @@ impl State {
         let now = Instant::now();
         let mut wifi = Wifi::new(demo);
         if cfg.start == Screen::Wifi { wifi.scan(); }
+        let mut timezone = Timezone::new(demo);
+        if cfg.start == Screen::Timezone { timezone.open(); }
         Self { screen: cfg.start, return_to: Screen::Home, selected: cfg.selected, idle_since: now,
                last_session: now, managed, apps: if installed { vec![cfg.labels[1].clone(), "Terminal".into(), "Store".into()] } else { fixture },
                installed, app: 0, settings: 0, notice: String::new(), confirm: false, signout: false,
                files: if cfg.start == Screen::Files { Some(Files::open()) } else { None },
                terminal: None, store: None, demo,
-               files_origin: Screen::Apps, directory, wifi, updates: Updates::new(demo) }
+               files_origin: Screen::Apps, directory, wifi, updates: Updates::new(demo), timezone }
     }
 
     pub fn interact(&mut self, key: Key, cfg: &mut Config, width: usize, escape_hold: bool) -> bool {
@@ -73,6 +76,11 @@ impl State {
             self.last_session = Instant::now();
             self.wifi.interact(key);
             return false;
+        }
+        if self.screen == Screen::Timezone && (self.timezone.typing() || key == Key::Byte(b'/')) {
+            self.last_session = Instant::now();
+            if !self.timezone.interact(key) { self.screen = Screen::Settings; }
+            return self.timezone.applying();
         }
         let key = match key {
             Key::Byte(b'r') if self.screen == Screen::Store => key,
@@ -123,6 +131,10 @@ impl State {
             if !self.wifi.interact(key) { self.screen = Screen::Settings; }
             return false;
         }
+        if self.screen == Screen::Timezone {
+            if !self.timezone.interact(key) { self.screen = Screen::Settings; }
+            return self.timezone.applying();
+        }
         if self.screen == Screen::Updates {
             if key == Key::Back { self.screen = Screen::Settings; }
             if matches!(key, Key::Enter | Key::Right) { self.updates.activate(); }
@@ -161,13 +173,18 @@ impl State {
             }
             Screen::Settings => {
                 let count = self.preference_count();
-                self.settings = cycle(self.settings, step, count + 2);
+                self.settings = cycle(self.settings, step, count + 3);
                 if self.settings == count {
                     if matches!(key, Key::Enter | Key::Right) { self.screen = Screen::Updates; }
                 } else if self.settings == count + 1 {
                     if matches!(key, Key::Enter | Key::Right) {
                         self.screen = Screen::Wifi;
                         self.wifi.scan();
+                    }
+                } else if self.settings == count + 2 {
+                    if matches!(key, Key::Enter | Key::Right) {
+                        self.screen = Screen::Timezone;
+                        self.timezone.open();
                     }
                 } else if matches!(key, Key::Enter | Key::Left | Key::Right) {
                     self.edit(cfg, self.settings, key);
@@ -207,6 +224,7 @@ impl State {
 
     pub fn lock(&mut self) {
         self.wifi.conceal();
+        self.timezone.conceal();
         if !matches!(self.screen, Screen::Lock(_) | Screen::Sleep) { self.return_to = self.screen; }
         self.screen = Screen::Lock(false);
         self.confirm = false;
@@ -221,6 +239,10 @@ impl State {
     pub fn prompt(&self) -> &'static str {
         if self.confirm { "Enter Sign out   Esc Cancel" }
         else if self.screen == Screen::Lock(true) { "Enter to resume" } else { "Tab then Enter" }
+    }
+
+    pub fn settings_action(&self) -> &'static str {
+        if self.settings >= self.preference_count() { "Open" } else { "Change" }
     }
 
     fn preference_count(&self) -> usize { if self.managed { 8 } else { 7 } }
@@ -238,7 +260,7 @@ impl State {
             if cfg.fixed[i] { value.push_str(" (config)"); }
             values.push(value);
         }
-        SETTINGS.into_iter().zip(values).chain([("Updates", String::new()), ("Wi-Fi", "Networks".into())]).collect()
+        SETTINGS.into_iter().zip(values).chain([("Updates", String::new()), ("Wi-Fi", "Networks".into()), ("Timezone", String::new())]).collect()
     }
 
     fn edit(&mut self, cfg: &mut Config, item: usize, key: Key) {

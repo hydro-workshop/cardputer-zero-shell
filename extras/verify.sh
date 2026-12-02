@@ -48,6 +48,13 @@ if command -v dbus-daemon >/dev/null && python3 -B -c 'from gi.repository import
 else
     printf '%s\n' 'Private Wi-Fi bus test skipped. It needs dbus-daemon and Python GObject introspection.'
 fi
+if [ "$(id -u)" -ne 0 ] && command -v dbus-daemon >/dev/null &&
+    command -v pkttyagent >/dev/null && command -v timedatectl >/dev/null &&
+    command -v busctl >/dev/null && python3 -B -c 'from gi.repository import Gio, GLib' >/dev/null 2>&1; then
+    python3 -B tests/test_timezone.py "$build/cardputer-zero-ui-rust" "$build/candidate-fixture"
+else
+    printf '%s\n' 'Private timezone bus test skipped. It needs a regular user, Fedora systemd and polkit tools, dbus-daemon and Python GObject introspection.'
+fi
 if command -v udevadm >/dev/null; then
     udevadm verify extras/udev/72-cardputer-zero-lcd.rules extras/udev/73-cardputer-zero-drm.rules
 fi

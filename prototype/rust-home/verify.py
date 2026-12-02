@@ -38,7 +38,7 @@ def png_rgb(path):
 
 
 class Pty:
-    def __init__(self, argv, cwd, *, size=(64, 21), pixels=False, managed=False, env_extra=None):
+    def __init__(self, argv, cwd, *, size=(64, 21), pixels=False, managed=False, env_extra=None, controlling=False):
         self.master, self.slave = os.openpty()
         cols, rows = size
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
@@ -55,10 +55,15 @@ class Pty:
                        CARDPUTER_UI_TTY1_SESSION="1")
         if env_extra:
             env.update(env_extra)
+        def controlling_tty():
+            os.setsid()
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
         self.start = time.monotonic_ns()
         try:
             self.process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=self.slave,
-                stdout=self.slave, stderr=self.slave, pass_fds=() if write is None else (write,))
+                stdout=self.slave, stderr=self.slave, pass_fds=() if write is None else (write,),
+                preexec_fn=controlling_tty if controlling else None)
         finally:
             if write is not None:
                 os.close(write)
@@ -440,7 +445,7 @@ def verify_settings(rust, fixture_binary, work):
         middle = capture(ui, b"xxxx")
         check(middle, ("Home / lock status", "Bright text", "Theme", "Screen timeout", "Lock timeout"), 2)
         bottom = capture(ui, b"xxxx")
-        check(bottom, ("Theme", "Screen timeout", "Lock timeout", "Updates", "Wi-Fi"), 4)
+        check(bottom, ("Screen timeout", "Lock timeout", "Updates", "Wi-Fi", "Timezone"), 3)
         assert capture(ui, b"\r") == snapshots["wifi"]
         assert capture(ui, b"\x1b") == bottom
         assert capture(ui, b"\x1b") == snapshots["home"]
@@ -458,8 +463,8 @@ def verify_settings(rust, fixture_binary, work):
         check(top, ("Apps view", "Clock", "Home / lock status", "Bright text", "Theme"), 0)
         middle = capture(ui, b"xxxx")
         check(middle, ("Home / lock status", "Bright text", "Theme", "Screen timeout", "Lock timeout"), 2)
-        bottom = capture(ui, b"xxxxx")
-        check(bottom, ("Screen timeout", "Lock timeout", "Sign-out timeout", "Updates", "Wi-Fi"), 4)
+        bottom = capture(ui, b"xxxxxx")
+        check(bottom, ("Lock timeout", "Sign-out timeout", "Updates", "Wi-Fi", "Timezone"), 4)
         at = (320 * 22 + 319) * 3
         quiet = top[at:at + 3]
         rail_y = 22
@@ -472,7 +477,7 @@ def verify_settings(rust, fixture_binary, work):
     with Pty(memory_argv(fixture_binary, True, ["--config", str(config)]), work,
              pixels=True, managed=True, env_extra=env) as ui:
         capture(ui)
-        fixed = capture(ui, b"fff")
+        fixed = capture(ui, b"ffff")
         value = "3599 s (config)"
         assert bitmap_matches(fixed, "Sign-out timeout", 20, 78, font)
         assert bitmap_matches(fixed, value, 293 - (len(value) * 6 - 1), 78, font)
@@ -490,7 +495,7 @@ def verify_wifi(rust, fixture_binary, work):
             with Pty([rust, "--demo", "settings", "--renderer", "ansi"],
                      work, size=geometry, env_extra=env) as ui:
                 assert b"Wi-Fi" in ui.until(b"Change")
-                ui.send(b"f\r")
+                ui.send(b"ff\r")
                 initial = ui.until(b"Back")
                 assert b"Saved Networks" in initial and b"Guest: Loft" in initial and b"Workshop" in initial
                 assert b"Saved network" in initial and b"Other" in initial
@@ -548,7 +553,7 @@ def verify_wifi(rust, fixture_binary, work):
             with Pty(memory_argv(fixture_binary, True, ["--demo", "settings"]), work,
                      pixels=True, env_extra=dict(env, CZ_TEST_MEMORY_IMAGE=str(frame))) as ui:
                 assert_damage(ui, 108_800)
-                ui.send(b"f\r")
+                ui.send(b"ff\r")
                 assert_damage(ui, 108_800)
                 assert png_rgb(frame) == initial
                 check_highlight(initial, 23, 28)
@@ -594,7 +599,7 @@ def verify_wifi(rust, fixture_binary, work):
            "G_DBUS_DEBUG": "all"}
     with Pty([rust, "--config", str(config), "--renderer", "ansi"], work, env_extra=env) as ui:
         ui.until(b"Networks")
-        ui.send(b"f\r")
+        ui.send(b"ff\r")
         output = ui.until(b"NetworkManager unavailable")
         ui.send(b"\x1b")
         output += ui.until(b"Networks")

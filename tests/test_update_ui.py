@@ -36,9 +36,9 @@ case "$1" in
             echo "GitHub HTTPS request failed"
             exit 1
         fi
-        echo "AVAILABLE 1.8-alpha"
+        echo "AVAILABLE 1.9-alpha"
         ;;
-    stage) echo "STAGED 1.8-alpha" ;;
+    stage) echo "STAGED 1.9-alpha" ;;
     *) exit 99 ;;
 esac
 """)
@@ -77,7 +77,7 @@ echo "INSTALLED $2"
             ui.receive()
         else:
             display("Settings")
-        ui.send(b"ff\r")
+        ui.send(b"fff\r")
         idle = display(f"Installed {CURRENT}", 27)
         assert not (work / "helper-arguments").exists()
         if pixels:
@@ -96,9 +96,9 @@ echo "INSTALLED $2"
             assert UP_TO_DATE.encode() not in failed
 
         ui.send(b"\r")
-        display("Available 1.8-alpha", 49)
+        display("Available 1.9-alpha", 49)
         ui.send(b"\r")
-        staged = display("Ready to install 1.8-alpha", 49)
+        staged = display("Ready to install 1.9-alpha", 49)
         if user_updates:
             if pixels:
                 display("Install for your account.", 72)
@@ -107,7 +107,7 @@ echo "INSTALLED $2"
             ui.send(b"\r")
             ui.expected_exit = 76
             assert ui.process.wait(timeout=5) == 76
-            assert (work / "install-arguments").read_text().splitlines() == ["install-shell 1.8-alpha"]
+            assert (work / "install-arguments").read_text().splitlines() == ["install-shell 1.9-alpha"]
         else:
             if pixels:
                 display("sudo ./cardputer-zero-ui-update install", 115)
@@ -117,7 +117,7 @@ echo "INSTALLED $2"
             else:
                 display("Settings")
     assert (work / "helper-arguments").read_text().splitlines() == [
-        f"check {CURRENT}", f"check {CURRENT}", f"check {CURRENT}", f"stage {CURRENT} 1.8-alpha",
+        f"check {CURRENT}", f"check {CURRENT}", f"check {CURRENT}", f"stage {CURRENT} 1.9-alpha",
     ]
 
 

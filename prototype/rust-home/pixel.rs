@@ -460,8 +460,37 @@ impl Pixel {
         }
         let notice = &f.state.notice;
         self.zone(10, [2, 143, 316, 8], notice, |p| p.text(5, 144, notice, p.ink, 1));
-        let action = if focus + 2 >= count { "Open" } else { "Change" };
+        let action = f.state.settings_action();
         self.footer(&[(&cfg.movement(), "Move"), ("Enter", action), ("Esc", "Back")], "");
+    }
+    fn timezone(&mut self, f: &Frame<'_>) {
+        let Some(view) = &f.timezone else { return; };
+        self.header("Timezone", "");
+        self.zone(11, content_row(22, 12), &view.current, |p| p.text(5, 25, &view.current, p.ink, 1));
+        let heading = if view.confirm.is_some() { "Set system timezone to" } else { &view.heading };
+        self.zone(12, content_row(34, 12), heading, |p| p.text(5, 36, heading, p.quiet, 1));
+        if let Some(zone) = &view.confirm {
+            self.zone(0, content_row(46, 55), zone, |p| {
+                let scale = if Self::width(zone, 2) <= 300 { 2 } else { 1 };
+                p.text(5, 54, zone, p.ink, scale);
+                p.text(5, 82, "System authorization may be required", p.quiet, 1);
+            });
+        } else {
+            const TOP: u16 = 46;
+            const ROW: u16 = 23;
+            let rail = ScrollRail::new(TOP, ROW * LIST_VISIBLE as u16, view.first, view.count, LIST_VISIBLE);
+            for slot in 0..LIST_VISIBLE {
+                if let Some((label, selected, current)) = view.rows.get(slot) {
+                    let badge = if *current { "Current" } else { "" };
+                    self.list_row(slot, TOP + slot as u16 * ROW, ROW, (label, badge), *selected, rail);
+                } else {
+                    let label = if slot == 0 { view.message } else { "" };
+                    self.list_row(slot, TOP + slot as u16 * ROW, ROW, (label, ""), false, rail);
+                }
+            }
+            self.zone(10, content_row(141, 10), view.notice, |p| p.text(5, 143, view.notice, p.ink, 1));
+        }
+        self.footer(&view.actions, "");
     }
     fn updates(&mut self, f: &Frame<'_>) {
         self.header("Updates", "");
@@ -558,6 +587,7 @@ impl Pixel {
                 let view = &frame.state.store.as_ref().unwrap().view;
                 if view.details.is_some() { 2 } else { u8::from(view.catalogue) }
             },
+            Screen::Timezone => u8::from(frame.timezone.as_ref().is_some_and(|view| view.confirm.is_some())),
             Screen::Wifi => match frame.wifi.as_ref().map(|view| view.layout) {
                 Some(crate::wifi::Layout::List { pinned, .. }) => 1 + pinned as u8,
                 Some(crate::wifi::Layout::Menu { .. }) => 3,
@@ -584,6 +614,7 @@ impl Pixel {
             Screen::Settings => self.settings(cfg, frame),
             Screen::Wifi => self.wifi(cfg, frame),
             Screen::Updates => self.updates(frame),
+            Screen::Timezone => self.timezone(frame),
             Screen::Lock(armed) => self.lock(cfg, frame, armed),
             Screen::Sleep => {}
         }
