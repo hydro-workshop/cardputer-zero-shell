@@ -1,7 +1,9 @@
 # Tab hold countdown
 
-On updated Cardputer installations, the popup appears as soon as the built-in
-Tab key is held and its bar shows how much of the three-second hold is left.
+On updated Cardputer installations, the popup appears after the built-in Tab
+key has been held for 500 ms. Its bar shows the time remaining in the original
+three-second hold. The v1.6-alpha keyboard helper already supports this, so
+no additional system update is needed for the popup delay.
 Releasing early dismisses it without locking. The keyboard service still
 decides when the screen locks; neither an animation nor a key repeat can lock it.
 

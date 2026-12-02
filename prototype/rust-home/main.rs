@@ -449,8 +449,12 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                 if let Some(deadline) = input.deadline { deadlines.push(deadline); }
                 let mut frame = Frame::new(&mut state, &status, opts, &cfg, size, !matches!(display, Display::Ansi(_)));
                 if !matches!(frame.screen, Screen::Lock(_) | Screen::Sleep) {
-                    frame.hold_remaining = gesture.as_ref().and_then(gesture::GestureWatch::progress);
-                    if frame.hold_remaining.is_some() { deadlines.push(now + Duration::from_millis(65)); }
+                    if let Some(watch) = &gesture {
+                        let sampled = Instant::now();
+                        let (remaining, redraw_after) = watch.popup();
+                        frame.hold_remaining = remaining;
+                        deadlines.extend(redraw_after.map(|delay| sampled + delay));
+                    }
                 } else if let Some(watch) = &mut gesture { watch.clear(); }
                 deadlines.extend(frame.store_redraw);
                 match &mut display {

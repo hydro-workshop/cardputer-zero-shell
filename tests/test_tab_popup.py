@@ -42,8 +42,11 @@ def test(binary, destination, pixel):
         time.sleep(.09)
         assert not p.drain()
         put(marker, "tab-progress", f"{start} {end}\n")
+        time.sleep(.15)
+        assert not p.drain(), "popup appeared before the half-second threshold"
         if pixel:
             p.receive()
+            assert time.monotonic_ns() >= start + 500_000_000
             shown = png_rgb(image)
             assert bitmap_matches(shown, TITLE, (320 - (len(TITLE) * 6 - 1)) // 2, 75, FONT)
             assert sample(shown, 16, 34) == sample(before, 16, 34)
@@ -51,9 +54,10 @@ def test(binary, destination, pixel):
             while time.monotonic() < tick:
                 p.receive(max(.1, tick - time.monotonic() + .15))
             moved = png_rgb(image)
-            assert sample(shown, 209, 91) != sample(moved, 209, 91)
+            assert sample(shown, 190, 91) != sample(moved, 190, 91)
         else:
             p.until(TITLE.encode())
+            assert time.monotonic_ns() >= start + 500_000_000
             p.drain()
             diff = p.receive(.4)
             assert b"#" in diff
@@ -66,6 +70,12 @@ def test(binary, destination, pixel):
             p.receive()
             p.drain()
             assert p.process.poll() is None
+        now = time.monotonic_ns()
+        put(marker, "tab-progress", f"{now} {now + 3_000_000_000}\n")
+        time.sleep(.15)
+        put(marker, "tab-progress", "0\n")
+        time.sleep(.45)
+        assert not p.drain(), "short hold left a delayed popup behind"
         now = time.monotonic_ns()
         put(marker, "tab-progress", f"{now} {now + 3_000_000_000}\n")
         if pixel:

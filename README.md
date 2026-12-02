@@ -117,7 +117,8 @@ from Settings in any demo use simulated networks.
 
 The UI on tty1 listens for the optional hardware-key service. That service validates a continuous three-second Tab hold on updated Ground Zero builds on the built-in keyboard and atomically replaces **/run/cardputer-gestures/tab-hold**. The root-owned directory and regular file must be readable to the UI account and writable only by their owner. Typical modes are 0755 for the directory and 0644 for the marker. The file holds one unsigned decimal CLOCK_MONOTONIC timestamp in nanoseconds followed by a newline.
 
-For the visible countdown, the service also atomically publishes
+The countdown appears after 500 ms of a continuous hold. The lock still
+happens after three seconds total. For the countdown, the service atomically publishes
 `tab-progress` with its monotonic start and deadline, or `0` to cancel.
 [The one-time keyboard helper update](docs/tab-countdown.md) adds these events
 to an existing installation. If that helper is not installed, the Shell still

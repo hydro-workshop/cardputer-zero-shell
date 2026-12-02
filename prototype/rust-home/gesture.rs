@@ -1,6 +1,6 @@
 use crate::linux;
 use std::{fs::{File, OpenOptions}, io::{self, Read}, os::{fd::{AsRawFd, FromRawFd}, unix::fs::{MetadataExt, OpenOptionsExt}},
-          ffi::{CStr, CString}, path::PathBuf};
+          ffi::{CStr, CString}, path::PathBuf, time::Duration};
 
 unsafe extern "C" {
     fn inotify_init1(flags: i32) -> i32;
@@ -9,6 +9,8 @@ unsafe extern "C" {
 const MOVED_TO: u32 = 0x80;
 const OVERFLOW: u32 = 0x4000;
 const MAX_HOLD_NS: u64 = 10_000_000_000;
+const POPUP_DELAY_NS: u64 = 500_000_000;
+const POPUP_TICK_NS: u64 = 65_000_000;
 
 pub struct GestureWatch {
     directory: File,
@@ -46,11 +48,9 @@ impl GestureWatch {
         self.since = linux::monotonic_ns();
     }
 
-    pub fn progress(&self) -> Option<u8> {
-        let (begin, end) = self.pending?;
-        let now = linux::monotonic_ns();
-        if now >= end || now < begin { return None; }
-        Some(((end - now) * 100).div_ceil(end - begin) as u8)
+    pub fn popup(&self) -> (Option<u8>, Option<Duration>) {
+        self.pending.map_or((None, None), |(begin, end)|
+            popup_at(begin, end, linux::monotonic_ns()))
     }
 
     fn marker(&self, name: &CStr, maximum: u64) -> io::Result<Option<String>> {
@@ -104,6 +104,36 @@ impl GestureWatch {
             }
         }
         false
+    }
+}
+
+fn popup_at(begin: u64, end: u64, now: u64) -> (Option<u8>, Option<Duration>) {
+    if now < begin || now >= end || end - begin <= POPUP_DELAY_NS {
+        return (None, None);
+    }
+    let elapsed = now - begin;
+    if elapsed < POPUP_DELAY_NS {
+        return (None, Some(Duration::from_nanos(POPUP_DELAY_NS - elapsed)));
+    }
+    let remaining = end - now;
+    (Some((remaining * 100).div_ceil(end - begin) as u8),
+     Some(Duration::from_nanos(remaining.min(POPUP_TICK_NS))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn popup_waits_half_a_second_without_extending_the_hold() {
+        let begin = 1_000_000_000;
+        let end = begin + 3_000_000_000;
+        assert_eq!(popup_at(begin, end, begin), (None, Some(Duration::from_millis(500))));
+        assert_eq!(popup_at(begin, end, begin + 499_999_999), (None, Some(Duration::from_nanos(1))));
+        assert_eq!(popup_at(begin, end, begin + 500_000_000), (Some(84), Some(Duration::from_millis(65))));
+        assert_eq!(popup_at(begin, end, end - 1), (Some(1), Some(Duration::from_nanos(1))));
+        assert_eq!(popup_at(begin, end, end), (None, None));
+        assert_eq!(popup_at(begin, begin + 400_000_000, begin), (None, None));
     }
 }
 
