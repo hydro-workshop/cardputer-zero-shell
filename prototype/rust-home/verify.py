@@ -143,15 +143,16 @@ def sample(frame, x, y):
     return frame[at:at + 3]
 
 
-def check_highlight(frame, top, height):
+def check_highlight(frame, top, height, edge_rail=False):
     accent = sample(frame, 3, 156)  # Accent color from the footer's first key.
-    background = sample(frame, 319, top)
+    background = sample(frame, 0, top)
+    right = 315 if edge_rail else 317
     assert accent != background
     for y in (top, top + height - 1):
-        assert sample(frame, 2, y) == sample(frame, 317, y) == accent, (top, height, y)
-        for x in (0, 1, 318, 319):
+        assert sample(frame, 2, y) == sample(frame, right, y) == accent, (top, height, y)
+        for x in ((0, 1) if edge_rail else (0, 1, 318, 319)):
             assert sample(frame, x, y) == background, (top, height, x, y)
-    assert sample(frame, 317, top - 1) == sample(frame, 317, top + height) == background
+    assert sample(frame, right, top - 1) == sample(frame, right, top + height) == background
 
 
 def verify_home_menu(rust, work):
@@ -428,7 +429,7 @@ def verify_settings(rust, fixture_binary, work):
             assert bitmap_matches(frame, label, 20, y, font, 2), (row, label)
             if sample(frame, 8, y) != background:
                 marks.append(row)
-                check_highlight(frame, y - 7, 28)
+                check_highlight(frame, y - 7, 28, edge_rail=True)
         assert marks == [focus]
 
     with Pty(memory_argv(fixture_binary, True, ["--demo", "settings"]), work, pixels=True,
@@ -446,7 +447,7 @@ def verify_settings(rust, fixture_binary, work):
 
     def thumb_start(frame, quiet):
         return next(y for y in range(22, 142)
-                    if frame[(320 * y + 310) * 3:(320 * y + 310) * 3 + 3] == quiet)
+                    if frame[(320 * y + 319) * 3:(320 * y + 319) * 3 + 3] == quiet)
 
     # A managed tty session includes Sign-out timeout, as on the handheld.
     config = work / "settings.ini"
@@ -459,8 +460,11 @@ def verify_settings(rust, fixture_binary, work):
         check(middle, ("Home / lock status", "Bright text", "Theme", "Screen timeout"), 2)
         bottom = capture(ui, b"xxxxx")
         check(bottom, ("Lock timeout", "Sign-out timeout", "Updates", "Wi-Fi"), 3)
-        at = (320 * 22 + 310) * 3
+        at = (320 * 22 + 319) * 3
         quiet = top[at:at + 3]
+        rail_y = 22
+        assert all(sample(top, x, rail_y) == quiet for x in (316, 317, 318, 319))
+        assert sample(top, 315, rail_y) != quiet
         assert thumb_start(top, quiet) == 22 < thumb_start(middle, quiet) < thumb_start(bottom, quiet)
         assert capture(ui, b"x") == top
 

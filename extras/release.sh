@@ -28,6 +28,10 @@ name=cardputer-zero-ui-$version-aarch64
 package=$scratch/$name
 mkdir -- "$package"
 cp -- VERSION README.md UPDATES.md "$package"
+install -D -m 755 integration/cardputer-console-keys "$package/integration/cardputer-console-keys"
+install -D -m 644 docs/tab-countdown.md "$package/docs/tab-countdown.md"
+install -m 755 integration/cardputer-console-keys "$out/cardputer-console-keys"
+install -m 644 docs/tab-countdown.md "$out/tab-countdown.md"
 if [ -f bin/cardputer-zero-ui-app ]; then
     install -D -m 755 bin/cardputer-zero-ui-app "$package/bin/cardputer-zero-ui-app"
     install -D -m 755 bin/cardputer-zero-user-update "$package/bin/cardputer-zero-user-update"
@@ -96,4 +100,4 @@ assert helper["inspect_elf"](payload, Path("/usr/lib64")) == version
 PY
 cd "$out"
 sha256sum -- "$name.tar.gz" cardputer-zero-ui-update.bin cardputer-zero-ui-update.manifest \
-    release-signing-public.pem BUILD-PROVENANCE.txt > SHA256SUMS
+    release-signing-public.pem BUILD-PROVENANCE.txt cardputer-console-keys tab-countdown.md > SHA256SUMS

@@ -1,0 +1,194 @@
+#!/usr/bin/python3
+"""React to five built-in Cardputer hardware keys without grabbing the keyboard."""
+import os
+from pathlib import Path
+import re
+import select
+import stat
+from struct import Struct
+import subprocess
+from time import monotonic_ns, sleep
+
+EVENT = Struct('@llHHi')
+KEYS = {113: 'mute', 114: 'volume-down', 115: 'volume-up',
+        224: 'brightness-down', 225: 'brightness-up'}
+COMPAT = b'm5stack,tca8418c'
+BACKLIGHT = Path('/sys/class/backlight/backlight')
+CARDS = Path('/proc/asound/cards')
+RUNTIME = Path('/run/cardputer-console-keys/volume')
+GESTURES = Path('/run/cardputer-gestures')
+TAB_HOLD_NS = 3_000_000_000
+
+
+class TabHold:
+    def __init__(self, hold_ns=TAB_HOLD_NS):
+        self.hold_ns = hold_ns
+        self.deadline = None
+        self.pressed = False
+        self.syn_dropped = False
+
+    def process(self, data, now):
+        _, _, kind, code, value = EVENT.unpack(data)
+        if kind == 0 and code == 3:  # SYN_DROPPED: state can no longer be trusted.
+            self.deadline = None
+            self.pressed = False
+            self.syn_dropped = True
+        elif kind == 0 and code == 0:
+            self.syn_dropped = False
+        elif not self.syn_dropped and kind == 1 and code == 15:  # KEY_TAB on all layers
+            if value == 1 and not self.pressed:
+                self.pressed = True
+                self.deadline = now + self.hold_ns
+            elif value == 0:
+                self.pressed = False
+                self.deadline = None
+
+    def fire(self, now):
+        if self.deadline is not None and now >= self.deadline:
+            self.deadline = None
+            return True
+        return False
+
+
+def publish_marker(name, text, directory=GESTURES):
+    # Directory ownership/mode are managed by the packaged tmpfiles entry.
+    st = directory.lstat()
+    if st.st_uid != 0 or stat.S_IMODE(st.st_mode) != 0o755 or not stat.S_ISDIR(st.st_mode):
+        return
+    tmp = directory / f'.{name}.{os.getpid()}'
+    try:
+        with tmp.open('x', encoding='ascii') as marker:
+            marker.write(text)
+            marker.flush()
+            os.fchmod(marker.fileno(), 0o644)
+        tmp.replace(directory / name)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+
+def publish_tab(now, directory=GESTURES):
+    publish_marker("tab-hold", f"{now}\n", directory)
+
+
+def publish_progress(begin=None, end=None, directory=GESTURES):
+    text = "0\n" if begin is None else f"{begin} {end}\n"
+    try:
+        publish_marker("tab-progress", text, directory)
+    except OSError:
+        pass
+
+
+def is_keypad(entry):
+    try:
+        for parent in (entry.resolve(strict=True), *entry.resolve(strict=True).parents):
+            if (parent / 'of_node/compatible').is_file():
+                return COMPAT in (parent / 'of_node/compatible').read_bytes().split(b'\0')
+    except OSError:
+        pass
+    return False
+
+
+def decode(data):
+    _, _, kind, code, value = EVENT.unpack(data)
+    if kind == 1 and (value == 1 or value == 2 and code != 113):
+        return KEYS.get(code)
+    return None
+
+
+def brightness(action, directory=BACKLIGHT):
+    current = int((directory / 'brightness').read_text())
+    maximum = int((directory / 'max_brightness').read_text())
+    if maximum < 1:
+        return
+    step = 1 if action == 'brightness-up' else -1
+    value = max(1, min(maximum, current + step * max(1, maximum // 10)))
+    (directory / 'brightness').write_text(f'{value}\n')
+
+
+def mixer(*args):
+    return subprocess.run(('/usr/bin/amixer', *args), check=True,
+                          capture_output=True, text=True, timeout=2).stdout
+
+
+def volume(action, cards=CARDS, state=RUNTIME, run=mixer):
+    onboard = re.search(r'^\s*(\d+)\s+\[.*\].*(?:cardputer|es8389)', cards.read_text(), re.I | re.M)
+    if not onboard:
+        return
+    args = ('-c', onboard[1])
+    channels = ('DACL', 'DACR')
+    if action == 'mute':
+        if state.is_file():
+            levels = state.read_text().split()
+            if len(levels) != 2 or not all(re.fullmatch(r'(?:100|[0-9]{1,2})%', n) for n in levels):
+                return
+            for channel, level in zip(channels, levels):
+                run(*args, 'sset', channel, level)
+            state.unlink()
+        else:
+            levels = [re.search(r'\[(\d+%)\]', run(*args, 'sget', channel)) for channel in channels]
+            if not all(levels):
+                return
+            with state.open('x') as saved:
+                saved.write(' '.join(level[1] for level in levels))
+            for channel in channels:
+                run(*args, 'sset', channel, '0%')
+    else:
+        for channel in channels:
+            run(*args, 'sset', channel, '5%+' if action == 'volume-up' else '5%-')
+
+
+def main():
+    publish_progress()
+    while True:
+        for entry in Path('/sys/class/input').glob('event*'):
+            if not is_keypad(entry):
+                continue
+            path = Path('/dev/input') / entry.name
+            try:
+                if not stat.S_ISCHR(path.stat().st_mode):
+                    continue
+                # No EVIOCGRAB; normal console and VT processing run in parallel.
+                hold = TabHold()
+                with path.open('rb', buffering=0) as events:
+                    while True:
+                        now = monotonic_ns()
+                        timeout = None if hold.deadline is None else max(0, hold.deadline - now) / 1e9
+                        readable, _, _ = select.select((events,), (), (), timeout)
+                        if not readable:
+                            now = monotonic_ns()
+                            if hold.fire(now):
+                                publish_progress()
+                                try:
+                                    publish_tab(now)
+                                except OSError:
+                                    pass
+                            continue
+                        data = events.read(EVENT.size)
+                        if len(data) != EVENT.size:
+                            break
+                        now = monotonic_ns()
+                        previous = hold.deadline
+                        hold.process(data, now)
+                        if previous != hold.deadline:
+                            if hold.deadline is None:
+                                publish_progress()
+                            else:
+                                publish_progress(now, hold.deadline)
+                        action = decode(data)
+                        try:
+                            if action and action.startswith('brightness-'):
+                                brightness(action)
+                            elif action:
+                                volume(action)
+                        except (OSError, ValueError, subprocess.SubprocessError):
+                            pass
+            except OSError:
+                pass
+            finally:
+                publish_progress()
+        sleep(2)
+
+
+if __name__ == '__main__':
+    main()

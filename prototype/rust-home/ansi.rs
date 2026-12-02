@@ -28,6 +28,24 @@ impl Canvas {
             x += key.len() + meaning.len() + 3;
         }
     }
+    fn hold_popup(&mut self, remaining: u8) {
+        let (width, height) = (25, 5);
+        let (x, y) = ((self.w - width) / 2, (self.h - height) / 2);
+        let border = format!("+{}+", "-".repeat(width - 2));
+        for row in 0..height {
+            if row == 0 || row + 1 == height {
+                self.text(x, y + row, &border, DIM);
+            } else {
+                self.padded(x, y + row, width, "", BASE);
+                self.text(x, y + row, "|", DIM);
+                self.text(x + width - 1, y + row, "|", DIM);
+            }
+        }
+        self.text(x + 4, y + 1, "Hold Tab to lock", BASE);
+        let fill = (19 * usize::from(remaining) / 100).max(1);
+        self.text(x + 3, y + 3, &"#".repeat(fill), SELECTED);
+        self.text(x + 3 + fill, y + 3, &"-".repeat(19 - fill), DIM);
+    }
     fn home(&mut self, cfg: &Config, f: &Frame<'_>) {
         let split = if cfg.visible { self.w * 5 / 8 } else { self.w };
         let menu = split - usize::from(cfg.visible);
@@ -340,6 +358,7 @@ impl Ansi {
                 Screen::Lock(armed) => c.lock(cfg, f, armed),
                 Screen::Sleep => unreachable!(),
             }
+            if let Some(remaining) = f.hold_remaining { c.hold_popup(remaining); }
         }
         let attrs = [
             format!("\x1b[0;{};{};{}m", 30 + cfg.fg, 40 + cfg.bg, if cfg.bright { 1 } else { 22 }),

@@ -180,7 +180,7 @@ impl Config {
 struct Frame<'a> {
     screen: Screen, selected: usize, status: &'a Status, clock: String, date: String,
     lock_clock: String, lock_date: String, state: &'a State, files: Option<&'a files::View>, wifi: Option<wifi::View>,
-    store_offset: u16, store_redraw: Option<Instant>,
+    store_offset: u16, store_redraw: Option<Instant>, hold_remaining: Option<u8>,
 }
 impl<'a> Frame<'a> {
     fn new(state: &'a mut State, status: &'a Status, opts: &Options, cfg: &Config,
@@ -212,7 +212,7 @@ impl<'a> Frame<'a> {
             .filter(|_| pixels && state.screen == Screen::Store)
             .map_or((0, None), |store| pixel::store_motion(store, Instant::now()));
         Self { screen: state.screen, selected: state.selected, status, clock, date,
-               lock_clock, lock_date, state, files, wifi, store_offset, store_redraw }
+               lock_clock, lock_date, state, files, wifi, store_offset, store_redraw, hold_remaining: None }
     }
 }
 fn file_keys(cfg: &Config, preview: bool) -> Vec<(String, &'static str)> {
@@ -447,7 +447,11 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                                        - Duration::from_nanos(wall.subsec_nanos().into()));
                 }
                 if let Some(deadline) = input.deadline { deadlines.push(deadline); }
-                let frame = Frame::new(&mut state, &status, opts, &cfg, size, !matches!(display, Display::Ansi(_)));
+                let mut frame = Frame::new(&mut state, &status, opts, &cfg, size, !matches!(display, Display::Ansi(_)));
+                if !matches!(frame.screen, Screen::Lock(_) | Screen::Sleep) {
+                    frame.hold_remaining = gesture.as_ref().and_then(gesture::GestureWatch::progress);
+                    if frame.hold_remaining.is_some() { deadlines.push(now + Duration::from_millis(65)); }
+                } else if let Some(watch) = &mut gesture { watch.clear(); }
                 deadlines.extend(frame.store_redraw);
                 match &mut display {
                     Display::Ansi(terminal) => terminal.draw(&cfg, &frame, size)?,
@@ -511,7 +515,10 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                         }
                     }
                 }
-                if changed_vt { state.wifi.conceal(); input = Input::default(); continue; }
+                if changed_vt {
+                    if let Some(watch) = &mut gesture { watch.clear(); }
+                    state.wifi.conceal(); input = Input::default(); continue;
+                }
             }
             if signout_due.is_some_and(|due| Instant::now() >= due) { return Ok(75); }
             if hold && gesture.as_mut().is_some_and(|watch| watch.ready()) && active &&

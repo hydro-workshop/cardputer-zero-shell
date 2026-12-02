@@ -1,14 +1,23 @@
 use crate::linux;
 use std::{fs::{File, OpenOptions}, io::{self, Read}, os::{fd::{AsRawFd, FromRawFd}, unix::fs::{MetadataExt, OpenOptionsExt}},
-          ffi::CString, path::PathBuf};
+          ffi::{CStr, CString}, path::PathBuf};
 
 unsafe extern "C" {
     fn inotify_init1(flags: i32) -> i32;
     fn inotify_add_watch(fd: i32, path: *const std::ffi::c_char, mask: u32) -> i32;
 }
 const MOVED_TO: u32 = 0x80;
+const OVERFLOW: u32 = 0x4000;
+const MAX_HOLD_NS: u64 = 10_000_000_000;
 
-pub struct GestureWatch { directory: File, watch: File, timestamp: u64, owner: u32 }
+pub struct GestureWatch {
+    directory: File,
+    watch: File,
+    timestamp: u64,
+    since: u64,
+    pending: Option<(u64, u64)>,
+    owner: u32,
+}
 impl GestureWatch {
     pub fn open() -> io::Result<Self> {
         #[cfg(cz_test)]
@@ -26,51 +35,79 @@ impl GestureWatch {
         let watch = unsafe { File::from_raw_fd(fd) };
         let path = CString::new(format!("/proc/self/fd/{}", directory.as_raw_fd())).unwrap();
         linux::checked(unsafe { inotify_add_watch(fd, path.as_ptr(), MOVED_TO) })?;
-        Ok(Self { directory, watch, timestamp: linux::monotonic_ns(), owner })
+        let since = linux::monotonic_ns();
+        Ok(Self { directory, watch, timestamp: since, since, pending: None, owner })
     }
 
     pub fn fd(&self) -> i32 { self.watch.as_raw_fd() }
+
+    pub fn clear(&mut self) {
+        self.pending = None;
+        self.since = linux::monotonic_ns();
+    }
+
+    pub fn progress(&self) -> Option<u8> {
+        let (begin, end) = self.pending?;
+        let now = linux::monotonic_ns();
+        if now >= end || now < begin { return None; }
+        Some(((end - now) * 100).div_ceil(end - begin) as u8)
+    }
+
+    fn marker(&self, name: &CStr, maximum: u64) -> io::Result<Option<String>> {
+        let directory = self.directory.as_raw_fd();
+        if !trusted(&self.directory.metadata()?, self.owner) { return Ok(None); }
+        let fd = unsafe { linux::openat(directory, name.as_ptr(), linux::O_PATH | linux::O_NOFOLLOW | linux::O_CLOEXEC) };
+        linux::checked(fd)?;
+        let marker = unsafe { File::from_raw_fd(fd) };
+        let meta = marker.metadata()?;
+        if !meta.is_file() || !trusted(&meta, self.owner) || !(2..=maximum).contains(&meta.len()) {
+            return Ok(None);
+        }
+        let mut data = String::new();
+        OpenOptions::new().read(true).custom_flags(linux::O_NONBLOCK).open(format!("/proc/self/fd/{fd}"))?
+            .take(maximum + 1).read_to_string(&mut data)?;
+        if data.len() as u64 > maximum { return Ok(None); }
+        Ok(data.strip_suffix('\n').map(str::to_owned))
+    }
 
     pub fn ready(&mut self) -> bool {
         let mut events = [0; 8192];
         let Ok(n) = linux::bytes(self.fd(), &mut events) else { return false; };
         let mut offset = 0;
-        let mut changed = false;
+        let mut (completed, progress_changed) = (false, false);
         while offset + 16 <= n {
             let mask = u32::from_ne_bytes(events[offset + 4..offset + 8].try_into().unwrap());
             let size = u32::from_ne_bytes(events[offset + 12..offset + 16].try_into().unwrap()) as usize;
             offset += 16;
             if size > n - offset { break; }
-            let name = &events[offset..offset + size];
-            changed |= mask & MOVED_TO != 0 && name.split(|&b| b == 0).next() == Some(b"tab-hold");
+            let name = events[offset..offset + size].split(|&b| b == 0).next();
+            completed |= mask & MOVED_TO != 0 && name == Some(b"tab-hold");
+            progress_changed |= mask & OVERFLOW != 0 || mask & MOVED_TO != 0 && name == Some(b"tab-progress");
             offset += size;
         }
-        if !changed { return false; }
-        let result = (|| -> io::Result<Option<u64>> {
-            // Pin and inspect the marker before opening it for reading.
-            let directory = self.directory.as_raw_fd();
-            if !trusted(&self.directory.metadata()?, self.owner) { return Ok(None); }
-            let fd = unsafe { linux::openat(directory, c"tab-hold".as_ptr(), linux::O_PATH | linux::O_NOFOLLOW | linux::O_CLOEXEC) };
-            linux::checked(fd)?;
-            let marker = unsafe { File::from_raw_fd(fd) };
-            let meta = marker.metadata()?;
-            if !meta.is_file() || !trusted(&meta, self.owner) || !(2..=21).contains(&meta.len()) {
-                return Ok(None);
-            }
-            let mut data = String::new();
-            OpenOptions::new().read(true).custom_flags(linux::O_NONBLOCK).open(format!("/proc/self/fd/{fd}"))?
-                .take(22).read_to_string(&mut data)?;
-            Ok(data.strip_suffix('\n').filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
-                .and_then(|s| s.parse().ok()))
-        })();
-        if let Ok(Some(timestamp)) = result {
-            if timestamp > self.timestamp && timestamp <= linux::monotonic_ns() {
-                self.timestamp = timestamp;
-                return true;
+        let now = linux::monotonic_ns();
+        if progress_changed {
+            self.pending = self.marker(c"tab-progress", 42).ok().flatten().and_then(|data| {
+                let (begin, end) = data.split_once(' ')?;
+                let (begin, end) = (decimal(begin)?, decimal(end)?);
+                (begin >= self.since && begin <= now && now < end && end - begin <= MAX_HOLD_NS)
+                    .then_some((begin, end))
+            });
+        }
+        if completed {
+            if let Some(timestamp) = self.marker(c"tab-hold", 21).ok().flatten().and_then(|s| decimal(&s)) {
+                if timestamp > self.timestamp && timestamp <= now {
+                    self.timestamp = timestamp;
+                    self.pending = None;
+                    return true;
+                }
             }
         }
         false
     }
 }
 
+fn decimal(s: &str) -> Option<u64> {
+    s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse().ok()).flatten()
+}
 fn trusted(meta: &std::fs::Metadata, owner: u32) -> bool { meta.uid() == owner && meta.mode() & 0o022 == 0 }

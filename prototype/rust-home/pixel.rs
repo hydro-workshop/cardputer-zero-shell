@@ -24,6 +24,10 @@ const MENU_ROW: u16 = 28;
 
 pub type Rect = [u16; 4];
 const FULL: Rect = [0, 0, W as u16, H as u16];
+const HOLD_POPUP: Rect = [78, 65, 164, 40];
+fn intersects([x, y, w, h]: Rect, [a, b, c, d]: Rect) -> bool {
+    x < a + c && a < x + w && y < b + d && b < y + h
+}
 include!(env!("CZ_ASSETS"));
 
 fn content_row(y: u16, height: u16) -> Rect {
@@ -66,6 +70,7 @@ pub struct Pixel {
     cache: [String; 42],
     layout: Option<(Screen, usize, usize, bool, u8)>,
     clip: Rect,
+    hold_remaining: Option<u8>,
     full: bool,
     bg: u16, ink: u16, quiet: u16, accent: u16,
 }
@@ -74,7 +79,7 @@ impl Pixel {
     pub fn new(cfg: &Config) -> Self {
         let mut pixel = Self {
             data: vec![0; W * H], damage: Vec::with_capacity(24), batch: Vec::new(),
-            cache: std::array::from_fn(|_| String::new()), layout: None, clip: FULL, full: true,
+            cache: std::array::from_fn(|_| String::new()), layout: None, clip: FULL, hold_remaining: None, full: true,
             bg: 0, ink: 0, quiet: 0, accent: 0,
         };
         pixel.palette(cfg);
@@ -438,7 +443,17 @@ impl Pixel {
         let first = focus.saturating_sub(LIST_VISIBLE / 2).min(count.saturating_sub(LIST_VISIBLE));
         let rail = ScrollRail::new(LIST_TOP, LIST_ROW * LIST_VISIBLE as u16, first, count, LIST_VISIBLE);
         for (slot, (label, value)) in values.into_iter().skip(first).take(LIST_VISIBLE).enumerate() {
-            self.list_row(slot, LIST_TOP + slot as u16 * LIST_ROW, LIST_ROW, (label, &value), first + slot == focus, rail);
+            self.list_row(slot, LIST_TOP + slot as u16 * LIST_ROW, LIST_ROW, (label, &value), first + slot == focus, None);
+        }
+        if let Some(rail) = rail {
+            let edge = [316, rail.top, 4, rail.height];
+            let key = format!("{rail:?}");
+            if self.full || self.cache[24] != key || self.damage.iter().any(|r| intersects(*r, edge)) {
+                self.cache[24] = key;
+                self.rect(316, rail.top, 4, rail.height, self.selection_tint());
+                self.rect(316, rail.thumb_top, 4, rail.thumb_height, self.accent);
+                if !self.full { self.damage.push(edge); }
+            }
         }
         let notice = &f.state.notice;
         self.zone(10, [2, 143, 316, 8], notice, |p| p.text(5, 144, notice, p.ink, 1));
@@ -519,6 +534,16 @@ impl Pixel {
             else if armed { &[("Enter", "Resume")] } else { &[("Tab", "then Enter")] };
         self.footer(keys, "");
     }
+    fn hold_popup(&mut self, remaining: u8) {
+        let [x, y, width, height] = HOLD_POPUP;
+        self.rect(x, y, width, height, self.quiet);
+        self.rect(x + 1, y + 1, width - 2, height - 2, self.bg);
+        self.center(y + 10, "Hold Tab to lock", self.ink, 1);
+        const BAR: u16 = 128;
+        let start = (W as u16 - BAR) / 2;
+        self.rect(start, y + 24, BAR, 6, self.selection_tint());
+        self.rect(start, y + 24, (BAR * u16::from(remaining) / 100).max(1), 6, self.accent);
+    }
     pub fn draw(&mut self, cfg: &Config, frame: &Frame<'_>) {
         self.damage.clear();
         let screen = if matches!(frame.screen, Screen::Lock(_)) { Screen::Lock(false) } else { frame.screen };
@@ -538,7 +563,8 @@ impl Pixel {
             _ => 0,
         };
         let key = (screen, cfg.fg, cfg.bg, cfg.bright, option);
-        self.full = self.layout != Some(key);
+        self.full = self.layout != Some(key)
+            || (self.hold_remaining.is_some() && frame.hold_remaining.is_none());
         self.layout = Some(key);
         if self.full { self.palette(cfg); }
         if self.full {
@@ -558,6 +584,14 @@ impl Pixel {
             Screen::Lock(armed) => self.lock(cfg, frame, armed),
             Screen::Sleep => {}
         }
+        if let Some(remaining) = frame.hold_remaining {
+            if self.full || self.hold_remaining != Some(remaining)
+                || self.damage.iter().any(|r| intersects(*r, HOLD_POPUP)) {
+                self.hold_popup(remaining);
+                if !self.full { self.damage.push(HOLD_POPUP); }
+            }
+        }
+        self.hold_remaining = frame.hold_remaining;
         if !self.batch.is_empty() {
             // Every nonempty rectangle is clipped within this 320×170 u16 surface.
             unsafe { cz_rects(self.data.as_mut_ptr(), self.batch.as_ptr(), self.batch.len()); }
