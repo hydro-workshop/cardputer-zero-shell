@@ -5,6 +5,8 @@ import runpy
 import sys
 import tempfile
 import time
+import struct
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 RUST = ROOT / "prototype/rust-home"
@@ -91,7 +93,17 @@ def test(binary, work, pixel, kind):
 
         def popup():
             if pixel:
-                return bitmap_matches(png_rgb(png), TITLE, (320 - (len(TITLE) * 6 - 1)) // 2, 75, FONT)
+                # A later countdown frame can be rewritten between notification
+                # and read. Wait for a complete PNG, not a false "popup gone".
+                for attempt in range(30):
+                    try:
+                        frame = png_rgb(png)
+                        break
+                    except (AssertionError, OSError, struct.error, zlib.error):
+                        if attempt == 29:
+                            raise
+                        time.sleep(.01)
+                return bitmap_matches(frame, TITLE, (320 - (len(TITLE) * 6 - 1)) // 2, 75, FONT)
             return TITLE in ansi.text()
 
         def await_state(check):
@@ -132,7 +144,11 @@ def test(binary, work, pixel, kind):
         else:
             assert "Hold Esc Exit" in ansi.text()
         if kind == "terminal":
-            assert (work / "terminal-input").read_bytes() == b"\x1b"
+            record = work / "terminal-input"
+            until = time.monotonic() + 3
+            while (not record.exists() or record.stat().st_size == 0) and time.monotonic() < until:
+                time.sleep(.01)
+            assert record.read_bytes() == b"\x1b"
         # A hold released before 300 ms leaves no popup behind.
         start = time.monotonic_ns()
         put(gesture, "esc-progress", f"{start} {start + THREE}\n")
