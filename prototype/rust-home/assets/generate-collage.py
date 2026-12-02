@@ -29,6 +29,17 @@ for face, size in [("BODY", 12), ("LABEL", 13)]:
     meta.append("#[allow(dead_code)]")
     meta.append(f"const {face}: &[Glyph] = &[\n    " + ",\n    ".join(glyphs) + ",\n];")
 
+def corner_tape(image):
+    # Turn the source strip so it crosses the two edges of the title corner.
+    # Quantize the source first to retain the original strip's RGB565 palette.
+    r, g, b, a = np.asarray(image).transpose(2, 0, 1)
+    r, g, b = r >> 3, g >> 2, b >> 3
+    quantized = np.stack((r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2, a), axis=2)
+    rotated = Image.fromarray(quantized).rotate(-60, Image.Resampling.BICUBIC, expand=True)
+    bounds = rotated.getchannel("A").point(lambda alpha: 255 if alpha > 16 else 0).getbbox()
+    return rotated.crop(bounds)
+
+
 def sticker(box, size, tape=False):
     a = np.array(ref.crop(box), dtype=float)
     bright = a.max(2)
@@ -42,6 +53,8 @@ def sticker(box, size, tape=False):
         alpha = np.where(opaque,255,0).astype("uint8")
     rgba = np.dstack((a.clip(0,255).astype("uint8"),alpha))
     image = Image.fromarray(rgba).resize(size, Image.Resampling.LANCZOS)
+    if tape:
+        image = corner_tape(image)
     entry = len(sprites), *image.size
     r,g,b,alpha = np.asarray(image).astype("uint16").transpose(2,0,1)
     px=((r>>3)<<11|(g>>2)<<5|(b>>3)).astype("<u2")

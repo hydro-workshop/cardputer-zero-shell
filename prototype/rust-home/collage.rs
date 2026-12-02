@@ -116,8 +116,8 @@ pub(super) fn draw(p: &mut Pixel, cfg: &crate::Config, frame: &crate::Frame<'_>)
     if p.full {
         p.data.fill(bg);
         sprite(p, SPRITES, 80, 27, TITLE);
-        // Cross the left tear before the title lettering begins.
-        sprite(p, SPRITES, 55, 35, TAPE);
+        // Span the upper-left corner, clear of the title lettering.
+        sprite(p, SPRITES, 69, 24, TAPE);
     }
     let short_date = frame.date.rsplit_once(' ').map_or(frame.date.as_str(), |(date, _)| date);
     let date_x = 15 + width(&frame.clock, STATUS_LETTERS);

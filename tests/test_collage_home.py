@@ -62,9 +62,16 @@ def check_tapes(screen, focus):
     strip = sprite_spec("collage-cards.rs", "FOCUS_TAPE")
     side = sprite_spec("collage-cards.rs", "SIDE_TAPE")
 
-    def crosses_edge(sticker, paper, at_paper, tape, at_tape):
+    def crosses_edge(sticker, paper, at_paper, tape, at_tape, corner=False):
         offset, width, height = paper
         tape_offset, tape_width, tape_height = tape
+        def paper_alpha(x, y):
+            x, y = x - at_paper[0], y - at_paper[1]
+            if 0 <= x < width and 0 <= y < height:
+                return sticker[offset + 3 * (y * width + x) + 2]
+            return 0
+
+        visible = set()
         on_paper = on_background = 0
         for y in range(tape_height):
             for x in range(tape_width):
@@ -78,14 +85,19 @@ def check_tapes(screen, focus):
                 expected = (r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2)
                 if sample(screen, xx, yy) != bytes(expected):
                     continue
-                rx, ry = xx - at_paper[0], yy - at_paper[1]
-                a = sticker[offset + 3 * (ry * width + rx) + 2] if 0 <= rx < width and 0 <= ry < height else 0
+                visible.add((xx, yy))
+                a = paper_alpha(xx, yy)
                 on_paper += a >= 220
                 on_background += a <= 32
         assert on_paper >= 40 and on_background >= 40, (on_paper, on_background, at_tape)
+        if corner:
+            for dx, dy in ((-3, 0), (0, -3)):
+                samples = sum(paper_alpha(x, y) >= 220 and (x + dx, y + dy) in visible
+                              and paper_alpha(x + dx, y + dy) <= 40 for x, y in visible)
+                assert samples >= 4, ("title tape must cross each adjoining edge", dx, dy, samples)
 
     crosses_edge(art, sprite_spec("collage-assets.rs", "TITLE"), (80, 27),
-                 sprite_spec("collage-assets.rs", "TAPE"), (55, 35))
+                 sprite_spec("collage-assets.rs", "TAPE"), (69, 24), corner=True)
     for i in sorted({0, 3, focus}):
         left, width, top = SLOTS[i]
         cut = cutouts[i][i == focus]
