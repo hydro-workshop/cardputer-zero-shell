@@ -96,14 +96,18 @@ pub(super) fn draw(p: &mut Pixel, cfg: &crate::Config, frame: &crate::Frame<'_>)
         sprite(p, 43, 30, TAPE);
         sprite(p, 247, 74, SIDE_TAPE);
     }
+    let short_date = frame.date.rsplit_once(' ').map_or(frame.date.as_str(), |(date, _)| date);
+    let date_x = 15 + width(&frame.clock, BODY);
+    let short_date = fit_label(short_date, 120usize.saturating_sub(date_x), BODY);
     if cfg.visible {
         let status = frame.status;
-        let network = fit_label(&status.name(32), 138, BODY);
+        let network = fit_label(&status.name(32), 119, BODY);
         let battery = status.battery_percent();
         let zone = [6, 4, 308, 18];
-        if dirty(p, 4, zone, &format!("{}\n{network}\n{battery}\n{}", frame.clock, status.signal)) {
+        if dirty(p, 4, zone, &format!("{}\n{short_date}\n{network}\n{battery}\n{}", frame.clock, status.signal)) {
             if !p.full { fill(p, zone, bg); }
             text(p, 8, 5, &frame.clock, BODY, ink);
+            text(p, date_x, 5, &short_date, BODY, ink);
             let battery_x = 312-width(battery,BODY);
             let network_x = battery_x-13-width(&network,BODY);
             let strong = if status.wifi != "Connected" { rgb565([133,128,119]) } else { ink };
@@ -112,10 +116,11 @@ pub(super) fn draw(p: &mut Pixel, cfg: &crate::Config, frame: &crate::Frame<'_>)
             text(p, battery_x, 5, battery, BODY, ink);
         }
     } else {
-        let zone = [6, 4, 102, 18];
-        if dirty(p, 4, zone, &frame.clock) {
+        let zone = [6, 4, 116, 18];
+        if dirty(p, 4, zone, &format!("{}\n{short_date}", frame.clock)) {
             if !p.full { fill(p,zone,bg); }
             text(p,8,5,&frame.clock,BODY,ink);
+            text(p,date_x,5,&short_date,BODY,ink);
         }
     }
     for index in 0..4 {
