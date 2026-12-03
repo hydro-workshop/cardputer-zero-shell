@@ -15,15 +15,36 @@ edge = [(3,5),(12,4),(24,2),(43,3),(55,1),(76,3),(101,2),(119,3),
         (53,139),(40,137),(23,139),(15,137),(3,138),(4,122),(1,107),(3,89),
         (1,70),(3,51),(1,34),(4,25),(2,17),(4,12)]
 ImageDraw.Draw(a).polygon([(x*S,y*S) for x,y in edge],fill=255)
-shadow = Image.new("L",a.size)
-shadow.paste(a,(S,2*S))
-shadow = shadow.filter(ImageFilter.GaussianBlur(1.2*S))
-coarse = Image.new("L",(34,17))
-coarse.putdata([rng.randint(90,166) for _ in range(34*17)])
-grain = coarse.resize((W,H),Image.Resampling.BICUBIC).tobytes()
-down = lambda i:i.resize((W,H),Image.Resampling.LANCZOS).tobytes()
+shadow = Image.new("L", a.size)
+shadow.paste(a, (S, 2*S))
+shadow = shadow.filter(ImageFilter.GaussianBlur(1.65*S))
+
+
+def field(width, height, lo, hi):
+    image = Image.new("L", (width, height))
+    image.putdata([rng.randrange(lo, hi+1) for _ in range(width * height)])
+    return image.resize((W, H), Image.Resampling.BICUBIC)
+
+
+# Keep paper lighting broad and smooth. Fibres are sparse elongated
+# marks, not random contrast on individual display pixels.
+lighting = field(8, 5, 70, 190).filter(ImageFilter.GaussianBlur(5)).tobytes()
+pulp = field(48, 18, 104, 152).filter(ImageFilter.GaussianBlur(1.6)).tobytes()
+f = Image.new("L", a.size)
+draw = ImageDraw.Draw(f)
+for _ in range(94):
+    x, y = rng.randrange(5*S, (W-5)*S), rng.randrange(5*S, (H-5)*S)
+    length, angle = rng.randrange(3, 16), rng.randrange(-3, 4)
+    draw.line([(x, y), (x+length, y+angle)], fill=rng.randrange(35, 105), width=1)
+fibre = f.resize((W, H), Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(.45)).tobytes()
+
+
+def down(image):
+    return image.resize((W, H), Image.Resampling.LANCZOS).tobytes()
+
+
 out = bytearray()
-for alpha, shade, cast in zip(down(a),grain,down(shadow)):
-    shade = min(255,max(0,shade+rng.randint(-10,10)))
-    out.extend((alpha,(shade & 240) | (cast >> 4)))
+for alpha, light, grain, fibre_shade, cast in zip(down(a), lighting, pulp, fibre, down(shadow)):
+    shade = min(255,max(0, light + (grain-128)//2 - fibre_shade//2))
+    out.extend((alpha, (shade & 240) | (cast >> 4)))
 Path(__file__).with_name("collage-sheet.bin").write_bytes(out)

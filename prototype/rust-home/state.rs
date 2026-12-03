@@ -11,7 +11,7 @@ const SETTINGS: [&str; 8] = ["Apps view", "Clock", "Home / lock status", "Bright
 
 fn delta(key: Key) -> isize { isize::from(key == Key::Down) - isize::from(key == Key::Up) }
 fn cycle(index: usize, shift: isize, len: usize) -> usize { (index as isize + shift).rem_euclid(len as isize) as usize }
-pub const PIXEL_APP_COLUMNS: usize = 4;
+pub const PIXEL_APP_COLUMNS: usize = 5;
 pub fn grid(width: usize) -> usize { if width >= 54 { 3 } else { 2 } }
 pub fn viewport_start(selected: usize, count: usize, columns: usize, visible: usize) -> usize {
     (selected / columns).saturating_sub(visible / 2).min(count.div_ceil(columns).saturating_sub(visible)) * columns
