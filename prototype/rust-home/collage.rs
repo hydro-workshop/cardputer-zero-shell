@@ -4,20 +4,19 @@ use super::{Pixel, Rect, W, rgb565};
 type Glyph = (usize, usize, usize);
 include!("assets/collage-assets.rs");
 include!("assets/collage-type.rs");
+include!("assets/collage-notes.rs");
 const SPRITES: &[u8] = include_bytes!("assets/collage-sprites.bin");
 const TILE_INK: u16 = 0x18c3;
 const CARD_TYPE: &[u8] = include_bytes!("assets/collage-type.bin");
-const NOTE_W: usize = 65;
-const NOTE_H: usize = 49;
+const NOTE_INK_W: usize = 53;
+const NOTE_MASKS: &[u8] = include_bytes!("assets/collage-notes.bin");
 const TITLE_AT: (usize, usize) = (80, 27);
 const TAPE_AT: (usize, usize) = (138, 25);
 // Left, width, paper top. Each cutout has a separate dirty rectangle.
 const SLOTS: [(usize, usize, usize); 4] = [
-    (15, 74, 108), (90, 73, 114), (164, 73, 112), (237, 75, 109),
+    (15, 74, 97), (90, 73, 108), (164, 73, 101), (237, 75, 107),
 ];
-const LABEL_TOP: usize = 28;
-const ICON_CENTER: usize = 17;
-const LABEL_INSET: usize = 6;
+const ICON_ABOVE_LABEL: usize = 11;
 
 fn glyph(ch: char, face: &[Glyph]) -> Glyph {
     face[if (' '..='~').contains(&ch) { ch as usize - 32 } else { b'?' as usize - 32 }]
@@ -83,49 +82,44 @@ fn sprite(p: &mut Pixel, data: &[u8], x: usize, y: usize, (offset,w,h): Glyph) {
         }
     }
 }
-// A square memo with a peeled lower corner and just enough shadow
-// to separate the paper from either backdrop. Fixed integer scanlines
-// keep each hover repaint inside its original shortcut damage zone.
-fn note(p: &mut Pixel, x: usize, y: usize, index: usize, selected: bool, bg: u16) {
-    let papers = [
-        ([246,231,183], [230,210,150]), ([247,236,211], [228,210,173]),
-        ([241,230,196], [223,205,152]), ([246,226,186], [229,202,147]),
-    ];
-    let (paper, gum, fold, edge) = if selected {
-        ([151,216,209], [171,228,218], [100,178,170], [58,111,106])
-    } else {
-        let (paper, fold) = papers[index];
-        (paper, [253,241,203], fold, [169,146,106])
+// Two baked bytes per pixel: paper opacity and packed grain/shadow.
+// The four paper shapes never move on focus, so no layout or rotation work
+// is needed while navigating on the device.
+fn note(p: &mut Pixel, x: usize, y: usize, w: usize, index: usize, selected: bool) {
+    let paper = if selected { [148,215,207] } else {
+        [[246,229,177], [247,237,211], [241,230,197], [249,224,174]][index]
     };
-    let shadow = blend(bg, rgb565([25,20,16]), if selected { 142 } else { 100 });
-    let edge = rgb565(edge);
-    let fold = rgb565(fold);
-    let crease = blend(fold, edge, 88);
+    let palette: [u16; 16] = std::array::from_fn(|i| {
+        let shade = (i as i16 - 8) * 4;
+        rgb565(paper.map(|c| (c as i16 + shade).clamp(0, 255) as u8))
+    });
+    let shadow_color = rgb565([15,12,10]);
+    let start = NOTES[index].0;
     for row in 0..NOTE_H {
-        let cut = row.saturating_sub(NOTE_H - 10);
-        let end = NOTE_W - cut;
-        let left = usize::from(row == 0 || row == NOTE_H - 1);
-        let w = end - left - usize::from(row == 0);
-        let span = |p: &mut Pixel, lx: usize, yy: usize, width: usize, color| {
-            fill(p, [lx as u16, yy as u16, width as u16, 1], color);
-        };
-        span(p, x + left + 2, y + row + 2, w, shadow);
+        let source = start + row*w*2;
+        let target = (y + row)*W + x;
+        for (dst, px) in p.data[target..target+w].iter_mut()
+            .zip(NOTE_MASKS[source..source+w*2].chunks_exact(2)) {
+            let shadow = (px[1] & 15) * 8;
+            if shadow > 0 && px[0] < 255 { *dst = blend(*dst, shadow_color, shadow); }
+            if px[0] > 0 { *dst = blend(*dst, palette[usize::from(px[1] >> 4)], px[0]); }
+        }
     }
-    for row in 0..NOTE_H {
-        let end = NOTE_W - row.saturating_sub(NOTE_H - 10);
-        let left = usize::from(row == 0 || row == NOTE_H - 1);
-        let right = end - usize::from(row == 0);
-        let line = (y + row) * W + x;
-        let pixels = &mut p.data[line + left..line + right];
-        pixels.fill(if row == 0 || row == NOTE_H - 1 { edge }
-                     else if row < 7 { rgb565(gum) }
-                     else { rgb565(paper) });
-        pixels[0] = edge;
-        *pixels.last_mut().unwrap() = edge;
-        if row >= NOTE_H - 10 {
-            let at = NOTE_W - 10 - left;
-            pixels[at..].fill(fold);
-            pixels[at] = crease;
+}
+
+// Gently tilt the handwriting with the sheet, rather than leaving digital
+// horizontal labels floating on rotating paper. No intermediate surface.
+fn note_ink(p: &mut Pixel, x: usize, y: usize, (at, w, h): Glyph, center: usize, slope: isize) {
+    for col in 0..w {
+        let offset = ((x + col) as isize - center as isize) * slope;
+        let dy = (offset + offset.signum() * 32) / 64;
+        let start = (y as isize + dy) as usize * W + x + col;
+        for row in 0..h {
+            let alpha = CARD_TYPE[at + row*w + col];
+            if alpha != 0 {
+                let dest = &mut p.data[start + row*W];
+                *dest = blend(*dest, TILE_INK, alpha);
+            }
         }
     }
 }
@@ -191,18 +185,21 @@ pub(super) fn draw(p: &mut Pixel, cfg: &crate::Config, frame: &crate::Frame<'_>)
     }
     for (index, &(left, width, top)) in SLOTS.iter().enumerate() {
         let selected = index == frame.selected;
-        let zone = [left as u16, top as u16, width as u16, (NOTE_H + 2) as u16];
-        let label = fit_label(&cfg.labels[index], NOTE_W - 2 * LABEL_INSET, CARD_LABELS);
+        let zone = [left as u16, top as u16, width as u16, NOTE_H as u16];
+        let label = fit_label(&cfg.labels[index], NOTE_INK_W, CARD_LABELS);
         if !dirty(p, index, zone, &format!("{selected}\n{label}")) { continue; }
         fill(p, zone, bg);
-        let paper_x = left + (width - NOTE_W) / 2;
-        note(p, paper_x, top, index, selected, bg);
+        note(p, left, top, width, index, selected);
+        let (_, cx, row, slope) = NOTES[index];
+        let center = left + cx;
         let icon = CARD_ICONS[index];
-        let center = paper_x + NOTE_W.div_ceil(2);
-        let icon_x = center - icon.1.div_ceil(2);
-        let icon_y = top + ICON_CENTER - icon.2.div_ceil(2);
-        mask(p, CARD_TYPE, icon_x, icon_y, icon, TILE_INK, icon.2);
-        let label_x = center - self::width(&label, CARD_LABELS).div_ceil(2);
-        text(p, CARD_TYPE, label_x, top + LABEL_TOP, &label, CARD_LABELS, TILE_INK);
+        note_ink(p, center - icon.1.div_ceil(2), top + row - ICON_ABOVE_LABEL - icon.2.div_ceil(2),
+                 icon, center, slope);
+        let mut x = center - self::width(&label, CARD_LABELS).div_ceil(2);
+        for ch in label.chars() {
+            let mask = glyph(ch, CARD_LABELS);
+            note_ink(p, x, top + row, mask, center, slope);
+            x += mask.1;
+        }
     }
 }

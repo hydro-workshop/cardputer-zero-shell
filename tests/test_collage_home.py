@@ -12,9 +12,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "prototype/rust-hom
 from verify import Pty, memory_argv, png_rgb, collage_selection, verify_home_menu, sample
 
 ASSETS = Path(__file__).resolve().parents[1] / "prototype/rust-home/assets"
-SLOTS = [(15, 74, 108), (90, 73, 114), (164, 73, 112), (237, 75, 109)]
+SLOTS = [(15, 74, 97), (90, 73, 108), (164, 73, 101), (237, 75, 107)]
 TOP, BOTTOM = 94, 167
-LABEL_TOP = 28
+NOTE_H = 59
+NOTES = literal_eval(re.search(r"const NOTES: [^=]*= (\[.*?\]);",
+                              (ASSETS / "collage-notes.rs").read_text(), re.S)[1])
+PAPER = (ASSETS / "collage-notes.bin").read_bytes()
 LABELS = ("Apps", "Term", "System", "Settings")
 
 
@@ -26,22 +29,26 @@ def data_table(file, name):
 def check_labels(screen):
     face = data_table("collage-type.rs", "CARD_LABELS")
     mask = (ASSETS / "collage-type.bin").read_bytes()
-    for slot, (name, (left, width, top)) in enumerate(zip(LABELS, SLOTS)):
+    for name, (left, width, top), (offset, cx, cy, slope) in zip(LABELS, SLOTS, NOTES):
         letters = [face[ord(ch) - 32] for ch in name]
         advance = sum(glyph[1] for glyph in letters)
-        assert advance <= 65 - 12, name
-        paper_x = left + (width - 65) // 2
-        x = paper_x + 33 - (advance + 1) // 2
-        y = top + LABEL_TOP
+        assert advance <= 53, name
+        center = left + cx
+        x = center - (advance + 1) // 2
         for start, w, h in letters:
             for row in range(h):
                 for col in range(w):
                     if mask[start + row * w + col] < 225:
                         continue
-                    assert max(sample(screen, x + col, y + row)) < 72, (name, x, row, col)
-                    for margin in (-5, 5):
-                        px = x + col - paper_x + margin
-                        assert 1 <= px < 64, (name, row, col, margin)
+                    xx = x + col
+                    shift = (xx - center) * slope
+                    dy = (abs(shift) + 32) // 64 * (-1 if shift < 0 else 1)
+                    yy = cy + row + dy
+                    assert max(sample(screen, xx, top + yy)) < 72, (name, xx, yy)
+                    for margin in (-3, 3):
+                        lx = xx - left + margin
+                        assert 0 <= lx < width and 0 <= yy < NOTE_H
+                        assert PAPER[offset + 2*(yy*width + lx)] >= 192, (name, yy, col, margin)
             x += w
 
 
@@ -76,10 +83,15 @@ def check_art(screen):
             overhang += paper_alpha(x, y) <= 32
     assert tw >= 3 * th and contact >= 40 and overhang >= 30, (tw, th, contact, overhang)
 
-    # Above every square note should be bare backdrop, not a tape sprite.
+    # Texture spans the note surface rather than drawing a bright band
+    # across the top. Tabs/cutouts stay within their own damage bounds.
     bg = sample(screen, 0, 169)
-    for left, width, top in SLOTS:
+    for (left, width, top), (at, cx, cy, slope) in zip(SLOTS, NOTES):
         assert all(sample(screen, x, top - 1) == bg for x in range(left, left + width))
+        assert slope
+        shade = [sample(screen, x, y) for x in range(left + cx - 15, left + cx + 15)
+                 for y in range(top + cy - 20, top + cy - 16)]
+        assert len(set(shade)) >= 3, "paper lost its texture"
     # The two former accent areas may contain paper shading, but no yellow marks.
     for x in (*range(114, 131), *range(194, 211)):
         for y in range(57, 86):
@@ -139,7 +151,7 @@ with tempfile.TemporaryDirectory() as d:
             assert copied == 108800
             assert home == snapshots[palette, 0]
             slots = [(left, width) for left, width, _ in SLOTS]
-            area = [2 * width * 51 for _, width, _ in SLOTS]
+            area = [2 * width * NOTE_H for _, width, _ in SLOTS]
             prior_focus = 0
             prior_frame = home
             for button, focus in buttons:

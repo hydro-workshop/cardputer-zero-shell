@@ -9,7 +9,7 @@ These source values were extracted from the Cardputer UI at b4a1ac8.
 
 The title paper and its single horizontal tape are baked from the reference
 strip; the graphite underline is applied in the title asset baker. The notes
-are drawn with integer scanlines and have separate dirty rectangles, so
+are mask-rendered and have separate dirty rectangles, so
 moving focus redraws only the departing and arriving notes. The status line
 uses live time/date and battery, and an asynchronous NetworkManager sample
 of the currently associated Wi-Fi access point.
@@ -27,3 +27,7 @@ The label and status masks use 14 px and 13 px, respectively. Regenerate via
 [Kalam source](https://github.com/google/fonts/tree/main/ofl/kalam) and the
 [local OFL notice](Kalam-OFL.txt) document redistribution. Font loading and
 rasterizing are asset-authoring steps. The title keeps the original hand-lettered collage art.
+
+Run `python3 collage-notes.py` to rebake the four individually cut, tilted paper
+textures and shadows. Pillow is needed only for authoring. Each runtime note
+pixel uses two bytes for opacity, grain, and shadow; focus only changes its tint.
