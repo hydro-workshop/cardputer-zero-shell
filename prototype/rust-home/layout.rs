@@ -3,8 +3,8 @@ use crate::{Key, Screen};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum Layout {
-    #[default]
     Collage,
+    #[default]
     Retro,
 }
 

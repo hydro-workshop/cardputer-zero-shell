@@ -111,7 +111,7 @@ with tempfile.TemporaryDirectory() as d:
     for palette in ("dark", "light"):
         for selected, name in enumerate(LABELS):
             config = work / "label-check.ini"
-            config.write_text(f"[display]\nhome_theme={palette}\n[navigation]\ndefault_item={name.lower()}\n")
+            config.write_text(f"[display]\nlayout=collage\nhome_theme={palette}\n[navigation]\ndefault_item={name.lower()}\n")
             snapshot = work / "labels.png"
             subprocess.run([binary, "--demo", "home", "--config", config, "--snapshot", snapshot], check=True)
             screen = png_rgb(snapshot)
@@ -121,7 +121,7 @@ with tempfile.TemporaryDirectory() as d:
             check_art(screen)
             if palette == "dark" and selected == 3:
                 default_settings = screen
-    config.write_text("[labels]\nsettings=WWWWWWWWWWWWWW\n[navigation]\ndefault_item=settings\n")
+    config.write_text("[display]\nlayout=collage\n[labels]\nsettings=WWWWWWWWWWWWWW\n[navigation]\ndefault_item=settings\n")
     subprocess.run([binary, "--demo", "home", "--config", config, "--snapshot", snapshot], check=True)
     custom = png_rgb(snapshot)
     assert collage_selection(custom) == [False, False, False, True]
@@ -146,7 +146,7 @@ with tempfile.TemporaryDirectory() as d:
             data += ui.receive()
         return struct.unpack("<Q", data)[0], png_rgb(image)
     for palette in ("dark", "light"):
-        config.write_text(f"[display]\nhome_theme={palette}\n")
+        config.write_text(f"[display]\nlayout=collage\nhome_theme={palette}\n")
         with Pty(memory_argv(binary, True, ["--demo", "home", "--config", str(config)]), work, pixels=True,
                  env_extra={"CZ_TEST_MEMORY_IMAGE": str(image)}) as ui:
             copied, home = frame(ui)

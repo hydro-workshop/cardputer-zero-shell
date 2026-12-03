@@ -36,7 +36,7 @@ ui=./prototype/rust-home/build/cardputer-zero-ui-rust
 Use lowercase **f** for ↑, **z** for ←, **x** for ↓, and **c** for →. These mirror the matching positions in the stock V5 Fn layer. Fn plus those keys also works through the arrow sequences, as do external arrow keys. Login and shell typing use the system keymap. The letter shortcuts keep navigation usable without switching layers. Term opens from Home; Files, Term and Store are available in either Apps layout. System displays status read from Linux. The demo Apps fixture is display-only.
 
 **Settings → Appearance** has separate **Layout** (Collage or Retro) and
-**Palette** (Dark or Light) options. The default is dark Collage. Both Home
+**Palette** (Dark or Light) options. The default is dark Retro. Both Home
 layouts offer the same four shortcuts, with either arrow axis (or F/Z/X/C)
 and Enter. Retro currently covers Home; the other pixel screens use
 Collage. Choices apply without restarting or closing apps and are saved for

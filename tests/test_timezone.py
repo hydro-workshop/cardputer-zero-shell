@@ -204,7 +204,7 @@ class Display:
 def run(binary, folder, pixel, mode, geometry):
     config = folder / "settings.ini"
     image = folder / "frame.png"
-    config.write_text("[display]\ntimeout_seconds=0\n[navigation]\nstart_screen=settings\n")
+    config.write_text("[display]\nlayout=collage\ntimeout_seconds=0\n[navigation]\nstart_screen=settings\n")
     argv = [str(binary), "--config", str(config)]
     argv = memory_argv(argv[0], True, argv[1:]) if pixel else argv + ["--renderer", "ansi"]
 

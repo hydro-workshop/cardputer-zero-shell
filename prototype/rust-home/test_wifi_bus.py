@@ -392,7 +392,7 @@ def live_home(entry, work, env, fixture):
         return None
 
     config = work / "home-live.ini"
-    config.write_text("[status]\nrefresh_seconds=5\n")
+    config.write_text("[display]\nlayout=collage\n[status]\nrefresh_seconds=5\n")
     image = work / "home-live.png"
     env = dict(env, CZ_TEST_MEMORY_IMAGE=str(image))
     with Pty(memory_argv(entry, True, ["--config", str(config)]), work, pixels=True, env_extra=env) as ui:

@@ -216,12 +216,12 @@ def verify_home_menu(rust, work):
     config = work / "home-options.ini"
     image = work / "home.png"
     env = dict(os.environ, HOME=str(work), XDG_CONFIG_HOME=str(work), XDG_STATE_HOME=str(work))
-    def render(options=None):
+    def render(options=""):
         image.unlink(missing_ok=True)
-        command = [rust, "--demo", "home", "--snapshot", image]
-        if options is not None:
-            config.write_text(options)
-            command += ["--config", config]
+        command = [rust, "--demo", "home", "--snapshot", image, "--config", config]
+        if options.startswith("[display]\n"):
+            options = options.removeprefix("[display]\n")
+        config.write_text("[display]\nlayout=collage\n"+options)
         subprocess.run(command, env=env, check=True)
         return png_rgb(image)
     dark = render()
@@ -262,24 +262,24 @@ def verify_layouts(fixture, work):
         assert collage_selection(frame) == [False, False, False, True]
     with Pty(memory_argv(fixture, True, args), work, pixels=True, env_extra=env) as ui:
         first = capture(ui)
-        is_collage(first, False)
+        is_retro(first, False)
         capture(ui, b"\r")
         capture(ui, b"x\r")
         capture(ui, b"c")
         capture(ui, b"x")
         capture(ui, b"c")
         capture(ui, b"b")
-        is_retro(capture(ui, b"b"), True)
+        is_collage(capture(ui, b"b"), True)
         assert ui.process.poll() is None
-        assert (work / "cardputer-zero-ui/layout").read_text() == "retro\n"
+        assert (work / "cardputer-zero-ui/layout").read_text() == "collage\n"
         assert (work / "cardputer-zero-ui/palette").read_text() == "light\n"
     with Pty(memory_argv(fixture, True, args), work, pixels=True, env_extra=env) as ui:
-        is_retro(capture(ui), True)
+        is_collage(capture(ui), True)
         capture(ui, b"\r")
         capture(ui, b"x\r")
         capture(ui, b"c")
         capture(ui, b"b")
-        is_collage(capture(ui, b"b"), True)
+        is_retro(capture(ui, b"b"), True)
         assert (work / "cardputer-zero-ui/palette").read_text() == "light\n"
 
 def verify_apps(rust, fixture_binary, work):
@@ -1026,12 +1026,7 @@ def verify(baseline, rust, fixture_binary, work):
             assert_damage(pty, 108_800)
             pty.send(b"x")
             def focus_damage():
-                if entry == baseline:
-                    assert_damage(pty,24_320)
-                else:
-                    report = pty.receive()
-                    # The Collage Home test asserts each sticker's exact area.
-                    assert len(report) == 8 and 0 < int.from_bytes(report,"little") < 24_320
+                assert_damage(pty, 2 * 2 * 190 * 37 if entry == rust else 24_320)
             focus_damage()
             pty.send(b"\x1b[A")
             focus_damage()

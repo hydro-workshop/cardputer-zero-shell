@@ -32,7 +32,7 @@ its accent preference is also used by Retro Home.
 
 Existing preferences stay in the same XDG state directory. The new `layout`
 and `palette` files are written atomically alongside them. For unsaved
-preferences the defaults are Collage and Dark; `[display] layout` and the
+preferences the defaults are Retro and Dark; `[display] layout` and the
 existing `home_theme` key set the initial choices. Configured timeouts
 still take precedence. Collage covers every visible pixel screen, including
 System, the Store catalogue and details, general notices and keyboard hold
