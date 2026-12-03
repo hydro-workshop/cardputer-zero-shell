@@ -86,8 +86,8 @@ def check_art(screen):
     # Texture spans the note surface rather than drawing a bright band
     # across the top. Tabs/cutouts stay within their own damage bounds.
     bg = sample(screen, 0, 169)
-    for (left, width, top), (at, cx, cy, slope) in zip(SLOTS, NOTES):
-        assert all(sample(screen, x, top - 1) == bg for x in range(left, left + width))
+    for (left, slot_width, top), (at, cx, cy, slope) in zip(SLOTS, NOTES):
+        assert all(sample(screen, x, top - 1) == bg for x in range(left, left + slot_width))
         assert slope
         shade = [sample(screen, x, y) for x in range(left + cx - 15, left + cx + 15)
                  for y in range(top + cy - 20, top + cy - 16)]
@@ -98,7 +98,11 @@ def check_art(screen):
             r, g, b = sample(screen, x, y)
             assert not (r > 185 and g > 108 and r - b > 86), (x, y, r, g, b)
     assert sum(max(sample(screen, x, y)) < 145 for x in range(145, 185)
-               for y in range(80, 87)) >= 25, "the graphite underline is missing"
+               for y in range(80, 87)) >= 25, "the black underline is missing"
+    # Both pen flicks at either end cross the stroke and sit on the paper.
+    for x, y in ((52, 66), (58, 55), (111, 49), (118, 48), (118, 57), (123, 53)):
+        assert paper_alpha(80 + x, 27 + y) >= 230
+        assert max(sample(screen, 80 + x, 27 + y)) < 76, (x, y)
 
 
 binary = str(Path(sys.argv[1]).resolve())

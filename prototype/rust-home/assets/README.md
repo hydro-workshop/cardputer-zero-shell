@@ -8,7 +8,7 @@ These source values were extracted from the Cardputer UI at b4a1ac8.
 ## Collage Home
 
 The title paper and its single horizontal tape are baked from the reference
-strip; the graphite underline is applied in the title asset baker. The notes
+strip; the crossed-end black pen underline is applied in the title asset baker. The notes
 are mask-rendered and have separate dirty rectangles, so
 moving focus redraws only the departing and arriving notes. The status line
 uses live time/date and battery, and an asynchronous NetworkManager sample

@@ -44,7 +44,7 @@ def close_mask(mask, iterations):
     return np.asarray(bordered)[1:-1, 1:-1] != 128
 
 
-def title_underline(crop):
+def clean_title(crop):
     rgb = np.array(crop)
     r, g, b = rgb.astype("int16").transpose(2, 0, 1)
     yy, xx = np.indices(r.shape)
@@ -60,19 +60,48 @@ def title_underline(crop):
         legal = samples[untouched[region]]
         if len(legal):
             rgb[y, x] = np.median(legal, axis=0)
-    # A single tapered graphite stroke follows the lettering, not the page edge.
-    work = Image.fromarray(rgb).resize((rgb.shape[1]*3, rgb.shape[0]*3), Image.Resampling.NEAREST)
-    stroke = [(99, 84), (111, 84), (126, 83), (146, 81), (166, 80), (172, 80)]
-    draw = ImageDraw.Draw(work)
-    for i, (start, end) in enumerate(zip(stroke, stroke[1:])):
-        draw.line([tuple(n * 3 for n in pt) for pt in (start, end)],
-                  fill=(74+i*3, 64+i*3, 52+i*3), width=[4, 7, 8, 6, 3][i])
-    return work.resize(crop.size, Image.Resampling.LANCZOS)
+    return Image.fromarray(rgb)
+
+
+def pen_underline(paper):
+    # Keep the original lettering undistorted. Extend just the blank paper
+    # below it so the ink, including the crossed ends, stays on the sheet.
+    width, height = paper.size
+    seam = 52
+    tall = Image.new("RGBA", (width, height + 5))
+    tall.paste(paper.crop((0, 0, width, seam)), (0, 0))
+    tail = paper.crop((0, seam, width, height))
+    tall.paste(tail.resize((width, height + 5 - seam), Image.Resampling.BICUBIC), (0, seam))
+    scale = 5
+    stroke = Image.new("L", (width*scale, tall.height*scale))
+    draw = ImageDraw.Draw(stroke)
+
+    def line(points, widths):
+        """Short rounded pen strokes with small, deliberate weight variation."""
+        pts = [(round(x*scale), round(y*scale)) for x, y in points]
+        for i, (start, end) in enumerate(zip(pts, pts[1:])):
+            weight = max(1, round(widths[i] * scale))
+            draw.line([start, end], fill=255, width=weight)
+            for x, y in (start, end):
+                r = (weight - 1) / 2
+                draw.ellipse((x-r, y-r, x+r, y+r), fill=255)
+
+    line([(44, 62), (56, 61.1), (70, 60), (86, 57.7),
+          (103, 55), (117, 52.1), (128, 49.5)], [1.6,2.5,3,3.2,2.65,1.4])
+    line([(50, 54.6), (51, 60.1), (53, 66.7)], [1.6,2.55])
+    line([(57.3, 53.4), (58.3, 59.4), (59.1, 65.4)], [2.45,1.85])
+    line([(109.4, 47.9), (113.7, 52.7), (118.6, 57.9)], [2.5,2])
+    line([(116.2, 46.5), (121, 51.1), (125.3, 55.1)], [2.2,1.7])
+
+    mask = stroke.resize(tall.size, Image.Resampling.LANCZOS)
+    color = Image.composite(Image.new("RGB", tall.size, (23, 20, 18)), tall.convert("RGB"), mask)
+    color.putalpha(tall.getchannel("A"))
+    return color
 
 
 def sticker(box, size, tape=False):
     crop = ref.crop(box)
-    a = np.array(crop if tape else title_underline(crop), dtype=float)
+    a = np.array(crop if tape else clean_title(crop), dtype=float)
     bright = a.max(2)
     # The cut edge is bright against charcoal. Fill enclosed ink holes so the
     # hand-lettered title is retained while the backdrop stays transparent.
@@ -87,6 +116,8 @@ def sticker(box, size, tape=False):
         alpha = np.where(opaque,255,0).astype("uint8")
     rgba = np.dstack((a.clip(0,255).astype("uint8"),alpha))
     image = Image.fromarray(rgba).resize(size, Image.Resampling.LANCZOS)
+    if not tape:
+        image = pen_underline(image)
     entry = len(sprites), *image.size
     r,g,b,alpha = np.asarray(image).astype("uint16").transpose(2,0,1)
     px=((r>>3)<<11|(g>>2)<<5|(b>>3)).astype("<u2")
