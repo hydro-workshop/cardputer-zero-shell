@@ -5,12 +5,12 @@ use crate::{Config, Frame, state::viewport_start};
 const SHEET: Rect = [6, 23, 308, 142];
 const PAPER: &[u8] = include_bytes!("assets/collage-sheet.bin");
 const BODY_TOP: u16 = 55;
-const GRID_W: u16 = 95;
-const GRID_H: u16 = 51;
-// Stable but slightly irregular placements, in each cell's coordinates.
-const STICKER_OFFSETS: [(usize, usize); 6] = [
-    (42, 24), (50, 28), (46, 22), (48, 25), (44, 23), (50, 27),
-];
+// A compact, centred grid. Each sticker is cut to its artwork, but
+// all captions share a baseline and three equally spaced column centres.
+const GRID_LEFT: u16 = 46;
+const GRID_W: u16 = 76;
+const GRID_H: u16 = 48;
+const STICKER_Y: usize = 24;
 const STICKER_LABEL_W: usize = 64;
 const CELL_W: usize = GRID_W as usize;
 const CELL_H: usize = GRID_H as usize;
@@ -93,7 +93,7 @@ fn coverage((left, right): Span, x: i16) -> u8 {
 }
 
 fn sticker(p: &mut Pixel, x: usize, y: usize, slot: usize, selected: bool, marker: &[u16], name: &str) {
-    let (cx, cy) = STICKER_OFFSETS[slot];
+    let (cx, cy) = (CELL_W / 2, STICKER_Y);
     let mut ink = [0u8; CELL_W*CELL_H];
     let mut spans = [EMPTY_SPAN; CELL_H];
     let mut mark = |col: usize, row: usize, alpha: u8| {
@@ -196,7 +196,7 @@ pub(in super::super) fn draw(p: &mut Pixel, cfg: &Config, f: &Frame<'_>) {
         }
     } else {
         for slot in 0..cols*rows {
-            let area = if cfg.grid { [LEFT + (slot%3) as u16*97, BODY_TOP+(slot/3) as u16*GRID_H, GRID_W, GRID_H] }
+            let area = if cfg.grid { [GRID_LEFT + (slot%3) as u16*GRID_W, BODY_TOP+(slot/3) as u16*GRID_H, GRID_W, GRID_H] }
                        else { [LEFT,BODY_TOP+slot as u16*ROW_H,BODY_W,ROW_H] };
             let [x,y,w,h] = area;
             let name = state.apps.get(first+slot);

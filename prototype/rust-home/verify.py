@@ -260,27 +260,33 @@ def verify_apps(rust, fixture_binary, work):
         y = 65 + slot * 26
         assert all(teal(frame, x, y) for x in (18, 160, 302)), "highlight must span the paper row"
 
-    offsets = literal_eval(re.search(r"const STICKER_OFFSETS: [^=]*= (\[.*?\]);",
-                                     (HERE / "collage-apps.rs").read_text(), re.S)[1])
-    assert len(set(offsets)) == 6
-    assert len({cy for _, cy in offsets}) >= 4
+    grid_source = (HERE / "collage-apps.rs").read_text()
+
+    def metric(name):
+        return int(re.search(rf"const {name}: [^=]*= (\d+);", grid_source)[1])
+
+    grid_x, grid_y, grid_w, grid_h = map(metric, ("GRID_LEFT", "BODY_TOP", "GRID_W", "GRID_H"))
+    cy = metric("STICKER_Y")
+    assert grid_x*2 + grid_w*3 == 320, "sticker columns must be centred"
+    assert grid_w <= 80 and grid_h <= 50, "grid spacing should remain compact"
+
+    def grid_origin(slot):
+        return grid_x + (slot % 3)*grid_w, grid_y + (slot // 3)*grid_h
 
     def grid_label(frame, slot, value):
-        left, top = 15 + (slot % 3) * 97, 55 + (slot // 3) * 51
-        cx, cy = offsets[slot]
+        left, top = grid_origin(slot)
         label = fit(value, 64)
-        x = left + cx - (measure(label) + 1) // 2
+        x = left + grid_w//2 - (measure(label) + 1) // 2
         label_at(frame, label, x, top + cy + 1)
 
     def grid_highlight(frame, slot):
-        left, top = 15 + (slot % 3) * 97, 55 + (slot // 3) * 51
-        cx, cy = offsets[slot]
+        left, top = grid_origin(slot)
         # Full-strength teal marks the cutout's face. Use the pixel count
         # rather than a fixed point: the sticker follows app-specific ink.
-        rows = [[x for x in range(95) if teal(frame, left+x, top+y)] for y in range(51)]
+        rows = [[x for x in range(grid_w) if teal(frame, left+x, top+y)] for y in range(grid_h)]
         count = sum(map(len, rows))
         if count > 100:
-            assert all(not row or (min(row) >= 3 and max(row) <= 91) for row in rows)
+            assert all(not row or (min(row) >= 3 and max(row) <= grid_w-4) for row in rows)
             assert not rows[0] and not rows[-1]
             assert max(map(len, rows[:cy-3])) <= 26, "the icon must not have a tile-width backing"
             assert max(map(len, rows[cy:])) > 20, "the backing should grow to fit the name"
@@ -290,12 +296,13 @@ def verify_apps(rust, fixture_binary, work):
              env_extra={"CZ_TEST_MEMORY_IMAGE": str(png)}) as ui:
         top = capture(ui)
         assert top == snapshots["grid"]
-        grid_label(top, 0, "Files")
-        grid_label(top, 5, long_label)
+        for slot, name in enumerate(names[:6]):
+            grid_label(top, slot, name)
         assert grid_highlight(top, 0)
         right = capture(ui, b"c")
         assert grid_highlight(right, 1) and not grid_highlight(right, 0)
-        assert top[106*960:] == right[106*960:], "focus must not disturb the other sticker row"
+        row_two = (grid_y + grid_h)*960
+        assert top[row_two:] == right[row_two:], "focus must not disturb the other sticker row"
         assert top[:55*960] == right[:55*960], "navigation must leave the status and header untouched"
         bottom = capture(ui, b"x")
         grid_label(bottom, 4, "Monitor")
