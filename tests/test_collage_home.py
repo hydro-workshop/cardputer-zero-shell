@@ -100,7 +100,8 @@ def check_art(screen):
     assert sum(max(sample(screen, x, y)) < 145 for x in range(145, 185)
                for y in range(80, 87)) >= 25, "the black underline is missing"
     # Both pen flicks at either end cross the stroke and sit on the paper.
-    for x, y in ((52, 66), (58, 55), (111, 49), (118, 48), (118, 57), (123, 53)):
+    for x, y in ((35, 62), (139, 48), (40, 55), (47, 66), (48, 54), (54, 65),
+                 (130, 45), (123, 57), (138, 44), (130, 55)):
         assert paper_alpha(80 + x, 27 + y) >= 230
         assert max(sample(screen, 80 + x, 27 + y)) < 76, (x, y)
 
