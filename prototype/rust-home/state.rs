@@ -6,8 +6,33 @@ pub const TIMEOUTS: [&[u64]; 3] = [&[0, 15, 30, 60, 120, 300], &[0, 5, 10, 15, 3
                                  &[0, 120, 300, 600, 900, 1800]];
 pub const TIMEOUT_FILES: [&str; 3] = ["screen-timeout", "lock-timeout", "signout-timeout"];
 pub const THEMES: [&str; 4] = ["Default", "Amber", "Ice", "High contrast"];
-const SETTINGS: [&str; 8] = ["Apps view", "Clock", "Home / lock status", "Bright text", "Theme",
-                             "Screen timeout", "Lock timeout", "Sign-out timeout"];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsSection { Appearance, DateTime, LockSleep }
+
+impl SettingsSection {
+    pub fn title(self) -> &'static str {
+        match self { Self::Appearance => "Appearance", Self::DateTime => "Date & time", Self::LockSleep => "Lock & sleep" }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Setting { Open(Screen), Section(SettingsSection), Pref(usize) }
+use SettingsSection::{Appearance, DateTime, LockSleep};
+use Setting::{Open, Pref, Section};
+
+const ROOT_SETTINGS: &[Setting] = &[Open(Screen::Wifi), Section(Appearance),
+    Section(DateTime), Section(LockSleep), Open(Screen::Updates)];
+const APPEARANCE: &[Setting] = &[Pref(4), Pref(3), Pref(2), Pref(0)];
+const DATE_TIME: &[Setting] = &[Pref(1), Open(Screen::Timezone)];
+const LOCK_SLEEP: &[Setting] = &[Pref(5), Pref(6), Pref(7)];
+const PREF_LABELS: [&str; 8] = ["Apps view", "Clock format", "Home / lock status", "Bright text", "Theme",
+    "Screen timeout", "Lock timeout", "Sign-out timeout"];
+
+pub struct SettingsRow {
+    pub label: &'static str,
+    pub value: String,
+    pub opens: bool,
+}
 
 fn delta(key: Key) -> isize { isize::from(key == Key::Down) - isize::from(key == Key::Up) }
 fn cycle(index: usize, shift: isize, len: usize) -> usize { (index as isize + shift).rem_euclid(len as isize) as usize }
@@ -40,6 +65,8 @@ pub struct State {
     pub installed: bool,
     pub app: usize,
     pub settings: usize,
+    pub settings_section: Option<SettingsSection>,
+    settings_root: usize,
     pub notice: String,
     pub confirm: bool,
     pub signout: bool,
@@ -66,7 +93,7 @@ impl State {
         if cfg.start == Screen::Timezone { timezone.open(); }
         Self { screen: cfg.start, return_to: Screen::Home, selected: cfg.selected, idle_since: now,
                last_session: now, managed, apps: if installed { vec![cfg.files_label.clone(), crate::TERM_LABEL.into(), "Store".into()] } else { fixture },
-               installed, app: 0, settings: 0, notice: String::new(), confirm: false, signout: false,
+               installed, app: 0, settings: 0, settings_section: None, settings_root: 0, notice: String::new(), confirm: false, signout: false,
                files: if cfg.start == Screen::Files { Some(Files::open()) } else { None },
                terminal: None, store: None, demo,
                files_origin: Screen::Apps, terminal_origin: Screen::Apps, store_origin: Screen::Apps,
@@ -144,7 +171,14 @@ impl State {
             if matches!(key, Key::Enter | Key::Right) { self.updates.activate(); }
             return false;
         }
-        if key == Key::Back { self.screen = Screen::Home; return false; }
+        if key == Key::Back {
+            if self.screen == Screen::Settings && self.settings_section.take().is_some() {
+                self.settings = self.settings_root;
+            } else {
+                self.screen = Screen::Home;
+            }
+            return false;
+        }
         let mut step = delta(key);
         match self.screen {
             Screen::Home => {
@@ -171,22 +205,26 @@ impl State {
                 }
             }
             Screen::Settings => {
-                let count = self.preference_count();
-                self.settings = cycle(self.settings, step, count + 3);
-                if self.settings == count {
-                    if matches!(key, Key::Enter | Key::Right) { self.screen = Screen::Updates; }
-                } else if self.settings == count + 1 {
-                    if matches!(key, Key::Enter | Key::Right) {
-                        self.screen = Screen::Wifi;
-                        self.wifi.scan();
+                let items = self.settings_items();
+                self.settings = cycle(self.settings, step, items.len());
+                let action = items[self.settings];
+                let open = matches!(key, Key::Enter | Key::Right);
+                match action {
+                    Section(section) if open => {
+                        self.settings_root = self.settings;
+                        self.settings_section = Some(section);
+                        self.settings = 0;
                     }
-                } else if self.settings == count + 2 {
-                    if matches!(key, Key::Enter | Key::Right) {
-                        self.screen = Screen::Timezone;
-                        self.timezone.open();
+                    Open(screen) if open => {
+                        self.screen = screen;
+                        match screen {
+                            Screen::Wifi => self.wifi.scan(),
+                            Screen::Timezone => self.timezone.open(),
+                            _ => {}
+                        }
                     }
-                } else if matches!(key, Key::Enter | Key::Left | Key::Right) {
-                    self.edit(cfg, self.settings, key);
+                    Pref(pref) if matches!(key, Key::Enter | Key::Left | Key::Right) => self.edit(cfg, pref, key),
+                    _ => {}
                 }
             }
             _ => {}
@@ -284,26 +322,58 @@ impl State {
         else if self.screen == Screen::Lock(true) { "Enter to resume" } else { "Tab then Enter" }
     }
 
-    pub fn settings_action(&self) -> &'static str {
-        if self.settings >= self.preference_count() { "Open" } else { "Change" }
+    fn settings_items(&self) -> &'static [Setting] {
+        match self.settings_section {
+            None => ROOT_SETTINGS,
+            Some(Appearance) => APPEARANCE,
+            Some(DateTime) => DATE_TIME,
+            Some(LockSleep) => &LOCK_SLEEP[..2 + usize::from(self.managed)],
+        }
     }
 
-    fn preference_count(&self) -> usize { if self.managed { 8 } else { 7 } }
-    pub fn values(&self, cfg: &Config) -> Vec<(&'static str, String)> {
-        let mut values = vec![
-            if cfg.grid { "Grid" } else { "List" }.into(),
-            if cfg.twelve { "12h" } else { "24h" }.into(),
-            on(cfg.visible).into(), on(cfg.bright).into(), THEMES[cfg.theme].into(),
-        ];
-        for i in 0..self.preference_count() - 5 {
-            let seconds = cfg.timeouts[i];
-            let mut value = if seconds == 0 { "Off".into() }
-                else if i == 2 && seconds % 60 == 0 { format!("{} min", seconds / 60) }
-                else { format!("{seconds} s") };
-            if cfg.fixed[i] { value.push_str(" (config)"); }
-            values.push(value);
+    pub fn settings_title<'a>(&self, cfg: &'a Config) -> &'a str {
+        self.settings_section.map_or(cfg.labels[3].as_str(), |section| section.title())
+    }
+
+    pub fn settings_action(&self, cfg: &Config) -> Option<&'static str> {
+        match self.settings_items()[self.settings] {
+            Pref(i @ 5..) if cfg.fixed[i - 5] => None,
+            Pref(_) => Some("Change"),
+            _ => Some("Open"),
         }
-        SETTINGS.into_iter().zip(values).chain([("Updates", String::new()), ("Wi-Fi", "Networks".into()), ("Timezone", String::new())]).collect()
+    }
+
+    pub fn values(&self, cfg: &Config) -> Vec<SettingsRow> {
+        self.settings_items().iter().map(|item| {
+            let (label, value) = match *item {
+                Open(Screen::Wifi) => ("Wi-Fi", "Networks".into()),
+                Open(Screen::Updates) => ("Updates", "Shell version".into()),
+                Open(Screen::Timezone) => ("Timezone", String::new()),
+                Open(_) => unreachable!(),
+                Section(section) => (section.title(), match section {
+                    Appearance => "Theme, status & Apps",
+                    DateTime => "Clock & timezone",
+                    LockSleep => "Screen & session timeouts",
+                }.into()),
+                Pref(i) => (PREF_LABELS[i], match i {
+                    0 => if cfg.grid { "Grid" } else { "List" }.into(),
+                    1 => if cfg.twelve { "12h" } else { "24h" }.into(),
+                    2 => on(cfg.visible).into(),
+                    3 => on(cfg.bright).into(),
+                    4 => THEMES[cfg.theme].into(),
+                    _ => {
+                        let index = i - 5;
+                        let seconds = cfg.timeouts[index];
+                        let mut value = if seconds == 0 { "Off".into() }
+                            else if index == 2 && seconds % 60 == 0 { format!("{} min", seconds / 60) }
+                            else { format!("{seconds} s") };
+                        if cfg.fixed[index] { value.push_str(" (config)"); }
+                        value
+                    }
+                }),
+            };
+            SettingsRow { label, value, opens: !matches!(item, Pref(_)) }
+        }).collect()
     }
 
     fn edit(&mut self, cfg: &mut Config, item: usize, key: Key) {

@@ -9,22 +9,16 @@ pub const LIST_VISIBLE: usize = 4;
 const CONTENT_MARGIN: u16 = 2;
 const CONTENT_RIGHT: u16 = W as u16 - CONTENT_MARGIN;
 const CONTENT_WIDTH: u16 = CONTENT_RIGHT - CONTENT_MARGIN;
-const LIST_TOP: u16 = 22;
-const LIST_ROW: u16 = 30;
-const SETTINGS_ROW: u16 = 24;
-const SETTINGS_VISIBLE: usize = 5;
 const LIST_LABEL_X: u16 = 20;
 const LIST_VALUE_RIGHT: u16 = 293;
 const STORE_NAME_WIDTH: u16 = 320 - 2 * LIST_LABEL_X;
 const STORE_TOP: u16 = 32;
 const STORE_ROW: u16 = 25;
-const MENU_TOP: u16 = 58;
 
 pub fn store_motion(store: &Store, now: Instant) -> (u16, Option<Instant>) {
     let Some((_, name)) = store.view.active_name() else { return (0, None); };
     store.marquee(now, Pixel::width(name, 2).saturating_sub(STORE_NAME_WIDTH))
 }
-const MENU_ROW: u16 = 28;
 
 pub type Rect = [u16; 4];
 const FULL: Rect = [0, 0, W as u16, H as u16];
@@ -313,120 +307,6 @@ impl Pixel {
         }
         self.footer(&[("Esc", "Back")], "");
     }
-    fn settings(&mut self, cfg: &Config, f: &Frame<'_>) {
-        self.header(&cfg.labels[3], "");
-        let values = f.state.values(cfg);
-        let count = values.len();
-        let focus = f.state.settings;
-        let first = focus.saturating_sub(SETTINGS_VISIBLE / 2).min(count.saturating_sub(SETTINGS_VISIBLE));
-        let rail = ScrollRail::new(LIST_TOP, SETTINGS_ROW * SETTINGS_VISIBLE as u16, first, count, SETTINGS_VISIBLE);
-        for (slot, (label, value)) in values.into_iter().skip(first).take(SETTINGS_VISIBLE).enumerate() {
-            self.list_row(slot, LIST_TOP + slot as u16 * SETTINGS_ROW, SETTINGS_ROW, (label, &value), first + slot == focus, None);
-        }
-        if let Some(rail) = rail {
-            let edge = [316, rail.top, 4, rail.height];
-            let key = format!("{rail:?}");
-            if self.full || self.cache[24] != key || self.damage.iter().any(|r| intersects(*r, edge)) {
-                self.cache[24] = key;
-                self.rect(316, rail.top, 4, rail.height, self.selection_tint());
-                self.rect(316, rail.thumb_top, 4, rail.thumb_height, self.accent);
-                if !self.full { self.damage.push(edge); }
-            }
-        }
-        let notice = &f.state.notice;
-        self.zone(10, [2, 143, 316, 8], notice, |p| p.text(5, 144, notice, p.ink, 1));
-        let action = f.state.settings_action();
-        self.footer(&[(&cfg.movement(), "Move"), ("Enter", action), ("Esc", "Back")], "");
-    }
-    fn timezone(&mut self, f: &Frame<'_>) {
-        let Some(view) = &f.timezone else { return; };
-        self.header("Timezone", "");
-        self.zone(11, content_row(22, 12), &view.current, |p| p.text(5, 25, &view.current, p.ink, 1));
-        let heading = if view.confirm.is_some() { "Set system timezone to" } else { &view.heading };
-        self.zone(12, content_row(34, 12), heading, |p| p.text(5, 36, heading, p.quiet, 1));
-        if let Some(zone) = &view.confirm {
-            self.zone(0, content_row(46, 55), zone, |p| {
-                let scale = if Self::width(zone, 2) <= 300 { 2 } else { 1 };
-                p.text(5, 54, zone, p.ink, scale);
-                p.text(5, 82, "System authorization may be required", p.quiet, 1);
-            });
-        } else {
-            const TOP: u16 = 46;
-            const ROW: u16 = 23;
-            let rail = ScrollRail::new(TOP, ROW * LIST_VISIBLE as u16, view.first, view.count, LIST_VISIBLE);
-            for slot in 0..LIST_VISIBLE {
-                if let Some((label, selected, current)) = view.rows.get(slot) {
-                    let badge = if *current { "Current" } else { "" };
-                    self.list_row(slot, TOP + slot as u16 * ROW, ROW, (label, badge), *selected, rail);
-                } else {
-                    let label = if slot == 0 { view.message } else { "" };
-                    self.list_row(slot, TOP + slot as u16 * ROW, ROW, (label, ""), false, rail);
-                }
-            }
-            self.zone(10, content_row(141, 10), view.notice, |p| p.text(5, 143, view.notice, p.ink, 1));
-        }
-        self.footer(&view.actions, "");
-    }
-    fn updates(&mut self, f: &Frame<'_>) {
-        self.header("Updates", "");
-        let rows = f.state.updates.rows();
-        for (slot, y) in [27, 49, 72, 93, 115].into_iter().enumerate() {
-            let line = rows.get(slot).map_or("", String::as_str);
-            self.zone(slot, [2, y, 316, 16], line, |p| {
-                p.text(8, y, line, if slot == 0 { p.quiet } else { p.ink }, 1);
-            });
-        }
-        let mut keys = Vec::new();
-        if let Some(action) = f.state.updates.action() { keys.push(("Enter", action)); }
-        keys.push(("Esc", "Back"));
-        self.footer(&keys, "");
-    }
-    fn wifi(&mut self, cfg: &Config, f: &Frame<'_>) {
-        let Some(view) = &f.wifi else { return; };
-        self.header(view.title, "");
-        use crate::wifi::Layout;
-        match view.layout {
-            Layout::List { first, count, pinned, label_columns } => {
-                let scroll_rows = LIST_VISIBLE - pinned;
-                let rail = ScrollRail::new(LIST_TOP + pinned as u16 * LIST_ROW, LIST_ROW * scroll_rows as u16,
-                                           first, count, scroll_rows);
-                for slot in 0..LIST_VISIBLE {
-                    let (row, selected) = view.rows.get(slot).map_or(("", false), |(label, selected)| (label.as_str(), *selected));
-                    let (label, detail) = if count != 0 && slot >= pinned && row.len() > label_columns {
-                        let (name, value) = row.split_at(label_columns);
-                        (name.trim_end(), value.trim_start())
-                    } else { (row, "") };
-                    self.list_row(slot, LIST_TOP + slot as u16 * LIST_ROW, LIST_ROW, (label, detail), selected,
-                                  rail.filter(|_| slot >= pinned));
-                }
-            }
-            Layout::Menu { lead } => {
-                for slot in 0..4 {
-                    let name = view.rows[..lead].get(slot).map_or("", |(label, _)| label.as_str());
-                    let y = 23 + slot as u16 * 8;
-                    self.zone(slot + 11, [2, y, 316, 8], name, |p| p.text(LIST_LABEL_X, y, name, p.ink, 1));
-                }
-                for (slot, (label, selected)) in view.rows[lead..].iter().enumerate() {
-                    self.list_row(slot, MENU_TOP + slot as u16 * MENU_ROW, MENU_ROW, (label, ""), *selected, None);
-                }
-            }
-            Layout::Compact => {
-                for i in 0..8 {
-                    let (label, selected) = view.rows.get(i).map_or(("", false), |(label, selected)| (label.as_str(), *selected));
-                    let y = 24 + i as u16 * 14;
-                    self.zone(i, content_row(y, 14), &format!("{selected}\n{label}"), |p| {
-                        let color = p.selection(content_row(y, 12), selected);
-                        p.text(5, y + 3, label, color, 1);
-                    });
-                }
-            }
-        }
-        self.zone(10, [2, 143, 316, 8], view.notice, |p| p.text(3, 144, view.notice, p.ink, 1));
-        let movement = cfg.movement();
-        let mut keys: Vec<(&str, &str)> = view.actions.iter().copied().collect();
-        if view.movement { keys.insert(0, (&movement, "Move")); }
-        self.footer(&keys, "");
-    }
     fn lock(&mut self, cfg: &Config, f: &Frame<'_>, armed: bool) {
         self.header("Locked", "");
         if cfg.visible {
@@ -464,12 +344,16 @@ impl Pixel {
                 let view = &frame.state.store.as_ref().unwrap().view;
                 if view.details.is_some() { 2 } else { u8::from(view.catalogue) }
             },
-            Screen::Timezone => u8::from(frame.timezone.as_ref().is_some_and(|view| view.confirm.is_some())),
-            Screen::Wifi => match frame.wifi.as_ref().map(|view| view.layout) {
+            Screen::Settings => frame.state.settings_section.map_or(0, |section| section as u8 + 1)
+                | (u8::from(cfg.home_light) << 2) | (u8::from(cfg.visible) << 3),
+            Screen::Timezone => u8::from(frame.timezone.as_ref().is_some_and(|view| view.confirm.is_some()))
+                | (u8::from(cfg.home_light) << 2) | (u8::from(cfg.visible) << 3),
+            Screen::Wifi => (match frame.wifi.as_ref().map(|view| view.layout) {
                 Some(crate::wifi::Layout::List { pinned, .. }) => 1 + pinned as u8,
-                Some(crate::wifi::Layout::Menu { .. }) => 3,
+                Some(crate::wifi::Layout::Menu { lead }) => 3 + (lead as u8) * 4,
                 _ => 0,
-            },
+            }) | (u8::from(cfg.home_light) << 6) | (u8::from(cfg.visible) << 7),
+            Screen::Updates => u8::from(cfg.home_light) | (u8::from(cfg.visible) << 1),
             _ => 0,
         };
         let key = (screen, cfg.fg, cfg.bg, cfg.bright, option);
@@ -478,7 +362,8 @@ impl Pixel {
         self.layout = Some(key);
         if self.full { self.palette(cfg); }
         if self.full {
-            if !matches!(frame.screen, Screen::Home | Screen::Apps | Screen::Files) {
+            if !matches!(frame.screen, Screen::Home | Screen::Apps | Screen::Files | Screen::Settings
+                         | Screen::Wifi | Screen::Updates | Screen::Timezone) {
                 self.rect(0, 0, 320, 170, if frame.screen == Screen::Sleep { 0 } else { self.bg });
             }
             self.damage.push(FULL);
@@ -490,10 +375,8 @@ impl Pixel {
             Screen::Terminal => self.terminal(frame),
             Screen::Store => self.store(cfg, frame),
             Screen::System => self.system(cfg, frame),
-            Screen::Settings => self.settings(cfg, frame),
-            Screen::Wifi => self.wifi(cfg, frame),
-            Screen::Updates => self.updates(frame),
-            Screen::Timezone => self.timezone(frame),
+            Screen::Settings | Screen::Wifi | Screen::Updates | Screen::Timezone =>
+                collage::draw_settings(self, cfg, frame),
             Screen::Lock(armed) => self.lock(cfg, frame, armed),
             Screen::Sleep => {}
         }

@@ -148,9 +148,9 @@ def sample(frame, x, y):
     return frame[at:at + 3]
 
 
-def collage_font():
+def collage_font(face="CARD_LABELS"):
     from ast import literal_eval
-    glyphs = literal_eval(re.search(r"const CARD_LABELS: [^=]*= &(\[.*?\]);",
+    glyphs = literal_eval(re.search(rf"const {face}: [^=]*= &(\[.*?\]);",
                                   (HERE / "assets/collage-type.rs").read_text(), re.S)[1])
     masks = (HERE / "assets/collage-type.bin").read_bytes()
     return glyphs, masks
@@ -166,13 +166,14 @@ def files_name_y(label, slot):
     return top + (19 - (max(rows) - min(rows) + 1)) // 2 - min(rows)
 
 
-def collage_letters(frame, label, x, y):
-    glyphs, masks = collage_font()
+def collage_letters(frame, label, x, y, face="CARD_LABELS", light_ink=False):
+    glyphs, masks = collage_font(face)
+    cutoff = 150 if face == "STATUS_LETTERS" else 74
     for char in label:
         start, w, h = glyphs[ord(char) - 32]
         for row in range(h):
             for col in range(w):
-                if masks[start + row*w + col] >= 235 and max(sample(frame, x+col, y+row)) >= 74:
+                if masks[start + row*w + col] >= 235 and ((max(sample(frame, x+col, y+row)) >= cutoff) != light_ink):
                     return False
         x += w
     return True
@@ -554,80 +555,82 @@ def verify_files(rust, fixture_binary, work):
         ui.until(b"[GRID]")
 
 
+def paper_matches(frame, label, x, top, face="CARD_LABELS"):
+    return any(collage_letters(frame, label, x, y, face) for y in range(top - 7, top + 8))
+
+
+def paper_highlight(frame, top, height):
+    y = top + height // 2
+    def teal(x):
+        r, g, b = sample(frame, x, y)
+        return g > r + 22 and b > r + 11
+    assert teal(17) and teal(302) and sum(map(teal, range(17, 303))) >= 195, y
+
+
 def verify_settings(rust, fixture_binary, work):
-    snapshots = {}
     isolated = dict(os.environ, HOME=str(work), XDG_CONFIG_HOME=str(work), XDG_STATE_HOME=str(work))
-    for name in ("home", "settings", "wifi"):
+    snapshots = {}
+    for name in ("home", "settings", "wifi", "timezone", "updates"):
         path = work / f"{name}.png"
         subprocess.run([rust, "--demo", name, "--snapshot", path], env=isolated, check=True)
         snapshots[name] = png_rgb(path)
 
-    font = json.loads((HERE / "assets/bitmap.json").read_text())["font"]
     path = work / "settings-live.png"
     env = {"CZ_TEST_MEMORY_IMAGE": str(path)}
 
     def capture(ui, keys=None):
         if keys is not None:
             ui.send(keys)
-        report = ui.receive()
-        assert report and len(report) == 8
+        assert len(ui.receive()) == 8
         return png_rgb(path)
 
-    def check(frame, labels, focus):
-        background = sample(frame, 0, 30)
-        marks = []
+    def check(frame, title, labels, focus):
+        assert paper_matches(frame, title, 33, 27)
         for row, label in enumerate(labels):
-            y = 27 + row * 24
-            assert bitmap_matches(frame, label, 20, y, font, 2), (row, label)
-            if sample(frame, 8, y) != background:
-                marks.append(row)
-                check_highlight(frame, y - 4, 22, edge_rail=True)
-        assert marks == [focus]
+            y = 47 + row * 19
+            assert paper_matches(frame, label, 22, y), label
+            if row == focus:
+                paper_highlight(frame, y, 19)
+            else:
+                r, g, _ = sample(frame, 17, y+9)
+                assert r > g
+        return frame
 
+    root = ("Wi-Fi", "Appearance", "Date & time", "Lock & sleep", "Updates")
+    prefs = ("Theme", "Bright text", "Home / lock status", "Apps view")
     with Pty(memory_argv(fixture_binary, True, ["--demo", "settings"]), work, pixels=True,
              env_extra=env) as ui:
-        top = capture(ui)
-        assert top == snapshots["settings"]
-        check(top, ("Apps view", "Clock", "Home / lock status", "Bright text", "Theme"), 0)
-        middle = capture(ui, b"xxxx")
-        check(middle, ("Home / lock status", "Bright text", "Theme", "Screen timeout", "Lock timeout"), 2)
-        bottom = capture(ui, b"xxxx")
-        check(bottom, ("Screen timeout", "Lock timeout", "Updates", "Wi-Fi", "Timezone"), 3)
-        assert capture(ui, b"\r") == snapshots["wifi"]
-        assert capture(ui, b"\x1b") == bottom
-        assert capture(ui, b"\x1b") == snapshots["home"]
+        assert check(capture(ui), "Settings", root, 0)[22*320*3:] == snapshots["settings"][22*320*3:]
+        assert capture(ui, b"\r")[22*320*3:] == snapshots["wifi"][22*320*3:]
+        assert capture(ui, b"\x1b")[22*320*3:] == snapshots["settings"][22*320*3:]
+        check(capture(ui, b"x\r"), "Appearance", prefs, 0)
+        check(capture(ui, b"c"), "Appearance", prefs, 0)
+        check(capture(ui, b"x"), "Appearance", prefs, 1)
+        check(capture(ui, b"\x1b"), "Settings", root, 1)
+        check(capture(ui, b"x\r"), "Date & time", ("Clock format", "Timezone"), 0)
+        assert capture(ui, b"x\r")[22*320*3:] == snapshots["timezone"][22*320*3:]
+        check(capture(ui, b"\x1b"), "Date & time", ("Clock format", "Timezone"), 1)
+        check(capture(ui, b"\x1b"), "Settings", root, 2)
+        check(capture(ui, b"x\r"), "Lock & sleep", ("Screen timeout", "Lock timeout"), 0)
+        check(capture(ui, b"\x1b"), "Settings", root, 3)
+        assert capture(ui, b"x\r")[22*320*3:] == snapshots["updates"][22*320*3:]
+        check(capture(ui, b"\x1b"), "Settings", root, 4)
+        assert capture(ui, b"\x1b")[22*320*3:] == snapshots["home"][22*320*3:]
 
-    def thumb_start(frame, quiet):
-        return next(y for y in range(22, 142)
-                    if frame[(320 * y + 319) * 3:(320 * y + 319) * 3 + 3] == quiet)
-
-    # A managed tty session includes Sign-out timeout, as on the handheld.
     config = work / "settings.ini"
-    config.write_text("[navigation]\nstart_screen=settings\n")
-    with Pty(memory_argv(fixture_binary, True, ["--config", str(config)]), work,
-             pixels=True, managed=True, env_extra=env) as ui:
-        top = capture(ui)
-        check(top, ("Apps view", "Clock", "Home / lock status", "Bright text", "Theme"), 0)
-        middle = capture(ui, b"xxxx")
-        check(middle, ("Home / lock status", "Bright text", "Theme", "Screen timeout", "Lock timeout"), 2)
-        bottom = capture(ui, b"xxxxxx")
-        check(bottom, ("Lock timeout", "Sign-out timeout", "Updates", "Wi-Fi", "Timezone"), 4)
-        at = (320 * 22 + 319) * 3
-        quiet = top[at:at + 3]
-        rail_y = 22
-        assert all(sample(top, x, rail_y) == quiet for x in (316, 317, 318, 319))
-        assert sample(top, 315, rail_y) != quiet
-        assert thumb_start(top, quiet) == 22 < thumb_start(middle, quiet) < thumb_start(bottom, quiet)
-        assert capture(ui, b"x") == top
-
     config.write_text("[navigation]\nstart_screen=settings\n[session]\nsignout_seconds=3599\n")
     with Pty(memory_argv(fixture_binary, True, ["--config", str(config)]), work,
              pixels=True, managed=True, env_extra=env) as ui:
         capture(ui)
-        fixed = capture(ui, b"ffff")
+        fixed = capture(ui, b"xxx\rxx")
+        check(fixed, "Lock & sleep", ("Screen timeout", "Lock timeout", "Sign-out timeout"), 2)
         value = "3599 s (config)"
-        assert bitmap_matches(fixed, "Sign-out timeout", 20, 78, font)
-        assert bitmap_matches(fixed, value, 293 - (len(value) * 6 - 1), 78, font)
+        glyphs, _ = collage_font("STATUS_LETTERS")
+        x = 296 - sum(glyphs[ord(c) - 32][1] for c in value)
+        assert paper_matches(fixed, value, x, 85, "STATUS_LETTERS")
+        assert len(ui.drain()) == 0
+        ui.send(b"c")
+        assert len(ui.drain()) == 0, "a config-managed preference must not change"
 
 
 def verify_wifi(rust, fixture_binary, work):
@@ -641,8 +644,8 @@ def verify_wifi(rust, fixture_binary, work):
         for geometry in ((64, 21), (63, 20), (40, 14)):
             with Pty([rust, "--demo", "settings", "--renderer", "ansi"],
                      work, size=geometry, env_extra=env) as ui:
-                assert b"Wi-Fi" in ui.until(b"Change")
-                ui.send(b"ff\r")
+                assert b"Wi-Fi" in ui.until(b"Open")
+                ui.send(b"\r")
                 initial = ui.until(b"Back")
                 assert b"Saved Networks" in initial and b"Guest: Loft" in initial and b"Workshop" in initial
                 assert b"Saved network" in initial and b"Other" in initial
@@ -700,14 +703,14 @@ def verify_wifi(rust, fixture_binary, work):
             with Pty(memory_argv(fixture_binary, True, ["--demo", "settings"]), work,
                      pixels=True, env_extra=dict(env, CZ_TEST_MEMORY_IMAGE=str(frame))) as ui:
                 assert_damage(ui, 108_800)
-                ui.send(b"ff\r")
+                ui.send(b"\r")
                 assert_damage(ui, 108_800)
-                assert png_rgb(frame) == initial
-                check_highlight(initial, 23, 28)
+                assert png_rgb(frame)[22*320*3:] == initial[22*320*3:]
+                paper_highlight(initial, 47, 24)
                 ui.send(b"xx\r")
                 ui.receive()
                 empty = png_rgb(frame)
-                check_highlight(empty, 52, 12)
+                paper_highlight(empty, 79, 16)
                 ui.send(secret)
                 ui.receive()
                 masked = png_rgb(frame)
@@ -723,14 +726,14 @@ def verify_wifi(rust, fixture_binary, work):
             assert_damage(ui, 108_800)
             ui.send(b"\r")
             assert_damage(ui, 108_800)
-            check_highlight(png_rgb(frame), 23, 28)  # Saved profile list.
+            paper_highlight(png_rgb(frame), 47, 24)  # Saved profile list.
             ui.send(b"\r")
             assert_damage(ui, 108_800)
-            check_highlight(png_rgb(frame), 59, 26)  # Manage profile actions.
+            paper_highlight(png_rgb(frame), 65, 19)  # Manage profile actions.
             ui.send(b"x")
             ui.receive()
             actions = png_rgb(frame)
-            check_highlight(actions, 87, 26)
+            paper_highlight(actions, 84, 19)
             assert sample(actions, 317, 59) == sample(actions, 318, 59)
         assert not select.select([bus], [], [], 0)[0], "demo or snapshot attempted NetworkManager access"
 
@@ -746,7 +749,7 @@ def verify_wifi(rust, fixture_binary, work):
            "G_DBUS_DEBUG": "all"}
     with Pty([rust, "--config", str(config), "--renderer", "ansi"], work, env_extra=env) as ui:
         ui.until(b"Networks")
-        ui.send(b"ff\r")
+        ui.send(b"\r")
         output = ui.until(b"NetworkManager unavailable")
         ui.send(b"\x1b")
         output += ui.until(b"Networks")
@@ -874,8 +877,8 @@ def verify(baseline, rust, fixture_binary, work):
     config.write_text("[navigation]\nstart_screen=settings\n")
     args = ["--config", str(config)]
     with Pty([rust, *args], work) as pty:
-        pty.until(b"Default")
-        pty.send(b"xxxxc")
+        pty.until(b"Settings")
+        pty.send(b"x\rc")
         pty.until(b"Amber")
     assert (work / "cardputer-zero-ui/theme").read_bytes() == b"Amber\n"
     with Pty([baseline, *args], work) as pty:
@@ -884,6 +887,8 @@ def verify(baseline, rust, fixture_binary, work):
         pty.until(b"Ice")
     assert (work / "cardputer-zero-ui/theme").read_bytes() == b"Ice\n"
     with Pty([rust, *args], work) as pty:
+        pty.until(b"Settings")
+        pty.send(b"x\r")
         pty.until(b"Ice")
 
 

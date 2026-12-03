@@ -227,3 +227,7 @@ mod paper;
 #[path = "collage-files.rs"]
 mod files;
 pub(super) use files::draw as draw_files;
+
+#[path = "collage-settings.rs"]
+mod settings;
+pub(super) use settings::draw as draw_settings;

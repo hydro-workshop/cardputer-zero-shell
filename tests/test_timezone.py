@@ -6,22 +6,25 @@ import os
 from pathlib import Path
 import select
 import subprocess
+import struct
 import sys
 import tempfile
 import termios
 from threading import Event, Thread
 import time
 from zoneinfo import ZoneInfo
+import zlib
 
 from gi.repository import Gio, GLib
 
 ROOT = Path(__file__).resolve().parents[1]
 RUST = ROOT / "prototype/rust-home"
 sys.path.insert(0, str(RUST))
-from verify import Pty, bitmap_matches, memory_argv, png_rgb, sample
+from verify import collage_font, collage_letters, paper_matches, reader_letters, Pty, bitmap_matches, memory_argv, png_rgb, sample
 from test_pty import Screen
 
-FONT = json.loads((RUST / "assets/bitmap.json").read_text())["font"]
+BITMAP = json.loads((RUST / "assets/bitmap.json").read_text())
+FONT = BITMAP["font"]
 TIMEDATE = "org.freedesktop.timedate1"
 TIME_PATH = "/org/freedesktop/timedate1"
 POLKIT = "org.freedesktop.PolicyKit1"
@@ -159,20 +162,31 @@ class Display:
             output = os.read(fd, 65536)
             assert output, "Shell closed its display"
             if self.pixel and fd == self.ui.read:
-                try:
-                    self.frame = png_rgb(self.image)
-                except (AssertionError, OSError):
-                    pass
+                # The fixture may be writing a later frame while we read it.
+                for _ in range(10):
+                    try:
+                        self.frame = png_rgb(self.image)
+                        break
+                    except (AssertionError, OSError, struct.error, zlib.error):
+                        time.sleep(.005)
             else:
                 self.output.extend(output)
                 if not self.pixel:
                     self.screen.feed(output)
 
-    def expect(self, text, xy=None, scale=1, selected=False):
+    def expect(self, text, xy=None, scale=1, selected=False, face="CARD_LABELS"):
         deadline = time.monotonic() + 6
         while True:
-            if self.pixel and self.frame and bitmap_matches(self.frame, text, *xy, FONT, scale):
-                if not selected or sample(self.frame, 8, xy[1]) == sample(self.frame, 3, 156):
+            if self.pixel and self.frame:
+                if face == "legacy":
+                    match = bitmap_matches(self.frame, text, *xy, FONT, scale)
+                elif face == "mono":
+                    match = reader_letters(self.frame, text, *xy, BITMAP)
+                elif face == "status":
+                    match = collage_letters(self.frame, text, *xy, "STATUS_LETTERS", light_ink=True)
+                else:
+                    match = paper_matches(self.frame, text, *xy, face)
+                if match and (not selected or sample(self.frame, 17, xy[1]+8)[0] < sample(self.frame, 17, xy[1]+8)[1] - 22):
                     return
             if not self.pixel and (self.screen.selected(text) if selected else text in self.screen.text()):
                 return
@@ -200,54 +214,56 @@ def run(binary, folder, pixel, mode, geometry):
         env_extra={"DBUS_SYSTEM_BUS_ADDRESS": address, "CZ_TEST_MEMORY_IMAGE": str(image), "TERM": "linux"},
     ) as ui:
         display = Display(ui, image, pixel, geometry)
-        display.expect("Settings", (3, 3), 2)
-        ui.send(b"f\r")
-        display.expect("Current: UTC", (5, 25))
+        display.expect("Settings", (33, 27))
+        ui.send(b"xx\rx\r")
+        display.expect("Current: UTC", (22, 47), face="STATUS_LETTERS")
         if mode == "list-error":
-            display.expect("Could not load timezones", (5, 143))
+            display.expect("Could not load timezones", (22, 143), face="mono")
             ui.send(b"\r")
-            display.expect("Could not load timezones", (5, 143))
+            display.expect("Could not load timezones", (22, 143), face="mono")
             ui.send(b"\x1b")
-            display.expect("Settings", (3, 3), 2)
+            display.expect("Date & time", (33, 27))
             assert fixture.calls == []
             return
 
-        display.expect("Browse regions", (5, 36))
-        display.expect("Africa", (20, 50), 2, selected=True)
+        display.expect("Browse regions", (22, 60), face="STATUS_LETTERS")
+        display.expect("Africa", (22, 75), selected=True)
         ui.send(b"xx\r")
-        display.expect("Asia", (5, 36))
-        display.expect("Dubai", (20, 50), 2, selected=True)
+        display.expect("Asia", (22, 60), face="STATUS_LETTERS")
+        display.expect("Dubai", (22, 75), selected=True)
         ui.send(b"x")
-        display.expect("Karachi", (20, 73), 2, selected=True)
+        display.expect("Karachi", (22, 92), selected=True)
         ui.send(b"/asia")
-        display.expect("Asia/Dubai", (20, 50), 2, selected=True)
+        display.expect("Asia/Dubai", (22, 75), selected=True)
         ui.send(b"\x1b[B")
-        display.expect("Asia/Karachi", (20, 73), 2, selected=True)
+        display.expect("Asia/Karachi", (22, 92), selected=True)
         ui.send(b"\x7f" * len("asia") + b"not a zone")
-        display.expect("No matching timezones", (20, 50), 2)
+        display.expect("No matching timezones", (22, 75))
         ui.send(b"\x7f" * len("not a zone") + b"new york AMERICA")
-        display.expect("America/New York", (20, 50), 2, selected=True)
+        display.expect("America/New York", (22, 75), selected=True)
         ui.send(b"\x1b")
-        display.expect("Karachi", (20, 73), 2, selected=True)
+        display.expect("Karachi", (22, 92), selected=True)
         ui.send(b"\r")
-        display.expect("Set system timezone to", (5, 36))
-        display.expect("Asia/Karachi", (5, 54), 2)
+        display.expect("Set system timezone to", (22, 64), face="STATUS_LETTERS")
+        display.expect("Asia/Karachi", (22, 84))
         ui.send(b"\x1b")
-        display.expect("Change cancelled", (5, 143))
+        display.expect("Change cancelled", (22, 143), face="mono")
         assert fixture.calls == []
         ui.send(b"/utc")
-        display.expect("UTC", (20, 50), 2, selected=True)
+        display.expect("UTC", (22, 75), selected=True)
         if pixel:
-            display.expect("Current", (211, 50), 2)
+            glyphs, _ = collage_font("STATUS_LETTERS")
+            x = 296 - sum(glyphs[ord(c)-32][1] for c in "Current")
+            display.expect("Current", (x, 75), face="STATUS_LETTERS")
         else:
             display.expect("Current", selected=True)
         ui.send(b"\r")
-        display.expect("This is already the current timezone", (5, 143))
+        display.expect("This is already the current timezone", (22, 143), face="mono")
         assert fixture.calls == []
         ui.send(b"\x1b")
-        display.expect("Asia", (5, 36))
+        display.expect("Asia", (22, 60), face="STATUS_LETTERS")
         ui.send(b"\r")
-        display.expect("Set system timezone to", (5, 36))
+        display.expect("Set system timezone to", (22, 64), face="STATUS_LETTERS")
         ui.send(b"\r")
 
         if mode == "challenge":
@@ -258,7 +274,7 @@ def run(binary, folder, pixel, mode, geometry):
             ui.send(b"\x03")
         expected = {"allow": "Timezone changed", "deny": "Authorization denied",
                     "error": "Could not set timezone", "challenge": "Change cancelled"}[mode]
-        display.expect(expected, (5, 143))
+        display.expect(expected, (22, 143), face="mono")
         assert fixture.calls == [("Asia/Karachi", True)]
         agent = fixture.agent
         assert agent[2][0] == "unix-process"
@@ -269,14 +285,13 @@ def run(binary, folder, pixel, mode, geometry):
         applied = mode == "allow"
         zone = "Asia/Karachi" if applied else "UTC"
         assert fixture.zone == zone
-        display.expect("Current: " + zone, (5, 25))
+        display.expect("Current: " + zone, (22, 47), face="STATUS_LETTERS")
         if applied:
             clock = datetime.now(ZoneInfo(zone)).strftime("%H:%M")
-            ui.send(b"zz\x1b")
-            home_at = (205, 123)
-            display.expect(clock, home_at, 2)
+            ui.send(b"zz\x1b\x1b")
+            display.expect(clock, (8, 5), face="status")
             ui.send(b"l")
-            display.expect(clock, ((320 - (len(clock) * 6 - 1) * 8) // 2, 39), 8)
+            display.expect(clock, ((320 - (len(clock) * 6 - 1) * 8) // 2, 39), 8, face="legacy")
 
 
 if __name__ == "__main__":

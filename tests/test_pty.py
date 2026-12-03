@@ -321,17 +321,21 @@ def test_themes():
         config.write_text("[navigation]\nstart_screen=settings\n")
         for columns, lines, term in ((63, 20, "linux"), (64, 21, "xterm")):
             with terminal(columns, lines, term=term, config_home=root, state_home=root) as p:
+                p.expect("Appearance")
+                p.send(b"x\r")
                 p.expect("Theme")
                 p.expect("Default")
-                p.send(b"xxxxc")
+                p.send(b"c")
                 p.expect("Amber")
                 assert b"\x1b[0;33;40;1m" in p.output
                 p.stop()
             assert (root / "cardputer-zero-ui/theme").read_text() == "Amber\n"
             with terminal(columns, lines, term=term, config_home=root, state_home=root) as p:
+                p.expect("Settings")
+                p.send(b"x\r")
                 p.expect("Amber")
                 assert b"\x1b[0;33;40;1m" in p.output
-                p.send(b"xxxxz")
+                p.send(b"z")
                 p.expect("Default")
                 assert b"\x1b[0;32;40;1m" in p.output
                 p.stop()
@@ -396,9 +400,16 @@ def test_managed_restart():
         with terminal(63, 20, **options) as p:
             p.expect("Fixture Setup")
             assert b"using ANSI" in p.output  # The PTY has no Cardputer DRM device.
-            p.send(b"cx" * 7 + b"c")
-            for value in ("List", "12h", "Amber", "120 s", "15 s", "2 min"):
+            p.send(b"x\r" + b"cx" * 3 + b"c")
+            p.expect("List")
+            p.expect("Amber")
+            p.send(b"bx\rc")
+            p.expect("12h")
+            p.send(b"bx\rcxcxc")
+            for value in ("120 s", "15 s", "2 min"):
                 p.expect(value)
+            p.send(b"b")
+            p.expect("Fixture Setup")
             p.send(b"l")
             p.expect("Shift+S Sign out")
             p.send(b"S\r")
@@ -415,7 +426,13 @@ def test_managed_restart():
             assert b"SHELL_RETURNED" not in p.output
         with terminal(63, 20, **options) as p:
             p.expect("Fixture Setup")
-            for value in ("List", "12h", "Amber", "120 s", "15 s", "2 min"):
+            p.send(b"x\r")
+            p.expect("List")
+            p.expect("Amber")
+            p.send(b"bx\r")
+            p.expect("12h")
+            p.send(b"bx\r")
+            for value in ("120 s", "15 s", "2 min"):
                 p.expect(value)
             assert b"\x1b[0;33;40;22m" in p.output
             p.send(b"q")
@@ -465,7 +482,7 @@ def test_timeout():
 
                 p.send(b"\t\rq")
                 p.expect("[LIST]", selected=True)
-                p.send(b"bf\rfffff")
+                p.send(b"bf\rxxx\r")
                 p.expect("Screen timeout", selected=True)
                 p.expect("1 s", selected=True)
                 p.send(b"z")
@@ -479,7 +496,7 @@ def test_timeout():
             with terminal(cols, lines, **settings) as p:
                 p.expect("Apps", selected=True)
                 assert p.read(1.2) == 0
-                p.send(b"f\rfffff")
+                p.send(b"f\rxxx\r")
                 p.expect("Screen timeout", selected=True)
                 p.expect("Off", selected=True)
                 p.send(b"c")
@@ -489,7 +506,7 @@ def test_timeout():
 
             with terminal(cols, lines, "--config", str(config), **settings) as p:
                 p.expect("Apps", selected=True)
-                p.send(b"f\rfffff")
+                p.send(b"f\rxxx\r")
                 p.expect("1 s (config)", selected=True)
                 p.send(b"c")
                 wait_blank(p)
@@ -555,7 +572,7 @@ def test_gestures():
                 p.expect("Tab then Enter")
                 p.send(b"\t\r")
                 p.expect("[GRID]", selected=True)
-                p.send(b"bf\rfffff")
+                p.send(b"bf\rxxx\rx")
                 p.expect("Lock timeout", selected=True)
                 p.expect("1 s", selected=True)
                 p.send(b"z")
@@ -590,8 +607,9 @@ def test_signout():
 
             config.write_text("[display]\ntimeout_seconds=0\n[navigation]\nstart_screen=settings\n")
             with terminal(cols, lines, **managed) as p:
+                p.expect("Settings")
+                p.send(b"xxx\rxx")
                 p.expect("Sign-out timeout")
-                p.send(b"ffff")
                 p.expect("Off", selected=True)
                 p.send(b"l")
                 p.expect("Tab then Enter")
@@ -603,8 +621,9 @@ def test_signout():
             signout_path = state_home / "cardputer-zero-ui" / "signout-timeout"
             assert signout_path.read_text() == "120\n"
             with terminal(cols, lines, **managed) as p:
+                p.expect("Settings")
+                p.send(b"xxx\rxx")
                 p.expect("Sign-out timeout")
-                p.send(b"ffff")
                 p.expect("2 min", selected=True)
                 p.stop()
 

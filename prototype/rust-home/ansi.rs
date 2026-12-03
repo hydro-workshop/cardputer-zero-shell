@@ -229,14 +229,14 @@ impl Canvas {
         self.footer(&[("Esc", "Back")]);
     }
     fn settings(&mut self, cfg: &Config, f: &Frame<'_>) {
-        self.header(&cfg.labels[3], "");
+        self.header(f.state.settings_title(cfg), "");
         let state = f.state;
         let values = state.values(cfg);
         let len = values.len();
         let body = self.h - 4 - usize::from(!state.notice.is_empty());
         let visible = len.min(body);
         let first = state.settings.saturating_sub(visible / 2).min(len - visible);
-        for (slot, (name, value)) in values.into_iter().skip(first).take(visible).enumerate() {
+        for (slot, crate::state::SettingsRow { label: name, value, .. }) in values.into_iter().skip(first).take(visible).enumerate() {
             let i = first + slot;
             let top = 2 + body * slot / visible;
             let bottom = 2 + body * (slot + 1) / visible;
@@ -249,15 +249,18 @@ impl Canvas {
             }
             self.text(4, y, name, style);
             if !value.is_empty() {
-                let value = if 4 + name.len() + 2 + value.len() + 4 <= self.w - 2 {
-                    format!("[ {value} ]")
-                } else { value };
+                let room = self.w.saturating_sub(4 + name.len() + 4);
+                let value = if value.len() + 4 <= room { format!("[ {value} ]") }
+                    else { crate::state::app_label(&value, room).into_owned() };
                 self.text(self.w - 2 - value.len(), y, &value, style);
             }
         }
         if !state.notice.is_empty() { self.text(2, self.h - 3, &state.notice, BASE); }
-        let action = state.settings_action();
-        self.footer(&[(&cfg.movement(), "Move"), ("Enter", action), ("Esc", "Back")]);
+        let movement = cfg.movement();
+        let mut actions = vec![(movement.as_str(), "Move")];
+        if let Some(action) = state.settings_action(cfg) { actions.push(("Enter", action)); }
+        actions.push(("Esc", "Back"));
+        self.footer(&actions);
     }
     fn timezone(&mut self, f: &Frame<'_>) {
         let Some(view) = &f.timezone else { return; };

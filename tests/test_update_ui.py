@@ -12,14 +12,14 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "prototype/rust-home"
 sys.path.insert(0, str(SOURCE))
-from verify import Pty, bitmap_matches, memory_argv, png_rgb
+from verify import Pty, memory_argv, paper_matches, png_rgb, reader_letters
 
 BUILD = Path(os.environ.get("CZ_TEST_UPDATE_BUILD", SOURCE / "build"))
 CURRENT = (ROOT / "VERSION").read_text().strip()
 MAJOR, MINOR = CURRENT.removesuffix("-alpha").split(".")
 NEWER = f"{MAJOR}.{int(MINOR) + 1}-alpha"
 UP_TO_DATE = "You're already on the latest version."
-FONT = json.loads((SOURCE / "assets/bitmap.json").read_text())["font"]
+BITMAP = json.loads((SOURCE / "assets/bitmap.json").read_text())
 
 
 def run(work, pixels, user_updates=False):
@@ -60,7 +60,7 @@ echo "INSTALLED $2"
     argv = [str(BUILD / "candidate-fixture"), "--config", str(config)]
     argv = memory_argv(argv[0], True, argv[1:]) if pixels else argv + ["--renderer", "ansi"]
     with Pty(argv, work, size=(40, 14), pixels=pixels, env_extra=env) as ui:
-        def display(text, row=None):
+        def display(text, row=None, face="CARD_LABELS"):
             if not pixels:
                 return ui.until(text.encode())
             end = time.monotonic() + 3
@@ -68,7 +68,7 @@ echo "INSTALLED $2"
                 if image.exists():
                     try:
                         frame = png_rgb(image)
-                        if bitmap_matches(frame, text, 8, row, FONT):
+                        if (reader_letters(frame, text, 22, row, BITMAP) if face == "mono" else paper_matches(frame, text, 22, row, face)):
                             return frame
                     except (OSError, AssertionError, struct.error, zlib.error):
                         # The fixture rewrites whole frames; retry a partial read.
@@ -80,31 +80,31 @@ echo "INSTALLED $2"
             ui.receive()
         else:
             display("Settings")
-        ui.send(b"fff\r")
-        idle = display(f"Installed {CURRENT}", 27)
+        ui.send(b"f\r")
+        idle = display(f"Installed {CURRENT}", 47, "STATUS_LETTERS")
         assert not (work / "helper-arguments").exists()
         if pixels:
-            assert not bitmap_matches(idle, "Alpha release channel", 8, 49, FONT)
+            assert not paper_matches(idle, "Alpha release channel", 22, 67)
         else:
             assert b"Alpha release channel" not in idle
 
         ui.send(b"\r")
-        display(UP_TO_DATE, 49)
+        display(UP_TO_DATE, 67)
 
         ui.send(b"\r")
-        failed = display("GitHub HTTPS request failed", 49)
+        failed = display("GitHub HTTPS request failed", 67)
         if pixels:
-            assert not bitmap_matches(failed, UP_TO_DATE, 8, 49, FONT)
+            assert not paper_matches(failed, UP_TO_DATE, 22, 67)
         else:
             assert UP_TO_DATE.encode() not in failed
 
         ui.send(b"\r")
-        display(f"Available {NEWER}", 49)
+        display(f"Available {NEWER}", 67)
         ui.send(b"\r")
-        staged = display(f"Ready to install {NEWER}", 49)
+        staged = display(f"Ready to install {NEWER}", 67)
         if user_updates:
             if pixels:
-                display("Install for your account.", 72)
+                display("Install for your account.", 88)
             else:
                 assert b"Install for your account." in staged
             ui.send(b"\r")
@@ -113,7 +113,7 @@ echo "INSTALLED $2"
             assert (work / "install-arguments").read_text().splitlines() == [f"install-shell {NEWER}"]
         else:
             if pixels:
-                display("sudo ./cardputer-zero-ui-update install", 115)
+                display("sudo ./cardputer-zero-ui-update install", 130, "mono")
             ui.send(b"\x1b")
             if pixels:
                 ui.receive()
