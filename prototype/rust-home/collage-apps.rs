@@ -1,19 +1,23 @@
 use super::{Pixel, Rect, W, rgb565, palette, status_bar, dirty, fill, blend,
             width, fit_label, glyph, text, CARD_TYPE, CARD_LABELS, STATUS_LETTERS, TILE_INK};
-use crate::{Config, Frame, state::viewport_start};
+use crate::{Config, Frame, state::{PIXEL_APP_COLUMNS, viewport_start}};
 
 const SHEET: Rect = [6, 23, 308, 142];
 const PAPER: &[u8] = include_bytes!("assets/collage-sheet.bin");
 const BODY_TOP: u16 = 55;
 // A compact, centred grid. Each sticker is cut to its artwork, but
-// all captions share a baseline and three equally spaced column centres.
-const GRID_LEFT: u16 = 46;
-const GRID_W: u16 = 76;
+// all captions share a baseline and four equally spaced column centres.
+const GRID_LEFT: u16 = 10;
+const GRID_W: u16 = 74;
 const GRID_H: u16 = 48;
 const STICKER_Y: usize = 24;
 const STICKER_LABEL_W: usize = 64;
 const CELL_W: usize = GRID_W as usize;
 const CELL_H: usize = GRID_H as usize;
+const PALETTE: [[u8; 3]; 8] = [
+    [246, 221, 162], [220, 218, 238], [221, 231, 191], [238, 211, 197],
+    [220, 231, 222], [249, 226, 179], [242, 213, 224], [214, 228, 240],
+];
 type Span = (i16, i16); // left and right inclusive, or left > right if empty
 const EMPTY_SPAN: Span = (CELL_W as i16, -1);
 
@@ -132,10 +136,7 @@ fn sticker(p: &mut Pixel, x: usize, y: usize, slot: usize, selected: bool, marke
     const FACE: &[i16] = &[13,12,10,5];
     let rim = rgb565([255, 250, 234]);
     let shadow = rgb565([85, 63, 42]);
-    let face = rgb565(if selected { [117, 195, 181] } else {
-        [[246, 221, 162], [220, 218, 238], [221, 231, 191],
-         [238, 211, 197], [220, 231, 222], [249, 226, 179]][slot]
-    });
+    let face = rgb565(if selected { [117, 195, 181] } else { PALETTE[slot] });
     for row in 0..CELL_H {
         let edge = contour(&spans, row as i16, EDGE);
         let inside = contour(&spans, row as i16, FACE);
@@ -183,9 +184,9 @@ pub(in super::super) fn draw(p: &mut Pixel, cfg: &Config, f: &Frame<'_>) {
             p.data[at] = blend(p.data[at], quiet, if x%13==0 { 56 } else { 110 });
         }
     }
-    status_bar(p, cfg, f, 8, bg, status_ink);
+    status_bar(p, cfg, f, 9, bg, status_ink);
     let state = f.state;
-    let (cols, rows) = if cfg.grid {(3,2)} else {(1,4)};
+    let (cols, rows) = if cfg.grid {(PIXEL_APP_COLUMNS,2)} else {(1,4)};
     let first = viewport_start(state.app, state.apps.len(), cols, rows);
     if state.apps.is_empty() {
         let area = [LEFT,BODY_TOP,BODY_W,104];
@@ -196,7 +197,7 @@ pub(in super::super) fn draw(p: &mut Pixel, cfg: &Config, f: &Frame<'_>) {
         }
     } else {
         for slot in 0..cols*rows {
-            let area = if cfg.grid { [GRID_LEFT + (slot%3) as u16*GRID_W, BODY_TOP+(slot/3) as u16*GRID_H, GRID_W, GRID_H] }
+            let area = if cfg.grid { [GRID_LEFT + (slot%cols) as u16*GRID_W, BODY_TOP+(slot/cols) as u16*GRID_H, GRID_W, GRID_H] }
                        else { [LEFT,BODY_TOP+slot as u16*ROW_H,BODY_W,ROW_H] };
             let [x,y,w,h] = area;
             let name = state.apps.get(first+slot);
@@ -219,7 +220,7 @@ pub(in super::super) fn draw(p: &mut Pixel, cfg: &Config, f: &Frame<'_>) {
     let rail = [307,BODY_TOP+2,3,100];
     let count = state.apps.len().div_ceil(cols);
     let offset = first/cols;
-    if dirty(p, 7, rail, &format!("{offset}/{count}")) {
+    if dirty(p, 8, rail, &format!("{offset}/{count}")) {
         page(p,rail,bg,paper,false);
         if count>rows {
             fill(p,rail,rgb565([223,209,179]));

@@ -11,6 +11,7 @@ const SETTINGS: [&str; 8] = ["Apps view", "Clock", "Home / lock status", "Bright
 
 fn delta(key: Key) -> isize { isize::from(key == Key::Down) - isize::from(key == Key::Up) }
 fn cycle(index: usize, shift: isize, len: usize) -> usize { (index as isize + shift).rem_euclid(len as isize) as usize }
+pub const PIXEL_APP_COLUMNS: usize = 4;
 pub fn grid(width: usize) -> usize { if width >= 54 { 3 } else { 2 } }
 pub fn viewport_start(selected: usize, count: usize, columns: usize, visible: usize) -> usize {
     (selected / columns).saturating_sub(visible / 2).min(count.div_ceil(columns).saturating_sub(visible)) * columns
@@ -72,7 +73,7 @@ impl State {
                directory, wifi, updates: Updates::new(demo), timezone }
     }
 
-    pub fn interact(&mut self, key: Key, cfg: &mut Config, width: usize, escape_hold: bool) -> bool {
+    pub fn interact(&mut self, key: Key, cfg: &mut Config, app_columns: usize, escape_hold: bool) -> bool {
         let tap_escape = key == Key::Escape;
         let key = if tap_escape { Key::Back } else { key };
         if self.screen == Screen::Wifi && self.wifi.typing() {
@@ -163,7 +164,7 @@ impl State {
                 }
                 else if !self.apps.is_empty() {
                     if cfg.grid {
-                        step *= grid(width) as isize;
+                        step *= app_columns as isize;
                         step += isize::from(key == Key::Right) - isize::from(key == Key::Left);
                     }
                     self.app = self.app.saturating_add_signed(step).min(self.apps.len() - 1);

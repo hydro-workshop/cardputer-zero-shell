@@ -267,11 +267,14 @@ def verify_apps(rust, fixture_binary, work):
 
     grid_x, grid_y, grid_w, grid_h = map(metric, ("GRID_LEFT", "BODY_TOP", "GRID_W", "GRID_H"))
     cy = metric("STICKER_Y")
-    assert grid_x*2 + grid_w*3 == 320, "sticker columns must be centred"
+    columns = int(re.search(r"const PIXEL_APP_COLUMNS: usize = (\d+);",
+                            (HERE / "state.rs").read_text())[1])
+    assert columns == 4
+    assert grid_x <= 14 and 300 <= grid_x + grid_w*columns <= 307, "grid should use the paper width"
     assert grid_w <= 80 and grid_h <= 50, "grid spacing should remain compact"
 
     def grid_origin(slot):
-        return grid_x + (slot % 3)*grid_w, grid_y + (slot // 3)*grid_h
+        return grid_x + (slot % columns)*grid_w, grid_y + (slot // columns)*grid_h
 
     def grid_label(frame, slot, value):
         left, top = grid_origin(slot)
@@ -296,7 +299,7 @@ def verify_apps(rust, fixture_binary, work):
              env_extra={"CZ_TEST_MEMORY_IMAGE": str(png)}) as ui:
         top = capture(ui)
         assert top == snapshots["grid"]
-        for slot, name in enumerate(names[:6]):
+        for slot, name in enumerate(names[:2*columns]):
             grid_label(top, slot, name)
         assert grid_highlight(top, 0)
         right = capture(ui, b"c")
@@ -304,16 +307,20 @@ def verify_apps(rust, fixture_binary, work):
         row_two = (grid_y + grid_h)*960
         assert top[row_two:] == right[row_two:], "focus must not disturb the other sticker row"
         assert top[:55*960] == right[:55*960], "navigation must leave the status and header untouched"
+        fourth = capture(ui, b"cc")
+        grid_label(fourth, 3, "Clock")
+        assert grid_highlight(fourth, 3)
+        assert capture(ui, b"zz") == right
         bottom = capture(ui, b"x")
-        grid_label(bottom, 4, "Monitor")
-        assert grid_highlight(bottom, 4)
+        grid_label(bottom, 5, long_label)
+        assert grid_highlight(bottom, 5)
         scrolled = capture(ui, b"x")
-        grid_label(scrolled, 4, "App 08")
-        assert grid_highlight(scrolled, 4)
+        grid_label(scrolled, 5, "App 10")
+        assert grid_highlight(scrolled, 5)
         assert sample(scrolled, 308, 57) != sample(top, 308, 57)
         listing = capture(ui, b"v")
-        label_at(listing, long_label, 43, 60)
-        label_at(listing, "App 08", 43, 112)
+        label_at(listing, "App 08", 43, 60)
+        label_at(listing, "App 10", 43, 112)
         list_highlight(listing, 2)
         assert sample(listing, 308, 85) != sample(listing, 318, 85)
         moved = capture(ui, b"f")

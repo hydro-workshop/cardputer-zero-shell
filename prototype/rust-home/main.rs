@@ -674,13 +674,15 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                     continue;
                 }
             }
+            let app_columns = if matches!(display, Display::Ansi(_)) { state::grid(size.0) }
+                              else { state::PIXEL_APP_COLUMNS };
             let escape_hold = gesture.as_ref().is_some_and(gesture::GestureWatch::escape_available);
             if terminal_escape.is_some_and(|due| Instant::now() >= due) {
                 terminal_escape = None;
                 if let Some(pane) = state.terminal.as_mut() { pane.input(&[ESC]); }
             }
             if let Some(key) = input.expire(Instant::now()) {
-                state.interact(key, &mut cfg, size.0, escape_hold);
+                state.interact(key, &mut cfg, app_columns, escape_hold);
             }
             if !keystroke { continue; }
             let n = linux::bytes(0, &mut buffer)?;
@@ -698,7 +700,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                         input = Input::default();
                         break;
                     }
-                    let reset = state.interact(key, &mut cfg, size.0, escape_hold);
+                    let reset = state.interact(key, &mut cfg, app_columns, escape_hold);
                     if state.signout { buffer[..n].fill(0); return Ok(75); }
                     if reset { input = Input::default(); break; }
                     if state.screen == Screen::Terminal {
