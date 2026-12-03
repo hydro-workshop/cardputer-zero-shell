@@ -119,10 +119,14 @@ pub(in super::super) fn draw(p: &mut Pixel, cfg: &Config, f: &Frame<'_>) {
     status_bar(p, cfg, f, 16, bg, ink);
     match f.screen {
         Screen::Settings => {
-            for (slot, row) in f.state.values(cfg).iter().enumerate() {
+            const VISIBLE: usize = 5;
+            let rows = f.state.values(cfg);
+            let first = (f.state.settings + 1).saturating_sub(VISIBLE);
+            for (slot, row) in rows.iter().skip(first).take(VISIBLE).enumerate() {
                 book.row(p, slot, TOP + (slot as u16)*ROW, ROW, (row.label, &row.value),
-                         slot == f.state.settings, row.opens);
+                         first + slot == f.state.settings, row.opens);
             }
+            book.rail(p, TOP, ROW*VISIBLE as u16, first, rows.len(), VISIBLE);
             let movement = cfg.movement();
             let mut keys = vec![(movement.as_str(), "Move")];
             if let Some(action) = f.state.settings_action(cfg) { keys.push(("Enter",action)); }

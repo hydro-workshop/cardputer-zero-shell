@@ -24,15 +24,17 @@ with archived Python at **b4a1ac8**.
 | Renderer fallback | Release entry falls back to ANSI on PTY. Native tests cover ABI, exact panel matching and framebuffer mode validation. Live DRM/fbdev handoff remains a handheld check. |
 | CLI and recovery | Actual entry snapshots, fixture options, terminal restoration and no Quit hotkey. The unchanged stock profile preserves status 75. |
 
-Settings starts with Wi-Fi, Appearance (theme, bright text, status, Apps
-view), Date & time (clock format and timezone), Lock & sleep (display,
-lock-screen and managed sign-out timeouts), and Updates. Enter or Right opens
-a section; Esc returns to the same row. Preferences remain in the same
-files, and configured timeouts still take precedence.
+Settings → Appearance separates **Layout** (Collage or Retro) from
+**Palette** (Dark or Light). Home has a layout for both themes. Other pixel
+screens use Collage when Retro has no equivalent. Both layouts keep the same
+shortcuts and selection order. The ANSI rescue interface stays text-based;
+its accent preference is also used by Retro Home.
 
-The candidate uses the same eight preference files in the existing XDG state
-directory, with file sync, atomic rename and directory sync. Python and Rust
-can both read the preferences, so no data conversion is needed.
+Existing preferences stay in the same XDG state directory. The new `layout`
+and `palette` files are written atomically alongside them. For unsaved
+preferences the defaults are Collage and Dark; `[display] layout` and the
+existing `home_theme` key set the initial choices. Configured timeouts
+still take precedence.
 
 ## Reproduce tests and software timings
 

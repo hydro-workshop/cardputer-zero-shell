@@ -1,4 +1,4 @@
-use crate::{Config, Frame, Screen, store::Store};
+use crate::{Config, Frame, Screen, layout::Layout, store::Store};
 use std::time::Instant;
 #[path = "collage.rs"]
 mod collage;
@@ -66,7 +66,7 @@ pub struct Pixel {
     pub damage: Vec<Rect>,
     batch: Vec<[u16; 5]>,
     cache: [String; 42],
-    layout: Option<(Screen, usize, usize, bool, u8)>,
+    layout: Option<(Screen, Layout, usize, usize, bool, u8)>,
     clip: Rect,
     hold_overlay: Option<(crate::gesture::Hold, u8)>,
     full: bool,
@@ -153,6 +153,41 @@ impl Pixel {
                 x += width + Self::width(action, 1) + 13;
             }
         });
+    }
+    fn retro_home(&mut self, cfg: &Config, frame: &Frame<'_>) {
+        let menu = if cfg.visible { 190 } else { CONTENT_WIDTH };
+        for (index, icon) in [ICONS[0], TERMINAL_ICON, ICONS[2], ICONS[3]].into_iter().enumerate() {
+            let y = 3 + 41 * index as u16;
+            let selected = index == frame.selected;
+            let bounds = [CONTENT_MARGIN, y, menu, 37];
+            self.zone(index, bounds, if selected { "1" } else { "0" }, |p| {
+                let color = p.selection(bounds, selected);
+                p.spans(10, y + 10, icon, 2, color);
+                let label = &cfg.labels[index];
+                let scale = if Self::width(label, 2) > menu - 44 { 1 } else { 2 };
+                p.text(41, y + if scale == 2 { 11 } else { 15 }, label, color, scale);
+            });
+        }
+        if cfg.visible {
+            self.zone(4, [196, 3, 1, 164], "split", |p| p.rect(196, 3, 1, 164, p.quiet));
+            let status = frame.status;
+            self.zone(5, [205, 3, 113, 45], status.battery_percent(), |p| {
+                p.text(205, 3, "Battery", p.quiet, 1);
+                p.text(205, 15, status.battery_percent(), p.ink, 2);
+            });
+            let name = status.name(19);
+            self.zone(6, [205, 62, 113, 44], &format!("{name}\n{}", status.signal), |p| {
+                p.rect(205, 62, 113, 1, p.quiet);
+                p.text(205, 69, "Wi-Fi", p.quiet, 1);
+                p.text(205, 82, &name, p.ink, if Self::width(&name, 2) <= 113 { 2 } else { 1 });
+                p.text(205, 98, &status.signal, p.quiet, 1);
+            });
+            self.zone(7, [205, 112, 113, 54], &format!("{}\n{}", frame.clock, frame.date), |p| {
+                p.rect(205, 112, 113, 1, p.quiet);
+                p.text(205, 123, &frame.clock, p.ink, 2);
+                p.text(205, 145, &frame.date, p.quiet, 1);
+            });
+        }
     }
     fn right(&mut self, edge: u16, y: u16, text: &str, color: u16, scale: u16) {
         self.text(edge.saturating_sub(Self::width(text, scale)), y, text, color, scale);
@@ -342,19 +377,30 @@ impl Pixel {
             Screen::Updates => u8::from(cfg.home_light) | (u8::from(cfg.visible) << 1),
             _ => 0,
         };
-        let key = (screen, cfg.fg, cfg.bg, cfg.bright, option);
+        let layout = cfg.layout.for_screen(screen);
+        let key = (screen, layout, cfg.fg, cfg.bg, cfg.bright, option);
         self.full = self.layout != Some(key)
             || (self.hold_overlay.is_some() && frame.hold_popup.is_none());
         self.layout = Some(key);
-        if self.full { self.palette(cfg); }
         if self.full {
-            if !matches!(frame.screen, Screen::Home | Screen::Apps | Screen::Files | Screen::Settings
+            self.palette(cfg);
+            if layout == Layout::Retro && cfg.home_light {
+                let fg = PALETTE[cfg.fg];
+                self.bg = rgb565([239, 244, 229]);
+                self.ink = rgb565(fg.map(|c| (u16::from(c) / if cfg.bright { 3 } else { 2 }) as u8));
+                self.accent = self.ink;
+                self.quiet = rgb565([69, 89, 73]);
+            }
+        }
+        if self.full {
+            if layout == Layout::Retro || !matches!(frame.screen, Screen::Home | Screen::Apps | Screen::Files | Screen::Settings
                          | Screen::Wifi | Screen::Updates | Screen::Timezone | Screen::Lock(_)) {
                 self.rect(0, 0, 320, 170, if frame.screen == Screen::Sleep { 0 } else { self.bg });
             }
             self.damage.push(FULL);
         }
         match frame.screen {
+            Screen::Home if layout == Layout::Retro => self.retro_home(cfg, frame),
             Screen::Home => collage::draw(self, cfg, frame),
             Screen::Apps => collage::draw_apps(self, cfg, frame),
             Screen::Files => collage::draw_files(self, cfg, frame),

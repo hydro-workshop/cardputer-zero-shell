@@ -239,6 +239,49 @@ def verify_home_menu(rust, work):
     assert dark[:94*960] == settings[:94*960], "focus must not change the title"
 
 
+def verify_layouts(fixture, work):
+    work.mkdir()
+    config = work / "appearance.ini"
+    png = work / "frame.png"
+    config.write_text("[navigation]\nstart_screen=home\ndefault_item=settings\n")
+    env = {"CZ_TEST_MEMORY_IMAGE": str(png),
+           "DBUS_SYSTEM_BUS_ADDRESS": f"unix:path={work / 'no-system-bus'}"}
+    args = ["--config", str(config)]
+    def capture(ui, key=None):
+        if key is not None:
+            ui.send(key)
+        assert len(ui.receive()) == 8
+        return png_rgb(png)
+    def is_retro(frame, light):
+        bar = sample(frame, 8, 160)
+        bg = sample(frame, 2, 2)
+        assert (sum(bg) > 600) == light
+        assert (bar[1] > bar[0] + 24) and sum(bar) != sum(bg)
+    def is_collage(frame, light):
+        assert (sum(sample(frame, 2, 2)) > 600) == light
+        assert collage_selection(frame) == [False, False, False, True]
+    with Pty(memory_argv(fixture, True, args), work, pixels=True, env_extra=env) as ui:
+        first = capture(ui)
+        is_collage(first, False)
+        capture(ui, b"\r")
+        capture(ui, b"x\r")
+        capture(ui, b"c")
+        capture(ui, b"x")
+        capture(ui, b"c")
+        capture(ui, b"b")
+        is_retro(capture(ui, b"b"), True)
+        assert ui.process.poll() is None
+        assert (work / "cardputer-zero-ui/layout").read_text() == "retro\n"
+        assert (work / "cardputer-zero-ui/palette").read_text() == "light\n"
+    with Pty(memory_argv(fixture, True, args), work, pixels=True, env_extra=env) as ui:
+        is_retro(capture(ui), True)
+        capture(ui, b"\r")
+        capture(ui, b"x\r")
+        capture(ui, b"c")
+        capture(ui, b"b")
+        is_collage(capture(ui, b"b"), True)
+        assert (work / "cardputer-zero-ui/palette").read_text() == "light\n"
+
 def verify_apps(rust, fixture_binary, work):
     fixture = work / "apps.txt"
     long_label = "abcdefghijklmnopqrstuvwxyz123456"
@@ -687,15 +730,17 @@ def verify_settings(rust, fixture_binary, work):
         return frame
 
     root = ("Wi-Fi", "Appearance", "Date & time", "Lock & sleep", "Updates")
-    prefs = ("Theme", "Bright text", "Home / lock status", "Apps view")
+    prefs = ("Layout", "Palette", "Retro accent", "Bright text", "Home / lock status", "Apps view")
     with Pty(memory_argv(fixture_binary, True, ["--demo", "settings"]), work, pixels=True,
              env_extra=env) as ui:
         assert check(capture(ui), "Settings", root, 0)[22*320*3:] == snapshots["settings"][22*320*3:]
         assert capture(ui, b"\r")[22*320*3:] == snapshots["wifi"][22*320*3:]
         assert capture(ui, b"\x1b")[22*320*3:] == snapshots["settings"][22*320*3:]
-        check(capture(ui, b"x\r"), "Appearance", prefs, 0)
-        check(capture(ui, b"c"), "Appearance", prefs, 0)
-        check(capture(ui, b"x"), "Appearance", prefs, 1)
+        check(capture(ui, b"x\r"), "Appearance", prefs[:5], 0)
+        check(capture(ui, b"c"), "Appearance", prefs[:5], 0)
+        check(capture(ui, b"c"), "Appearance", prefs[:5], 0)
+        check(capture(ui, b"x"), "Appearance", prefs[:5], 1)
+        check(capture(ui, b"xxxx"), "Appearance", prefs[1:], 4)
         check(capture(ui, b"\x1b"), "Settings", root, 1)
         check(capture(ui, b"x\r"), "Date & time", ("Clock format", "Timezone"), 0)
         assert capture(ui, b"x\r")[22*320*3:] == snapshots["timezone"][22*320*3:]
@@ -963,7 +1008,7 @@ def verify(baseline, rust, fixture_binary, work):
     args = ["--config", str(config)]
     with Pty([rust, *args], work) as pty:
         pty.until(b"Settings")
-        pty.send(b"x\rc")
+        pty.send(b"x\rxxc")
         pty.until(b"Amber")
     assert (work / "cardputer-zero-ui/theme").read_bytes() == b"Amber\n"
     with Pty([baseline, *args], work) as pty:
@@ -1013,6 +1058,7 @@ if __name__ == "__main__":
         home_work = work / "home"
         home_work.mkdir()
         verify_home_menu(rust, home_work)
+        verify_layouts(fixture_binary, work / "layouts")
         verify_store(fixture_binary, work / "store")
         files_work = work / "files"
         files_work.mkdir()

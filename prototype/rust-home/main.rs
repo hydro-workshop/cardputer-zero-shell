@@ -1,4 +1,6 @@
 mod ansi;
+mod layout;
+use layout::Layout;
 mod linux;
 mod pixel;
 mod status;
@@ -47,14 +49,14 @@ impl Screen {
 #[derive(Clone)]
 struct Config {
     fg: usize, bg: usize, bright: bool, visible: bool, twelve: bool, pixel: bool,
-    home_light: bool, refresh: u64, timeouts: [u64; 3], fixed: [bool; 3], selected: usize,
+    home_light: bool, layout: Layout, refresh: u64, timeouts: [u64; 3], fixed: [bool; 3], selected: usize,
     labels: [String; 4], files_label: String, keys: [u8; 7], grid: bool, start: Screen,
     base: (usize, usize), theme: usize,
 }
 impl Default for Config {
     fn default() -> Self {
         Self { fg: 2, bg: 0, bright: true, visible: true, twelve: false, pixel: false,
-               home_light: false, refresh: 30, timeouts: [60, 10, 0], fixed: [false; 3], selected: 0,
+               home_light: false, layout: Layout::default(), refresh: 30, timeouts: [60, 10, 0], fixed: [false; 3], selected: 0,
                labels: ["Apps", TERM_LABEL, "System", "Settings"].map(str::to_owned), files_label: "Files".into(), keys: *b"fxzcblv",
                grid: true, start: Screen::Home, base: (2, 0), theme: 0 }
     }
@@ -120,6 +122,8 @@ impl Config {
                 ("display", "clock") => cfg.twelve = match value {
                     "12h" => true, "24h" => false, _ => return Err(invalid("clock must be 12h or 24h")),
                 },
+                ("display", "layout") => cfg.layout = Layout::parse(value)
+                    .ok_or_else(|| invalid("layout must be collage or retro"))?,
                 ("display", "home_theme") => cfg.home_light = match value {
                     "light" => true, "dark" => false, _ => return Err(invalid("home_theme must be dark or light")),
                 },
@@ -169,6 +173,10 @@ impl Config {
         if !demo {
             let state = xdg("XDG_STATE_HOME", ".local/state");
             let theme = status::value(state.join("theme"));
+            if let Some(layout) = Layout::parse(&status::value(state.join("layout"))) { cfg.layout = layout; }
+            match status::value(state.join("palette")).as_str() {
+                "light" => cfg.home_light = true, "dark" => cfg.home_light = false, _ => {}
+            }
             cfg.set_theme(THEMES.iter().position(|&name| name == theme).unwrap_or(0));
             let update = |file: &str, current| match status::value(state.join(file)).as_str() {
                 "on" => true, "off" => false, _ => current,

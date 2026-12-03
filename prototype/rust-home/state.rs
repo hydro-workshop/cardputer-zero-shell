@@ -22,11 +22,11 @@ use Setting::{Open, Pref, Section};
 
 const ROOT_SETTINGS: &[Setting] = &[Open(Screen::Wifi), Section(Appearance),
     Section(DateTime), Section(LockSleep), Open(Screen::Updates)];
-const APPEARANCE: &[Setting] = &[Pref(4), Pref(3), Pref(2), Pref(0)];
+const APPEARANCE: &[Setting] = &[Pref(8), Pref(9), Pref(4), Pref(3), Pref(2), Pref(0)];
 const DATE_TIME: &[Setting] = &[Pref(1), Open(Screen::Timezone)];
 const LOCK_SLEEP: &[Setting] = &[Pref(5), Pref(6), Pref(7)];
-const PREF_LABELS: [&str; 8] = ["Apps view", "Clock format", "Home / lock status", "Bright text", "Theme",
-    "Screen timeout", "Lock timeout", "Sign-out timeout"];
+const PREF_LABELS: [&str; 10] = ["Apps view", "Clock format", "Home / lock status", "Bright text", "Retro accent",
+    "Screen timeout", "Lock timeout", "Sign-out timeout", "Layout", "Palette"];
 
 pub struct SettingsRow {
     pub label: &'static str,
@@ -182,8 +182,7 @@ impl State {
         let mut step = delta(key);
         match self.screen {
             Screen::Home => {
-                let next = step + isize::from(key == Key::Right) - isize::from(key == Key::Left);
-                self.selected = cycle(self.selected, next, 4);
+                self.selected = cfg.layout.home_focus(self.selected, key);
                 if key == Key::Enter {
                     self.screen = [Screen::Apps, Screen::Terminal, Screen::System, Screen::Settings][self.selected];
                     if self.screen == Screen::Terminal { self.open_app(Screen::Terminal, Screen::Home); }
@@ -337,7 +336,7 @@ impl State {
 
     pub fn settings_action(&self, cfg: &Config) -> Option<&'static str> {
         match self.settings_items()[self.settings] {
-            Pref(i @ 5..) if cfg.fixed[i - 5] => None,
+            Pref(i @ 5..=7) if cfg.fixed[i - 5] => None,
             Pref(_) => Some("Change"),
             _ => Some("Open"),
         }
@@ -351,7 +350,7 @@ impl State {
                 Open(Screen::Timezone) => ("Timezone", String::new()),
                 Open(_) => unreachable!(),
                 Section(section) => (section.title(), match section {
-                    Appearance => "Theme, status & Apps",
+                    Appearance => "Layout, palette & Apps",
                     DateTime => "Clock & timezone",
                     LockSleep => "Screen & session timeouts",
                 }.into()),
@@ -361,6 +360,8 @@ impl State {
                     2 => on(cfg.visible).into(),
                     3 => on(cfg.bright).into(),
                     4 => THEMES[cfg.theme].into(),
+                    8 => cfg.layout.label().into(),
+                    9 => if cfg.home_light { "Light" } else { "Dark" }.into(),
                     _ => {
                         let index = i - 5;
                         let seconds = cfg.timeouts[index];
@@ -386,7 +387,15 @@ impl State {
             3 => { next.bright = !cfg.bright; ("bright", on(next.bright).to_ascii_lowercase(), "bright") }
             4 => {
                 next.set_theme(cycle(cfg.theme, shift, THEMES.len()));
-                ("theme", THEMES[next.theme].into(), "theme")
+                ("theme", THEMES[next.theme].into(), "retro accent")
+            }
+            8 => {
+                next.layout = cfg.layout.next();
+                ("layout", next.layout.id().into(), "layout")
+            }
+            9 => {
+                next.home_light = !cfg.home_light;
+                ("palette", if next.home_light { "light" } else { "dark" }.into(), "palette")
             }
             _ => {
                 let i = item - 5;
