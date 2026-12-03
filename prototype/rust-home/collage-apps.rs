@@ -1,5 +1,5 @@
 use super::{Pixel, Rect, W, rgb565, palette, status_bar, dirty, fill, blend,
-            width, fit_label, text, CARD_TYPE, CARD_LABELS, STATUS_LETTERS, TILE_INK};
+            width, fit_label, glyph, note_ink, text, CARD_TYPE, CARD_LABELS, STATUS_LETTERS, TILE_INK};
 use crate::{Config, Frame, state::viewport_start};
 
 const SHEET: Rect = [6, 23, 308, 142];
@@ -7,6 +7,9 @@ const PAPER: &[u8] = include_bytes!("assets/collage-sheet.bin");
 const BODY_TOP: u16 = 55;
 const GRID_W: u16 = 95;
 const GRID_H: u16 = 51;
+const STICKER_MASKS: &[u8] = include_bytes!("assets/collage-stickers.bin");
+include!("assets/collage-stickers.rs");
+
 const ROW_H: u16 = 26;
 const LEFT: u16 = 15;
 const BODY_W: u16 = 290;
@@ -58,6 +61,59 @@ fn page(p: &mut Pixel, rect: Rect, bg: u16, tint: [u8;3], pasted: bool) {
     }
 }
 
+// Place every sticker in its own redraw zone. The fixed pose, rim and shadow
+// stay put when focus moves; only the printed face changes colour.
+fn sticker(p: &mut Pixel, x: usize, y: usize, slot: usize, selected: bool, marker: &[u16], name: &str) {
+    let (cx, cy, lean, room) = STICKERS[slot];
+    let w = usize::from(GRID_W);
+    let h = usize::from(GRID_H);
+    let rim = rgb565([255, 250, 234]);
+    let shadow = rgb565([85, 63, 42]);
+    let face = rgb565(if selected { [117, 195, 181] } else {
+        [[246, 221, 162], [220, 218, 238], [221, 231, 191],
+         [238, 211, 197], [220, 231, 222], [249, 226, 179]][slot]
+    });
+    for row in 0..h {
+        let start = (slot * h + row) * w * 2;
+        let target = (y + row) * W + x;
+        for (dst, px) in p.data[target..target+w].iter_mut()
+            .zip(STICKER_MASKS[start..start+w*2].chunks_exact(2)) {
+            let outer = px[0];
+            if outer < 255 { *dst = blend(*dst, shadow, (px[1] & 15) * 7); }
+            if outer != 0 {
+                *dst = blend(*dst, rim, outer);
+                *dst = blend(*dst, face, ((px[1] >> 4) * 17).min(outer));
+            }
+        }
+    }
+    let center = x + cx;
+    let marker_w = marker.iter().copied().fold(0, |a, b| a | b);
+    let marker_w = (u16::BITS - marker_w.leading_zeros()) as usize;
+    // Draw the existing pixel-art icons at 1.5x, leaving clear space
+    // between the icon and handwriting even for the taller stock icons.
+    let ink_w = (3*marker_w).div_ceil(2);
+    let ink_h = (3*marker.len()).div_ceil(2);
+    for col in 0..ink_w {
+        let dx = col as isize - (ink_w/2) as isize;
+        let skew = dx * lean;
+        let dy = (skew + skew.signum()*32) / 64;
+        let py = (y + cy - ink_h - 1).saturating_add_signed(dy);
+        let px = center - ink_w/2 + col;
+        for row in 0..ink_h {
+            if marker[row*2/3] & (1 << (col*2/3)) != 0 {
+                p.data[(py+row)*W+px] = TILE_INK;
+            }
+        }
+    }
+    let label = fit_label(name, room, CARD_LABELS);
+    let mut tx = center - width(&label, CARD_LABELS).div_ceil(2);
+    for ch in label.chars() {
+        let g = glyph(ch, CARD_LABELS);
+        note_ink(p, tx, y + cy + 2, g, center, lean);
+        tx += g.1;
+    }
+}
+
 fn app_icon(installed: bool, index: usize) -> &'static [u16] {
     if !installed { return BOX; }
     match index { 0 => FOLDER, 1 => PROMPT, 2 => BAG, _ => BOX }
@@ -106,14 +162,10 @@ pub(in super::super) fn draw(p: &mut Pixel, cfg: &Config, f: &Frame<'_>) {
             page(p, area, bg, paper, false);
             let Some(name) = name else { continue; };
             let marker = app_icon(state.installed, first+slot);
-            let label = fit_label(name, (w - if cfg.grid {13} else {48}) as usize, CARD_LABELS);
             if cfg.grid {
-                let shades = [[245,230,194],[243,231,207],[246,225,187]];
-                page(p,[x+1,y+3,w-3,h-6],bg,if selected {teal} else {shades[slot%3]},true);
-                icon(p, (x+w/2-11) as usize, (y+7) as usize, marker, TILE_INK, 2);
-                let tx = x as usize + (w as usize - width(&label,CARD_LABELS))/2;
-                text(p, CARD_TYPE, tx, (y+30) as usize, &label, CARD_LABELS, TILE_INK);
+                sticker(p, x.into(), y.into(), slot, selected, marker, name);
             } else {
+                let label = fit_label(name, (w - 48) as usize, CARD_LABELS);
                 if selected { page(p,[x,y+1,w,h-2],bg,teal,true); }
                 else if slot>0 { fill(p,[x+3,y,w-6,1],rgb565([226,210,182])); }
                 icon(p,(x+9) as usize,(y+8) as usize,marker,TILE_INK,1);

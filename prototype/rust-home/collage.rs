@@ -214,7 +214,7 @@ pub(super) fn draw(p: &mut Pixel, cfg: &crate::Config, frame: &crate::Frame<'_>)
 }
 
 
-// Apps: one torn notebook sheet, with pasted notes in grid mode and
+// Apps: one torn notebook sheet, with die-cut stickers in grid mode and
 // full-width highlighted handwriting in list mode. It shares Home's ink
 // and status bar but has its own independent dirty regions.
 #[path = "collage-apps.rs"]
