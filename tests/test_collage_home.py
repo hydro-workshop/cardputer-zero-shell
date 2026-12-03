@@ -23,19 +23,16 @@ def data_table(file, name):
                                   (ASSETS / file).read_text(), re.S)[1])
 
 
-def check_labels(screen, selected):
+def check_labels(screen):
     face = data_table("collage-type.rs", "CARD_LABELS")
     mask = (ASSETS / "collage-type.bin").read_bytes()
-    cutouts = data_table("collage-cards.rs", "TILES")
-    paper = (ASSETS / "collage-cards.bin").read_bytes()
     for slot, (name, (left, width, top)) in enumerate(zip(LABELS, SLOTS)):
         letters = [face[ord(ch) - 32] for ch in name]
         advance = sum(glyph[1] for glyph in letters)
-        offset, cutout_width, _ = cutouts[slot][slot == selected]
-        assert advance <= cutout_width - 18, name
-        x = left + width // 2 + (2 if slot == 3 else 0) - (advance + 1) // 2
+        assert advance <= 65 - 12, name
+        paper_x = left + (width - 65) // 2
+        x = paper_x + 33 - (advance + 1) // 2
         y = top + LABEL_TOP
-        paper_x = left + (width - cutout_width) // 2
         for start, w, h in letters:
             for row in range(h):
                 for col in range(w):
@@ -44,9 +41,7 @@ def check_labels(screen, selected):
                     assert max(sample(screen, x + col, y + row)) < 72, (name, x, row, col)
                     for margin in (-5, 5):
                         px = x + col - paper_x + margin
-                        assert 0 <= px < cutout_width, name
-                        alpha = paper[offset + 3 * ((LABEL_TOP + row) * cutout_width + px) + 2]
-                        assert alpha >= 192, (name, row, col, margin)
+                        assert 1 <= px < 64, (name, row, col, margin)
             x += w
 
 
@@ -55,57 +50,43 @@ def sprite_spec(file, name):
                                   (ASSETS / file).read_text())[1])
 
 
-def check_tapes(screen, focus):
-    cards = (ASSETS / "collage-cards.bin").read_bytes()
+def check_art(screen):
     art = (ASSETS / "collage-sprites.bin").read_bytes()
-    cutouts = data_table("collage-cards.rs", "TILES")
-    strip = sprite_spec("collage-cards.rs", "FOCUS_TAPE")
-    side = sprite_spec("collage-cards.rs", "SIDE_TAPE")
+    paper, width, height = sprite_spec("collage-assets.rs", "TITLE")
+    tape, tw, th = sprite_spec("collage-assets.rs", "TAPE")
 
-    def crosses_edge(sticker, paper, at_paper, tape, at_tape, corner=False):
-        offset, width, height = paper
-        tape_offset, tape_width, tape_height = tape
-        def paper_alpha(x, y):
-            x, y = x - at_paper[0], y - at_paper[1]
-            if 0 <= x < width and 0 <= y < height:
-                return sticker[offset + 3 * (y * width + x) + 2]
-            return 0
+    def paper_alpha(x, y):
+        x, y = x - 80, y - 27
+        if 0 <= x < width and 0 <= y < height:
+            return art[paper + 3 * (y * width + x) + 2]
+        return 0
 
-        visible = set()
-        on_paper = on_background = 0
-        for y in range(tape_height):
-            for x in range(tape_width):
-                start = tape_offset + 3 * (y * tape_width + x)
-                lo, hi, alpha = sticker[start:start + 3]
-                if alpha != 255:
-                    continue
-                xx, yy = at_tape[0] + x, at_tape[1] + y
-                value = hi << 8 | lo
-                r, g, b = value >> 11, value >> 5 & 63, value & 31
-                expected = (r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2)
-                if sample(screen, xx, yy) != bytes(expected):
-                    continue
-                visible.add((xx, yy))
-                a = paper_alpha(xx, yy)
-                on_paper += a >= 220
-                on_background += a <= 32
-        assert on_paper >= 40 and on_background >= 40, (on_paper, on_background, at_tape)
-        if corner:
-            for dx, dy in ((-3, 0), (0, -3)):
-                samples = sum(paper_alpha(x, y) >= 220 and (x + dx, y + dy) in visible
-                              and paper_alpha(x + dx, y + dy) <= 40 for x, y in visible)
-                assert samples >= 4, ("title tape must cross each adjoining edge", dx, dy, samples)
+    contact = overhang = 0
+    for ty in range(th):
+        for tx in range(tw):
+            start = tape + 3 * (ty * tw + tx)
+            lo, hi, alpha = art[start:start + 3]
+            if alpha != 255:
+                continue
+            x, y = 138 + tx, 25 + ty
+            rgb = hi << 8 | lo
+            r, g, b = rgb >> 11, rgb >> 5 & 63, rgb & 31
+            assert sample(screen, x, y) == bytes((r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2))
+            contact += paper_alpha(x, y) >= 220
+            overhang += paper_alpha(x, y) <= 32
+    assert tw >= 3 * th and contact >= 40 and overhang >= 30, (tw, th, contact, overhang)
 
-    crosses_edge(art, sprite_spec("collage-assets.rs", "TITLE"), (80, 27),
-                 sprite_spec("collage-assets.rs", "TAPE"), (69, 24), corner=True)
-    for i in sorted({0, 3, focus}):
-        left, width, top = SLOTS[i]
-        cut = cutouts[i][i == focus]
-        at_paper = (left + (width - cut[1]) // 2, top)
-        if i == 3 and i != focus:
-            crosses_edge(cards, cut, at_paper, side, (left + width - side[1] - 2, top - 12))
-        else:
-            crosses_edge(cards, cut, at_paper, strip, (left + (width - strip[1]) // 2, top - 5))
+    # Above every square note should be bare backdrop, not a tape sprite.
+    bg = sample(screen, 0, 169)
+    for left, width, top in SLOTS:
+        assert all(sample(screen, x, top - 1) == bg for x in range(left, left + width))
+    # The two former accent areas may contain paper shading, but no yellow marks.
+    for x in (*range(114, 131), *range(194, 211)):
+        for y in range(57, 86):
+            r, g, b = sample(screen, x, y)
+            assert not (r > 185 and g > 108 and r - b > 86), (x, y, r, g, b)
+    assert sum(max(sample(screen, x, y)) < 145 for x in range(145, 185)
+               for y in range(80, 87)) >= 25, "the graphite underline is missing"
 
 
 binary = str(Path(sys.argv[1]).resolve())
@@ -122,8 +103,8 @@ with tempfile.TemporaryDirectory() as d:
             screen = png_rgb(snapshot)
             snapshots[palette, selected] = screen
             assert collage_selection(screen) == [i == selected for i in range(4)]
-            check_labels(screen, selected)
-            check_tapes(screen, selected)
+            check_labels(screen)
+            check_art(screen)
             if palette == "dark" and selected == 3:
                 default_settings = screen
     config.write_text("[labels]\nsettings=WWWWWWWWWWWWWW\n[navigation]\ndefault_item=settings\n")
@@ -158,9 +139,7 @@ with tempfile.TemporaryDirectory() as d:
             assert copied == 108800
             assert home == snapshots[palette, 0]
             slots = [(left, width) for left, width, _ in SLOTS]
-            tiles = data_table("collage-cards.rs", "TILES")
-            area = [2 * width * (tiles[i][0][2] + (12 if i == 3 else 5) + (palette == "light"))
-                    for i, (_, width, _) in enumerate(SLOTS)]
+            area = [2 * width * 51 for _, width, _ in SLOTS]
             prior_focus = 0
             prior_frame = home
             for button, focus in buttons:
@@ -186,4 +165,4 @@ with tempfile.TemporaryDirectory() as d:
             ui.send(b"b")
             _, restored = frame(ui)
             assert restored == home
-print("Collage tape contact, label margins, both palettes, status, directional movement, damage and app return passed")
+print("Title tape, underline, sticky-note label margins, both palettes, status, directional movement, damage and app return passed")

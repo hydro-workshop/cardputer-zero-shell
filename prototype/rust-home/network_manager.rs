@@ -222,6 +222,58 @@ unsafe fn client(context: &Context) -> Result<Client<'_>> {
     }
 }
 
+// Use only information about the active infrastructure station. The saved
+// connection ID is a user-facing profile name, not a broadcast SSID.
+pub fn home_status(rx: std::sync::mpsc::Receiver<()>,
+                   tx: std::sync::mpsc::Sender<Option<crate::status::HomeNetwork>>) {
+    unsafe {
+        let context = Context::open();
+        let mut nm = None;
+        while rx.recv().is_ok() {
+            if nm.is_some() { context.tick(); }
+            // Reconnect after the daemon disappears without reopening on
+            // normal refreshes.
+            if nm.as_ref().is_some_and(|Client(raw, _)| nm_client_get_nm_running(*raw) == 0) {
+                nm = None;
+            }
+            if nm.is_none() { nm = client(&context).ok(); }
+            let info = nm.as_ref().and_then(|Client(raw, _)| active_wifi(*raw));
+            if tx.send(info).is_err() { break; }
+        }
+    }
+}
+
+unsafe fn active_wifi(client: Ptr) -> Option<crate::status::HomeNetwork> {
+    use crate::status::{HomeNetwork, ssid_label};
+    unsafe {
+        if nm_client_wireless_get_enabled(client) == 0 { return Some(HomeNetwork::Offline); }
+        let mut managed = false;
+        let mut fallback = None;
+        for device in devices(client) {
+            managed = true;
+            let activation = nm_device_get_active_connection(device);
+            let ap = nm_device_wifi_get_active_access_point(device);
+            if !ap.is_null() && nm_access_point_get_mode(ap) == 2 {
+                let ssid = ssid_bytes(nm_access_point_get_ssid(ap)).and_then(|bytes| ssid_label(&bytes));
+                let strength = Some(nm_access_point_get_strength(ap).min(100));
+                if ssid.is_some() { return Some(HomeNetwork::Active { ssid, strength }); }
+                fallback = Some(HomeNetwork::Active { ssid: None, strength });
+            }
+            if !activation.is_null() && nm_active_connection_get_state(activation) == 2 {
+                let profile = nm_active_connection_get_connection(activation);
+                let ssid = if profile.is_null() { None } else {
+                    profile_ssid(profile).and_then(|bytes| ssid_label(&bytes))
+                };
+                let strength = (!ap.is_null() && nm_access_point_get_mode(ap) == 2)
+                    .then(|| nm_access_point_get_strength(ap).min(100));
+                if ssid.is_some() { return Some(HomeNetwork::Active { ssid, strength }); }
+                if fallback.is_none() { fallback = Some(HomeNetwork::Active { ssid: None, strength }); }
+            }
+        }
+        fallback.or_else(|| managed.then_some(HomeNetwork::Offline))
+    }
+}
+
 unsafe fn array(values: *const PtrArray) -> impl Iterator<Item = Ptr> {
     let (data, len) = unsafe {
         if values.is_null() { (null_mut::<Ptr>().cast_const(), 0) } else { ((*values).data, (*values).len) }

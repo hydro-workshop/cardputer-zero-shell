@@ -5,6 +5,8 @@ Requires Python GObject introspection and dbus-daemon on the test host.
 Pass the release binary and the cz_test fixture binary as arguments.
 """
 
+from ast import literal_eval
+import re
 import json
 import struct
 import sys
@@ -17,7 +19,7 @@ from threading import Event, Thread
 
 from gi.repository import Gio, GLib
 
-from verify import Pty, bitmap_matches, memory_argv, png_rgb
+from verify import Pty, bitmap_matches, memory_argv, png_rgb, sample
 
 V = GLib.Variant
 NM = "org.freedesktop.NetworkManager"
@@ -106,6 +108,7 @@ class Fixture:
             DEVICE_PATH: {
                 DEVICE: {"DeviceType": V("u", 2), "Interface": V("s", "fixture0"),
                          "Managed": V("b", True), "Real": V("b", True),
+                         "State": V("u", 100 if active else 30),
                          "StateReason": V("(uu)", (100 if active else 30, 0)),
                          "ActiveConnection": V("o", ACTIVE_PATH if active else "/"),
                          "AvailableConnections": V("ao", [p for p in (HOME, BACKUP) if p in self.profiles])},
@@ -368,6 +371,59 @@ def pixel(entry, work, env, fixture):
         assert fixture.calls == [("disconnect", HOME), ("activate", HOME), ("delete", TRAVEL)]
 
 
+def live_home(entry, work, env, fixture):
+    # Compare the baked handwritten masks in actual Home output; the NM
+    # profile ID is "Duplicate", while the active AP advertises "Fixture Wi-Fi".
+    assets = Path(__file__).with_name("assets")
+    face = literal_eval(re.search(r"const STATUS_LETTERS: [^=]*= &(\[.*?\]);",
+                                  (assets / "collage-type.rs").read_text(), re.S)[1])
+    masks = (assets / "collage-type.bin").read_bytes()
+
+    def name_x(frame, name):
+        points, width = [], 0
+        for char in name:
+            at, w, h = face[ord(char) - 32]
+            points.extend((width + x, y + 5) for y in range(h) for x in range(w)
+                          if masks[at + y * w + x] > 235)
+            width += w
+        for x in range(149, 303 - width):
+            if all(min(sample(frame, x + dx, y)) > 175 for dx, y in points):
+                return x
+        return None
+
+    config = work / "home-live.ini"
+    config.write_text("[status]\nrefresh_seconds=5\n")
+    image = work / "home-live.png"
+    env = dict(env, CZ_TEST_MEMORY_IMAGE=str(image))
+    with Pty(memory_argv(entry, True, ["--config", str(config)]), work, pixels=True, env_extra=env) as ui:
+        def expect(name, count):
+            deadline = time.monotonic() + 9
+            while time.monotonic() < deadline:
+                ui.receive(max(0, deadline - time.monotonic()))
+                try:
+                    frame = png_rgb(image)
+                except (AssertionError, struct.error, zlib.error):
+                    continue
+                x = name_x(frame, name)
+                if x is None:
+                    continue
+                active = [min(sample(frame, x - 20 + 4 * i + 1, 15)) > 150 for i in range(4)]
+                if active == [i < count for i in range(4)]:
+                    assert name_x(frame, "Duplicate") is None
+                    assert all(sample(frame, x-19+4*i, 16-height) != sample(frame, 0, 0)
+                               for i, height in enumerate((3, 5, 8, 11)))
+                    return frame
+            raise AssertionError((name, count))
+
+        assert expect("Fixture Wi-Fi", 4)
+        fixture.changed(AP_PATH, AP, {"Ssid": V("ay", b"Mesh Lab"), "Strength": V("y", 25)})
+        assert expect("Mesh Lab", 1)
+        fixture.changed(AP_PATH, AP, {"Strength": V("y", 56)})
+        assert expect("Mesh Lab", 3)
+        fixture.activated(None)
+        assert expect("Offline", 0)
+        assert not fixture.scan_started.is_set() and not fixture.calls
+
 def offline_actions(ui, expect, fixture):
     expect("Settings", 3, 3, 2)
     ui.send(b"ff\r")
@@ -495,6 +551,7 @@ if __name__ == "__main__":
     args = [Path(arg).resolve() for arg in sys.argv[1:]]
     run(args[0], ansi)
     run(args[1], pixel)
+    run(args[1], live_home)
     for mode in ("no-ap", "scan-failed", "radio-off", "scanning"):
         run(args[0], offline_ansi, mode)
         run(args[1], offline_pixel, mode)

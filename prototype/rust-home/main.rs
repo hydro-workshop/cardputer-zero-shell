@@ -486,6 +486,9 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
     let mut input = Input::default();
     let mut terminal_escape: Option<Instant> = None;
     let mut due_status = last_input;
+    let mut due_home_wifi = last_input;
+    let mut home_probe: Option<status::HomeProbe> = None;
+    let mut was_wifi_visible = false;
     let mut status = Status::unknown();
     let mut gesture_screen = None;
     let result = (|| -> io::Result<i32> {
@@ -532,10 +535,30 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                 let visible = big && (state.screen == Screen::System || (cfg.visible &&
                     matches!(state.screen, Screen::Home | Screen::Lock(_))));
                 if visible && now >= due_status {
-                    status = if opts.demo.is_some() { Status::demo() } else { Status::collect() };
+                    let prior_home = status.home.take();
+                    status = if opts.demo.is_some() { Status::demo() } else {
+                        let mut refreshed = Status::collect();
+                        refreshed.home = prior_home;
+                        refreshed
+                    };
                     due_status = now + Duration::from_secs(cfg.refresh);
                 }
                 if visible && opts.demo.is_none() { deadlines.push(due_status); }
+                let wifi_visible = visible && opts.demo.is_none() && state.screen == Screen::Home
+                    && !matches!(display, Display::Ansi(_));
+                if wifi_visible {
+                    if !was_wifi_visible || now >= due_home_wifi {
+                        if home_probe.is_none() { home_probe = status::HomeProbe::open(); }
+                        if let Some(probe) = &mut home_probe { probe.refresh(); }
+                        due_home_wifi = now + Duration::from_secs(cfg.refresh);
+                    }
+                    if let Some(probe) = &mut home_probe {
+                        if let Some(sample) = probe.poll() { status.home = sample; }
+                        if probe.pending { deadlines.push(now + Duration::from_millis(80)); }
+                    }
+                    deadlines.push(due_home_wifi);
+                }
+                was_wifi_visible = wifi_visible;
                 if big && matches!(state.screen, Screen::Lock(_)) && opts.demo.is_none() {
                     let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default();

@@ -193,5 +193,6 @@ const STATUS_LETTERS: &[Glyph] = &[
     (21408, 8, 16),
     (21536, 8, 16),
 ];
+#[allow(dead_code)]
 const STATUS_WIFI: Glyph = (21664, 13, 9);
 const CARD_ICONS: &[Glyph] = &[(21781, 14, 14), (21977, 17, 11), (22164, 17, 15), (22419, 18, 16)];

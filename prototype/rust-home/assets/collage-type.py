@@ -74,6 +74,6 @@ for index, mask in enumerate(source_icons[:4]):
     + "const STATUS_LETTERS: &[Glyph] = &[\n"
     + "".join(f"    {glyph},\n" for glyph in status)
     + "];\n"
-    + f"const STATUS_WIFI: Glyph = {wifi};\n"
+    + f"#[allow(dead_code)]\nconst STATUS_WIFI: Glyph = {wifi};\n"
     + f"const CARD_ICONS: &[Glyph] = &[{', '.join(map(str, icons))}];\n"
 )

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Bake the Collage title, lettering and shortcut glyphs. Pillow/NumPy/SciPy are dev-only."""
+"""Bake the Collage title, lettering and shortcut glyphs. Pillow/NumPy are dev-only."""
 from pathlib import Path
 import sys
+import re
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
-from scipy import ndimage
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
 out = Path(__file__).parent
 ref = Image.open(sys.argv[1]).convert("RGB")
@@ -12,13 +12,14 @@ assert ref.size == (1842, 208)
 masks = bytearray()
 sprites = bytearray()
 meta = []
+title_only = sys.argv[2:] == ["--title-only"]
 
 def add_mask(img):
     entry = len(masks), *img.size
     masks.extend(img.tobytes())
     return entry
 
-for face, size in [("BODY", 12), ("LABEL", 13)]:
+for face, size in ([] if title_only else [("BODY", 12), ("LABEL", 13)]):
     font = ImageFont.truetype(sys.argv[2], size)
     glyphs = []
     for n in range(32, 127):
@@ -29,32 +30,63 @@ for face, size in [("BODY", 12), ("LABEL", 13)]:
     meta.append("#[allow(dead_code)]")
     meta.append(f"const {face}: &[Glyph] = &[\n    " + ",\n    ".join(glyphs) + ",\n];")
 
-def corner_tape(image):
-    # Turn the source strip so it crosses the two edges of the title corner.
-    # Quantize the source first to retain the original strip's RGB565 palette.
-    r, g, b, a = np.asarray(image).transpose(2, 0, 1)
-    r, g, b = r >> 3, g >> 2, b >> 3
-    quantized = np.stack((r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2, a), axis=2)
-    rotated = Image.fromarray(quantized).rotate(-60, Image.Resampling.BICUBIC, expand=True)
-    bounds = rotated.getchannel("A").point(lambda alpha: 255 if alpha > 16 else 0).getbbox()
-    return rotated.crop(bounds)
+def close_mask(mask, iterations):
+    # Cross-shaped closing, then fill enclosed ink so paper remains opaque.
+    for dilation in (True, False):
+        for _ in range(iterations):
+            pad = np.pad(mask, 1, constant_values=False)
+            neighbors = (mask, pad[:-2, 1:-1], pad[2:, 1:-1], pad[1:-1, :-2], pad[1:-1, 2:])
+            mask = (np.logical_or if dilation else np.logical_and).reduce(neighbors)
+    height, width = mask.shape
+    bordered = Image.new("L", (width + 2, height + 2))
+    bordered.paste(Image.fromarray(mask.astype("uint8") * 255), (1, 1))
+    ImageDraw.floodfill(bordered, (0, 0), 128)
+    return np.asarray(bordered)[1:-1, 1:-1] != 128
+
+
+def title_underline(crop):
+    rgb = np.array(crop)
+    r, g, b = rgb.astype("int16").transpose(2, 0, 1)
+    yy, xx = np.indices(r.shape)
+    bursts = (r - b > 78) & (r > 180) & (g > 110) & (yy >= 39) & (yy <= 88)
+    bursts &= ((xx >= 51) & (xx <= 84)) | ((xx >= 181) & (xx <= 211))
+    bursts = np.asarray(Image.fromarray(bursts).filter(ImageFilter.MaxFilter(5)))
+    # Patch only the pigment and its antialiased fringe with nearby clean paper.
+    untouched = ~bursts & (r > 214) & (g > 195) & (b > 165) & (r - b < 65)
+    for y, x in np.argwhere(bursts):
+        region = (slice(max(0, y-7), y+8), slice(max(0, x-7), x+8))
+        samples = np.array(crop.crop((max(0, x-7), max(0, y-7),
+                                     min(rgb.shape[1], x+8), min(rgb.shape[0], y+8))))
+        legal = samples[untouched[region]]
+        if len(legal):
+            rgb[y, x] = np.median(legal, axis=0)
+    # A single tapered graphite stroke follows the lettering, not the page edge.
+    work = Image.fromarray(rgb).resize((rgb.shape[1]*3, rgb.shape[0]*3), Image.Resampling.NEAREST)
+    stroke = [(99, 84), (111, 84), (126, 83), (146, 81), (166, 80), (172, 80)]
+    draw = ImageDraw.Draw(work)
+    for i, (start, end) in enumerate(zip(stroke, stroke[1:])):
+        draw.line([tuple(n * 3 for n in pt) for pt in (start, end)],
+                  fill=(74+i*3, 64+i*3, 52+i*3), width=[4, 7, 8, 6, 3][i])
+    return work.resize(crop.size, Image.Resampling.LANCZOS)
 
 
 def sticker(box, size, tape=False):
-    a = np.array(ref.crop(box), dtype=float)
+    crop = ref.crop(box)
+    a = np.array(crop if tape else title_underline(crop), dtype=float)
     bright = a.max(2)
     # The cut edge is bright against charcoal. Fill enclosed ink holes so the
     # hand-lettered title is retained while the backdrop stays transparent.
-    opaque = ndimage.binary_fill_holes(ndimage.binary_closing(bright>86, iterations=2))
-    alpha = np.where(opaque, 255, ((bright-48)*255/75).clip(0,255)).astype("uint8")
+    opaque = close_mask(bright > 86, 2)
+    # Only keep edge coverage immediately next to the cutout. A faint line
+    # in the reference background must not become visible in light mode.
+    halo = np.asarray(Image.fromarray(opaque).filter(ImageFilter.MaxFilter(3)))
+    alpha = np.where(opaque, 255, np.where(halo, ((bright-48)*255/75).clip(0,255), 0)).astype("uint8")
     if tape:
-        warm = (a[:,:,0] - a[:,:,2] > 38) & (a[:,:,1] > 105)
-        opaque = ndimage.binary_fill_holes(ndimage.binary_closing(warm, iterations=1))
+        warm = (a[:,:,0] - a[:,:,2] > 43) & (a[:,:,0] - a[:,:,1] > 13) & (a[:,:,1] > 121)
+        opaque = close_mask(warm, 1)
         alpha = np.where(opaque,255,0).astype("uint8")
     rgba = np.dstack((a.clip(0,255).astype("uint8"),alpha))
     image = Image.fromarray(rgba).resize(size, Image.Resampling.LANCZOS)
-    if tape:
-        image = corner_tape(image)
     entry = len(sprites), *image.size
     r,g,b,alpha = np.asarray(image).astype("uint16").transpose(2,0,1)
     px=((r>>3)<<11|(g>>2)<<5|(b>>3)).astype("<u2")
@@ -65,7 +97,18 @@ def sticker(box, size, tape=False):
     return entry
 
 meta.append("const TITLE: Glyph = "+str(sticker((322,16,577,112),(160,65)))+";")
-meta.append("const TAPE: Glyph = "+str(sticker((247,25,323,72),(43,26),tape=True))+";")
+meta.append("const TAPE: Glyph = "+str(sticker((237,97,307,120),(44,13),tape=True))+";")
+if title_only:
+    (out/"collage-sprites.bin").write_bytes(sprites)
+    index = out/"collage-assets.rs"
+    prior = index.read_text()
+    for item in meta:
+        const = item.split()[1].rstrip(":")
+        prior, count = re.subn(rf"^const {const}: Glyph = .*;$", item, prior, flags=re.M)
+        assert count == 1, const
+    index.write_text(prior)
+    sys.exit()
+
 def icon(box, size):
     arr=np.array(ref.crop(box))
     s=arr.mean(2)

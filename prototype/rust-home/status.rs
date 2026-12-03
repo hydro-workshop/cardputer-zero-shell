@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs::{self, File}, io::{Read, self}, os::fd::{FromRawFd, OwnedFd, AsRawFd},
+use std::{sync::mpsc::{self, Receiver, SyncSender, TryRecvError}, thread, collections::BTreeMap, fs::{self, File}, io::{Read, self}, os::fd::{FromRawFd, OwnedFd, AsRawFd},
           path::Path};
 
 pub fn value(path: impl AsRef<Path>) -> String {
@@ -38,14 +38,60 @@ fn network(interface: &str) -> String {
     }).collect::<String>().trim().to_owned()
 }
 
-pub struct Status { pub battery: String, pub wifi: &'static str, network: String, pub signal: String, pub uptime: String }
+pub enum HomeNetwork {
+    Active { ssid: Option<String>, strength: Option<u8> },
+    Offline,
+}
+
+pub fn ssid_label(bytes: &[u8]) -> Option<String> {
+    let label: String = String::from_utf8_lossy(bytes).chars()
+        .map(|c| if c.is_control() { '?' } else { c }).collect();
+    (!label.trim().is_empty()).then_some(label)
+}
+
+pub fn signal_bars(percent: u8) -> u8 {
+    match percent { 0 => 0, 1..=25 => 1, 26..=50 => 2, 51..=75 => 3, _ => 4 }
+}
+
+// No NetworkManager calls on the UI thread. Reuse the worker's proxy for
+// scheduled samples; it sleeps without polling when status is offscreen.
+pub struct HomeProbe {
+    request: SyncSender<()>,
+    reply: Receiver<Option<HomeNetwork>>,
+    pub pending: bool,
+}
+
+impl HomeProbe {
+    pub fn open() -> Option<Self> {
+        let (request, rx) = mpsc::sync_channel(1);
+        let (tx, reply) = mpsc::channel();
+        thread::Builder::new().name("home-wifi".into())
+            .spawn(move || crate::network_manager::home_status(rx, tx)).ok()?;
+        Some(Self { request, reply, pending: false })
+    }
+
+    pub fn refresh(&mut self) {
+        if !self.pending { self.pending = self.request.try_send(()).is_ok(); }
+    }
+
+    pub fn poll(&mut self) -> Option<Option<HomeNetwork>> {
+        match self.reply.try_recv() {
+            Ok(result) => { self.pending = false; Some(result) }
+            Err(TryRecvError::Disconnected) => { self.pending = false; None }
+            Err(TryRecvError::Empty) => None,
+        }
+    }
+}
+
+pub struct Status { pub battery: String, pub wifi: &'static str, network: String, pub signal: String, pub uptime: String, pub home: Option<HomeNetwork> }
 impl Status {
     pub fn demo() -> Self {
         Self { battery: "78%".to_owned(), wifi: "Connected", network: "Workshop WiFi".to_owned(),
-               signal: "-54 dBm".to_owned(), uptime: "2h 14m".to_owned() }
+               signal: "-54 dBm".to_owned(), uptime: "2h 14m".to_owned(),
+               home: Some(HomeNetwork::Active { ssid: Some("Workshop WiFi".to_owned()), strength: Some(68) }) }
     }
     pub fn unknown() -> Self {
-        Self { battery: "--".to_owned(), wifi: "--", network: String::new(), signal: String::new(), uptime: "--".to_owned() }
+        Self { battery: "--".to_owned(), wifi: "--", network: String::new(), signal: String::new(), uptime: "--".to_owned(), home: None }
     }
     pub fn collect() -> Self {
         let mut status = Self::unknown();
@@ -96,6 +142,29 @@ impl Status {
                             else { format!("{days}d {hours}h {mins:02}m") };
         }
         status
+    }
+    pub fn home_network(&self) -> &str {
+        match &self.home {
+            Some(HomeNetwork::Active { ssid, .. }) => ssid.as_deref().unwrap_or("Wi-Fi"),
+            Some(HomeNetwork::Offline) => "Offline",
+            None if !self.network.is_empty() => &self.network,
+            None if self.wifi == "Offline" => "Offline",
+            _ => "Wi-Fi",
+        }
+    }
+
+    pub fn home_bars(&self) -> u8 {
+        match &self.home {
+            Some(HomeNetwork::Active { strength: Some(n), .. }) => signal_bars(*n),
+            Some(HomeNetwork::Offline) => 0,
+            _ => match self.signal.split_whitespace().next().and_then(|s| s.parse::<i8>().ok()) {
+                Some(-59..=0) => 4,
+                Some(-69..=-60) => 3,
+                Some(-79..=-70) => 2,
+                Some(-127..=-80) => 1,
+                _ => 0,
+            },
+        }
     }
     pub fn battery_percent(&self) -> &str { self.battery.strip_suffix(" +").unwrap_or(&self.battery) }
     pub fn name(&self, width: usize) -> String {
