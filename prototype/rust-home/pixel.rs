@@ -289,35 +289,6 @@ impl Pixel {
         }
         self.footer(&[(if f.escape_hold { "Hold Esc" } else { "Ctrl-]" }, "Exit"), ("Ctrl-^", "Lock"), ("Alt+Tab", "Switch")], "");
     }
-    fn files(&mut self, cfg: &Config, f: &Frame<'_>) {
-        use crate::files::Body;
-        let files = f.files.as_ref().unwrap();
-        let preview = files.body.preview();
-        self.header(&cfg.files_label, if preview { "Read" } else { "" });
-        self.zone(11, [2, 22, 316, 10], &files.location, |p| p.text(LIST_LABEL_X, 23, &files.location, p.quiet, 1));
-        match &files.body {
-            Body::Directory { rows, first, count } => {
-                const TOP: u16 = 32;
-                const ROW: u16 = 28;
-                let rail = ScrollRail::new(TOP, ROW * LIST_VISIBLE as u16, *first, *count, LIST_VISIBLE);
-                for slot in 0..LIST_VISIBLE {
-                    let (name, kind, selected) = rows.get(slot)
-                        .map_or(("", "", false), |row| (row.name.as_str(), row.kind.label(), row.selected));
-                    self.list_row(slot, TOP + slot as u16 * ROW, ROW, (name, kind), selected, rail);
-                }
-            }
-            Body::Preview(lines) => {
-                for i in 0..11 {
-                    let line = lines.get(i).map_or("", String::as_str);
-                    let y = 35 + i as u16 * 10;
-                    self.zone(i, [2, y, 316, 10], line, |p| p.text(3, y + 1, line, p.ink, 1));
-                }
-            }
-        }
-        self.zone(12, [2, 145, 316, 7], &files.status, |p| p.text(3, 145, &files.status, p.quiet, 1));
-        let keys = crate::file_keys(cfg, preview, f.escape_hold);
-        self.footer(&keys.iter().map(|(k, action)| (&**k, *action)).collect::<Vec<_>>(), "");
-    }
     fn system(&mut self, cfg: &Config, f: &Frame<'_>) {
         self.header(&cfg.labels[2], "");
         let value = &f.status.battery;
@@ -487,7 +458,8 @@ impl Pixel {
             Screen::Home => u8::from(cfg.visible) | (u8::from(cfg.home_light) << 1),
             Screen::Lock(_) => u8::from(cfg.visible),
             Screen::Apps => u8::from(cfg.grid) | (u8::from(cfg.home_light) << 1) | (u8::from(cfg.visible) << 2),
-            Screen::Files => u8::from(frame.files.as_ref().unwrap().body.preview()),
+            Screen::Files => u8::from(frame.files.as_ref().unwrap().body.preview())
+                | (u8::from(cfg.home_light) << 1) | (u8::from(cfg.visible) << 2),
             Screen::Store => {
                 let view = &frame.state.store.as_ref().unwrap().view;
                 if view.details.is_some() { 2 } else { u8::from(view.catalogue) }
@@ -506,7 +478,7 @@ impl Pixel {
         self.layout = Some(key);
         if self.full { self.palette(cfg); }
         if self.full {
-            if !matches!(frame.screen, Screen::Home | Screen::Apps) {
+            if !matches!(frame.screen, Screen::Home | Screen::Apps | Screen::Files) {
                 self.rect(0, 0, 320, 170, if frame.screen == Screen::Sleep { 0 } else { self.bg });
             }
             self.damage.push(FULL);
@@ -514,7 +486,7 @@ impl Pixel {
         match frame.screen {
             Screen::Home => collage::draw(self, cfg, frame),
             Screen::Apps => collage::draw_apps(self, cfg, frame),
-            Screen::Files => self.files(cfg, frame),
+            Screen::Files => collage::draw_files(self, cfg, frame),
             Screen::Terminal => self.terminal(frame),
             Screen::Store => self.store(cfg, frame),
             Screen::System => self.system(cfg, frame),

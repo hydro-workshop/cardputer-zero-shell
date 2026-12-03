@@ -204,8 +204,8 @@ impl<'a> Frame<'a> {
             if let Some(file) = state.files.as_mut() {
                 // Use the same width for browser and reader requests; the app
                 // receives a separate browser presentation limit.
-                let (width, height) = if pixels { (52, 11) } else { (size.0.min(64), size.1.min(21) - 7) };
-                let (browser_width, slots, path) = if pixels { (37, pixel::LIST_VISIBLE, 49) }
+                let (width, height) = if pixels { (47, 11) } else { (size.0.min(64), size.1.min(21) - 7) };
+                let (browser_width, slots, path) = if pixels { (55, pixel::LIST_VISIBLE, 58) }
                     else { (width - 6, height, width) };
                 file.viewport((browser_width, slots, path, width, height));
             }
@@ -532,7 +532,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
             terminal.capture(active && state.screen == Screen::Terminal)?;
             if active {
                 let big = size.0 >= 40 && size.1 >= 14;
-                let collage_status = matches!(state.screen, Screen::Home | Screen::Apps)
+                let collage_status = matches!(state.screen, Screen::Home | Screen::Apps | Screen::Files)
                     && !matches!(display, Display::Ansi(_));
                 let visible = big && (state.screen == Screen::System || (cfg.visible &&
                     (collage_status || matches!(state.screen, Screen::Home | Screen::Lock(_)))));

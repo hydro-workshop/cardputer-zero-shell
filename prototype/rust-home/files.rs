@@ -5,9 +5,6 @@ use crate::{app::{App, Event, Pane}, Key};
 pub enum Kind { Directory, File, Other }
 
 impl Kind {
-    pub fn label(self) -> &'static str {
-        match self { Self::Directory => "Folder", Self::File => "File", Self::Other => "Other" }
-    }
     pub fn marker(self) -> &'static str {
         match self { Self::Directory => "[+] ", Self::File => "    ", Self::Other => "[!] " }
     }

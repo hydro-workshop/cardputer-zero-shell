@@ -220,3 +220,10 @@ pub(super) fn draw(p: &mut Pixel, cfg: &crate::Config, frame: &crate::Frame<'_>)
 #[path = "collage-apps.rs"]
 mod apps;
 pub(super) use apps::draw as draw_apps;
+
+#[path = "collage-paper.rs"]
+mod paper;
+
+#[path = "collage-files.rs"]
+mod files;
+pub(super) use files::draw as draw_files;

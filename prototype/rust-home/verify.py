@@ -148,6 +148,34 @@ def sample(frame, x, y):
     return frame[at:at + 3]
 
 
+def collage_letters(frame, label, x, y):
+    from ast import literal_eval
+    glyphs = literal_eval(re.search(r"const CARD_LABELS: [^=]*= &(\[.*?\]);",
+                                  (HERE / "assets/collage-type.rs").read_text(), re.S)[1])
+    masks = (HERE / "assets/collage-type.bin").read_bytes()
+    for char in label:
+        start, w, h = glyphs[ord(char) - 32]
+        for row in range(h):
+            for col in range(w):
+                if masks[start + row*w + col] >= 235 and max(sample(frame, x+col, y+row)) >= 74:
+                    return False
+        x += w
+    return True
+
+
+def reader_letters(frame, label, x, y, bitmap):
+    for ch in label:
+        lower = 'a' <= ch <= 'z'
+        glyphs = bitmap["terminal_lowercase"] if lower else bitmap["font"]
+        bits = bytes.fromhex(glyphs[ch])
+        for col, column in enumerate(bits):
+            for row in range(8 if lower else 7):
+                if (max(sample(frame, x+col, y+row)) < 74) != bool(column & (1 << row)):
+                    return False
+        x += 6
+    return True
+
+
 def check_highlight(frame, top, height, edge_rail=False, accent=None):
     if accent is None: accent = sample(frame, 3, 156)
     background = sample(frame, 0, top)
@@ -196,7 +224,6 @@ def verify_home_menu(rust, work):
 
 
 def verify_apps(rust, fixture_binary, work):
-    font = json.loads((HERE / "assets/bitmap.json").read_text())["font"]
     fixture = work / "apps.txt"
     long_label = "abcdefghijklmnopqrstuvwxyz123456"
     names = ["Files", "Terminal", "Notes", "Clock", "Monitor", long_label]
@@ -415,7 +442,7 @@ def verify_apps(rust, fixture_binary, work):
                 app_screen = capture(ui, b"v")
                 grid_label(app_screen, 0, "Files")
             opened = capture(ui, b"\r")
-            assert any(bitmap_matches(opened, "Documents", 20, 39 + 28 * row, font, 2) for row in range(4))
+            assert any(collage_letters(opened, "Documents", 43, 68 + 21 * row) for row in range(4))
             assert capture(ui, b"b") == app_screen
         assert capture(ui, b"\x1b") != app_screen
     assert (work / "cardputer-zero-ui/view").read_bytes() == b"grid\n"
@@ -435,7 +462,7 @@ def verify_files(rust, fixture_binary, work):
     subprocess.run([rust, "--demo", "files", "--snapshot", snapshot], env=env, check=True)
     expected = png_rgb(snapshot)
     frame = work / "files-live.png"
-    font = json.loads((HERE / "assets/bitmap.json").read_text())["font"]
+    bitmap = json.loads((HERE / "assets/bitmap.json").read_text())
 
     def clipped(width):
         tail = (width - 3) // 2
@@ -453,25 +480,27 @@ def verify_files(rust, fixture_binary, work):
         launcher = capture(ui, b"\r")
         top = capture(ui, b"\r")
         assert top == expected
-        assert bitmap_matches(top, "Archive", 20, 39, font, 2)
-        assert bitmap_matches(top, "Folder", 293 - (6 * 6 - 1) * 2, 39, font, 2)
-        accent = sample(top, 8, 39)
-        assert accent == sample(top, 3, 156)
-        check_highlight(top, 33, 26)
+        def teal(x, y, pixels):
+            r, g, b = sample(pixels, x, y)
+            return g > r + 22 and b > r + 11
 
+        assert collage_letters(top, "Files", 33, 30)
+        assert collage_letters(top, "Archive", 43, 68)
+        assert all(teal(x, 74, top) for x in (18, 160, 302))
+        assert not teal(302, 95, top)
+        assert len(ui.drain()) == 0, "unchanged Files frame should stay idle"
         parent = capture(ui, b"xxxx")
-        assert bitmap_matches(parent, "Projects", 20, 95, font, 2)
-        assert sample(parent, 8, 95) == accent
-        check_highlight(parent, 89, 26)
-        assert sample(parent, 317, 39) == sample(parent, 318, 39)
-        assert sample(top, 310, 32) != sample(parent, 310, 32)
+        assert collage_letters(parent, "Projects", 43, 110)
+        assert all(teal(x, 116, parent) for x in (18,160,302))
+        assert sample(top, 308, 67) != sample(parent, 308, 67)
         child = capture(ui, b"c")
-        assert bitmap_matches(child, clipped(37), 20, 42, font)
+        assert collage_letters(child, filename[:9], 43, 68)
+        assert any(collage_letters(child, ".txt", x, 68) for x in range(180, 280))
         opened = capture(ui, b"\r")
-        assert bitmap_matches(opened, "Survey line 01", 3, 36, font)
-        assert bitmap_matches(opened, "Survey line 11", 3, 136, font)
+        assert reader_letters(opened, "Survey line 01", 17, 66, bitmap)
+        assert reader_letters(opened, "Survey line 11", 17, 146, bitmap)
         scrolled = capture(ui, b"xxxxx")
-        assert bitmap_matches(scrolled, "Survey line 06", 3, 36, font)
+        assert reader_letters(scrolled, "Survey line 06", 17, 66, bitmap)
         assert capture(ui, b"\x1b") == child
         assert capture(ui, b"z") == parent
         assert capture(ui, b"b") == launcher

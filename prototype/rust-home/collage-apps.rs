@@ -1,9 +1,8 @@
-use super::{Pixel, Rect, W, rgb565, palette, status_bar, dirty, fill, blend,
+use super::{Pixel, W, rgb565, palette, status_bar, dirty, fill, blend,
             width, fit_label, glyph, text, CARD_TYPE, CARD_LABELS, STATUS_LETTERS, TILE_INK};
+use super::paper::{SHEET, PAPER_TINT, TEAL, QUIET, FOLDER, BACK, icon, page, rule};
 use crate::{Config, Frame, state::{PIXEL_APP_COLUMNS, viewport_start}};
 
-const SHEET: Rect = [6, 23, 308, 142];
-const PAPER: &[u8] = include_bytes!("assets/collage-sheet.bin");
 const BODY_TOP: u16 = 55;
 // A compact, centred grid. Each sticker is cut to its artwork, but
 // all captions share a baseline and five equally spaced column centres.
@@ -26,52 +25,9 @@ const ROW_H: u16 = 26;
 const LEFT: u16 = 15;
 const BODY_W: u16 = 290;
 
-const FOLDER: &[u16] = &[0x01c,0x022,0x3c2,0x7ff,0x401,0x401,0x401,0x401,0x401,0x7ff];
 const PROMPT: &[u16] = &[0x001,0x002,0x004,0x008,0x004,0x002,0x3c1];
 const BAG: &[u16] = &[0x070,0x088,0x088,0x3fe,0x302,0x202,0x202,0x202,0x202,0x3fe];
 const BOX: &[u16] = &[0x020,0x0d8,0x107,0x1ff,0x121,0x121,0x121,0x0fe];
-const BACK: &[u16] = &[0x008,0x004,0x002,0x1ff,0x002,0x004,0x008];
-
-fn icon(p: &mut Pixel, x: usize, y: usize, rows: &[u16], color: u16, scale: usize) {
-    for (dy, &bits) in rows.iter().enumerate() {
-        for dx in 0..11 {
-            if bits & (1 << dx) != 0 {
-                for sy in 0..scale {
-                    let at = (y + dy*scale + sy)*W + x + dx*scale;
-                    p.data[at..at+scale].fill(color);
-                }
-            }
-        }
-    }
-}
-
-fn page(p: &mut Pixel, rect: Rect, bg: u16, tint: [u8;3], pasted: bool) {
-    let [x,y,w,h] = rect.map(usize::from);
-    let [sx,sy,sw,_] = SHEET.map(usize::from);
-    let colors: [u16; 16] = std::array::from_fn(|i| {
-        let shift = i as i16 - 8;
-        rgb565(tint.map(|c| (c as i16 + shift).clamp(0,255) as u8))
-    });
-    let shadow = rgb565([83,61,40]);
-    for row in 0..h {
-        let source = ((y + row - sy)*sw + x - sx)*2;
-        let start = (y+row)*W+x;
-        for (col,(dst, a)) in p.data[start..start+w].iter_mut()
-            .zip(PAPER[source..source+w*2].chunks_exact(2)).enumerate() {
-            let grain = usize::from(a[1] >> 4);
-            let opacity = a[0];
-            if !pasted {
-                let beneath = blend(bg, shadow, (a[1] & 15)*8);
-                *dst = blend(beneath, colors[grain], opacity);
-                continue;
-            }
-            // Lost corners and soft lower edges read as scraps, not UI chrome.
-            let lip = if (row == 0 || row+1 == h) && (col < 3 || col+3 >= w) { 0 }
-                      else if row+1 == h || col+1 == w { 135 } else if row == 0 { 200 } else { 255 };
-            *dst = blend(*dst, colors[grain], lip);
-        }
-    }
-}
 
 // Grow the ink's horizontal profile by a small circular margin. Quarter-pixel
 // extents soften the edges without a temporary image, font changes, or a
@@ -166,9 +122,9 @@ fn app_icon(installed: bool, index: usize) -> &'static [u16] {
 
 pub(in super::super) fn draw(p: &mut Pixel, cfg: &Config, f: &Frame<'_>) {
     let (bg,status_ink) = palette(cfg);
-    let paper = [247,237,218];
-    let quiet = rgb565([113,93,67]);
-    let teal = [151,212,201];
+    let paper = PAPER_TINT;
+    let quiet = rgb565(QUIET);
+    let teal = TEAL;
     if p.full {
         p.data.fill(bg);
         page(p, SHEET, bg, paper, false);
@@ -179,11 +135,7 @@ pub(in super::super) fn draw(p: &mut Pixel, cfg: &Config, f: &Frame<'_>) {
         let w = width(&mode, STATUS_LETTERS);
         page(p, [(303-w-10) as u16, 30, (w+10) as u16, 19], bg, [235,219,185], true);
         text(p, CARD_TYPE, 298-w, 32, &mode, STATUS_LETTERS, TILE_INK);
-        for x in 16..303 {
-            let y = 51 + usize::from(x>104) - usize::from(x>240);
-            let at = y*W+x;
-            p.data[at] = blend(p.data[at], quiet, if x%13==0 { 56 } else { 110 });
-        }
+        rule(p, 51, quiet);
     }
     status_bar(p, cfg, f, PALETTE.len()+1, bg, status_ink);
     let state = f.state;
