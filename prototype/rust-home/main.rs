@@ -532,8 +532,10 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
             terminal.capture(active && state.screen == Screen::Terminal)?;
             if active {
                 let big = size.0 >= 40 && size.1 >= 14;
+                let collage_status = matches!(state.screen, Screen::Home | Screen::Apps)
+                    && !matches!(display, Display::Ansi(_));
                 let visible = big && (state.screen == Screen::System || (cfg.visible &&
-                    matches!(state.screen, Screen::Home | Screen::Lock(_))));
+                    (collage_status || matches!(state.screen, Screen::Home | Screen::Lock(_)))));
                 if visible && now >= due_status {
                     let prior_home = status.home.take();
                     status = if opts.demo.is_some() { Status::demo() } else {
@@ -544,8 +546,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                     due_status = now + Duration::from_secs(cfg.refresh);
                 }
                 if visible && opts.demo.is_none() { deadlines.push(due_status); }
-                let wifi_visible = visible && opts.demo.is_none() && state.screen == Screen::Home
-                    && !matches!(display, Display::Ansi(_));
+                let wifi_visible = visible && opts.demo.is_none() && collage_status;
                 if wifi_visible {
                     if !was_wifi_visible || now >= due_home_wifi {
                         if home_probe.is_none() { home_probe = status::HomeProbe::open(); }

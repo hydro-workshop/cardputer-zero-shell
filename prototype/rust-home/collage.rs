@@ -146,14 +146,13 @@ fn fit_label(value: &str, room: usize, face: &[Glyph]) -> String {
     out
 }
 
-pub(super) fn draw(p: &mut Pixel, cfg: &crate::Config, frame: &crate::Frame<'_>) {
+fn palette(cfg: &crate::Config) -> (u16, u16) {
     let bg = rgb565(if cfg.home_light { [232,221,203] } else { [28,27,28] });
     let ink = rgb565(if cfg.home_light { [33,27,21] } else if cfg.bright { [254,244,222] } else { [212,201,186] });
-    if p.full {
-        p.data.fill(bg);
-        sprite(p, SPRITES, TITLE_AT.0, TITLE_AT.1, TITLE);
-        sprite(p, SPRITES, TAPE_AT.0, TAPE_AT.1, TAPE);
-    }
+    (bg, ink)
+}
+
+fn status_bar(p: &mut Pixel, cfg: &crate::Config, frame: &crate::Frame<'_>, slot: usize, bg: u16, ink: u16) {
     let short_date = frame.date.rsplit_once(' ').map_or(frame.date.as_str(), |(date, _)| date);
     let date_x = 15 + width(&frame.clock, STATUS_LETTERS);
     let short_date = fit_label(short_date, 120usize.saturating_sub(date_x), STATUS_LETTERS);
@@ -166,7 +165,7 @@ pub(super) fn draw(p: &mut Pixel, cfg: &crate::Config, frame: &crate::Frame<'_>)
         let network = fit_label(status.home_network(), name_end.saturating_sub(name_start), STATUS_LETTERS);
         let strength = status.home_bars();
         let zone = [6, 4, 308, 18];
-        if dirty(p, 4, zone, &format!("{}\n{short_date}\n{network}\n{battery}\n{strength}", frame.clock)) {
+        if dirty(p, slot, zone, &format!("{}\n{short_date}\n{network}\n{battery}\n{strength}", frame.clock)) {
             if !p.full { fill(p, zone, bg); }
             text(p, CARD_TYPE, 8, 5, &frame.clock, STATUS_LETTERS, ink);
             text(p, CARD_TYPE, date_x, 5, &short_date, STATUS_LETTERS, ink);
@@ -177,12 +176,22 @@ pub(super) fn draw(p: &mut Pixel, cfg: &crate::Config, frame: &crate::Frame<'_>)
         }
     } else {
         let zone = [6, 4, 116, 18];
-        if dirty(p, 4, zone, &format!("{}\n{short_date}", frame.clock)) {
+        if dirty(p, slot, zone, &format!("{}\n{short_date}", frame.clock)) {
             if !p.full { fill(p,zone,bg); }
             text(p, CARD_TYPE, 8, 5, &frame.clock,STATUS_LETTERS,ink);
             text(p, CARD_TYPE, date_x, 5, &short_date,STATUS_LETTERS,ink);
         }
     }
+}
+
+pub(super) fn draw(p: &mut Pixel, cfg: &crate::Config, frame: &crate::Frame<'_>) {
+    let (bg, ink) = palette(cfg);
+    if p.full {
+        p.data.fill(bg);
+        sprite(p, SPRITES, TITLE_AT.0, TITLE_AT.1, TITLE);
+        sprite(p, SPRITES, TAPE_AT.0, TAPE_AT.1, TAPE);
+    }
+    status_bar(p, cfg, frame, 4, bg, ink);
     for (index, &(left, width, top)) in SLOTS.iter().enumerate() {
         let selected = index == frame.selected;
         let zone = [left as u16, top as u16, width as u16, NOTE_H as u16];
@@ -203,3 +212,11 @@ pub(super) fn draw(p: &mut Pixel, cfg: &crate::Config, frame: &crate::Frame<'_>)
         }
     }
 }
+
+
+// Apps: one torn notebook sheet, with pasted notes in grid mode and
+// full-width highlighted handwriting in list mode. It shares Home's ink
+// and status bar but has its own independent dirty regions.
+#[path = "collage-apps.rs"]
+mod apps;
+pub(super) use apps::draw as draw_apps;

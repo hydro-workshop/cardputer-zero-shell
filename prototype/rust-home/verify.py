@@ -221,48 +221,80 @@ def verify_apps(rust, fixture_binary, work):
         assert len(ui.receive()) == 8
         return png_rgb(png)
 
-    def list_highlight(frame, slot):
-        y = 23 + slot * 30
-        check_highlight(frame, y, 28)
-        assert sample(frame, 317, y) == sample(frame, 317, 4)  # LIST badge edge.
+    from ast import literal_eval
+    glyphs = literal_eval(re.search(r"const CARD_LABELS: [^=]*= &(\[.*?\]);",
+                                   (HERE / "assets/collage-type.rs").read_text(), re.S)[1])
+    masks = (HERE / "assets/collage-type.bin").read_bytes()
 
-    def grid_label(frame, slot, label, scale):
-        x = 5 + (slot % 3) * 102 + (97 - (len(label) * 6 - 1) * scale) // 2
-        y = 63 + (slot // 3) * 59 + (7 * (2 - scale)) // 2
-        assert bitmap_matches(frame, label, x, y, font, scale), (slot, label)
+    def letter(c):
+        return glyphs[ord(c) - 32]
+
+    def measure(label):
+        return sum(letter(c)[1] for c in label)
+
+    def fit(label, room):
+        if measure(label) <= room:
+            return label
+        end = 0
+        while measure(label[:end+1] + "...") <= room:
+            end += 1
+        return label[:end] + "..."
+
+    def label_at(frame, label, x, y):
+        ink = 0
+        for c in label:
+            at, w, h = letter(c)
+            for row in range(h):
+                for col in range(w):
+                    if masks[at+row*w+col] >= 235:
+                        assert max(sample(frame, x+col, y+row)) < 74, (label, x, y, col, row)
+                        ink += 1
+            x += w
+        assert ink
+
+    def teal(frame, x, y):
+        r,g,b = sample(frame, x, y)
+        return g > r + 22 and b > r + 11
+
+    def list_highlight(frame, slot):
+        y = 65 + slot * 26
+        assert all(teal(frame, x, y) for x in (18, 160, 302)), "highlight must span the paper row"
+
+    def grid_label(frame, slot, value):
+        label = fit(value, 82)
+        x = 15 + (slot % 3) * 97 + (95 - measure(label)) // 2
+        y = 85 + (slot // 3) * 51
+        label_at(frame, label, x, y)
 
     with Pty(memory_argv(fixture_binary, True, args), work, pixels=True,
              env_extra={"CZ_TEST_MEMORY_IMAGE": str(png)}) as ui:
         top = capture(ui)
         assert top == snapshots["grid"]
-        grid_label(top, 0, "Files", 2)
-        grid_label(top, 5, "abcdefghij...", 1)
-        accent = sample(top, 8, 30)
-        assert accent != sample(top, 12, 30)
+        grid_label(top, 0, "Files")
+        grid_label(top, 5, long_label)
+        assert teal(top, 18, 63)
         right = capture(ui, b"c")
-        assert sample(right, 110, 30) == accent != sample(right, 8, 30)
+        assert teal(right, 115, 63) and not teal(right, 18, 63)
+        assert top[:55*960] == right[:55*960], "navigation must leave the status and header untouched"
         bottom = capture(ui, b"x")
-        grid_label(bottom, 4, "Monitor", 1)
-        assert sample(bottom, 110, 89) == accent
+        grid_label(bottom, 4, "Monitor")
+        assert teal(bottom, 115, 114)
         scrolled = capture(ui, b"x")
-        grid_label(scrolled, 4, "App 08", 2)
-        assert sample(scrolled, 110, 89) == accent
-        assert sample(scrolled, 310, 26) != sample(top, 310, 26)
+        grid_label(scrolled, 4, "App 08")
+        assert teal(scrolled, 115, 114)
+        assert sample(scrolled, 308, 57) != sample(top, 308, 57)
         listing = capture(ui, b"v")
-        assert bitmap_matches(listing, long_label, 20, 33, font)
-        assert bitmap_matches(listing, "App 08", 20, 90, font, 2)
+        label_at(listing, long_label, 43, 60)
+        label_at(listing, "App 08", 43, 112)
         list_highlight(listing, 2)
-        rail = sample(listing, 310, 83)
-        assert rail != accent != sample(listing, 318, 83)
+        assert sample(listing, 308, 85) != sample(listing, 318, 85)
         moved = capture(ui, b"f")
         list_highlight(moved, 2)
-        assert sample(moved, 310, 83) != accent
         assert capture(ui, b"x") == listing
         last = capture(ui, b"x" * 20)
-        assert bitmap_matches(last, "App 20", 20, 120, font, 2)
+        label_at(last, "App 20", 43, 138)
         list_highlight(last, 3)
-        assert sample(last, 317, 90) == sample(last, 318, 90)
-        assert sample(last, 310, 120) != rail
+        assert sample(last, 308, 154) != sample(listing, 308, 154)
         ui.send(b"\r")
         assert ui.drain() == b"", "Apps demo fixture must remain display-only"
 
@@ -297,7 +329,7 @@ def verify_apps(rust, fixture_binary, work):
                 entry = b" > " + label
                 assert rows[row] == (base + b" " + selected + entry.ljust(cols - 2) + base + b" ")
 
-            read_rows(ui.until(b"Esc") + ui.drain())
+            read_rows(ui.until(b"Switch") + ui.drain())
             assert len(rows) == lines
             assert rows[1].endswith(selected + b"[LIST]")
             check_selection(4, b"Files")
@@ -328,20 +360,21 @@ def verify_apps(rust, fixture_binary, work):
         ui.send(b"\x1b")
         ui.until(b"BAT")
     assert (work / "cardputer-zero-ui/view").read_bytes() == b"list\n"
+    config.write_text("[navigation]\nstart_screen=apps\n[status]\nvisible=no\n")
     with Pty(memory_argv(fixture_binary, True, real), work, pixels=True,
              env_extra={"CZ_TEST_MEMORY_IMAGE": str(png)}) as ui:
         listed = capture(ui)
-        assert bitmap_matches(listed, "Files", 20, 30, font, 2)
+        label_at(listed, "Files", 43, 60)
         list_highlight(listed, 0)
-        assert sample(listed, 310, 23) == sample(listed, 317, 23)
+        assert not teal(listed, 308, 57)
         next_row = capture(ui, b"x")
         list_highlight(next_row, 1)
-        assert sample(next_row, 317, 23) == sample(next_row, 318, 23)
+        assert not teal(next_row, 18, 65)
         assert capture(ui, b"f") == listed
         for app_screen in (listed, None):
             if app_screen is None:
                 app_screen = capture(ui, b"v")
-                grid_label(app_screen, 0, "Files", 2)
+                grid_label(app_screen, 0, "Files")
             opened = capture(ui, b"\r")
             assert any(bitmap_matches(opened, "Documents", 20, 39 + 28 * row, font, 2) for row in range(4))
             assert capture(ui, b"b") == app_screen

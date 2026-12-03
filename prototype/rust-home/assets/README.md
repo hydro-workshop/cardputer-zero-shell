@@ -31,3 +31,9 @@ rasterizing are asset-authoring steps. The title keeps the original hand-lettere
 Run `python3 collage-notes.py` to rebake the four individually cut, tilted paper
 textures and shadows. Pillow is needed only for authoring. Each runtime note
 pixel uses two bytes for opacity, grain, and shadow; focus only changes its tint.
+
+## Collage Apps
+
+Run `python3 collage-sheet.py` to rebake the large torn notebook sheet. Both
+layouts share the Home typography and status bar. The sheet packs two bytes
+per pixel (opacity, grain and shadow); selection repaints only changed slots.

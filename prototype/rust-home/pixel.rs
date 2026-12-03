@@ -213,68 +213,6 @@ impl Pixel {
         self.rect(310, rail.top, 2, rail.height, self.selection_tint());
         self.rect(310, rail.thumb_top, 2, rail.thumb_height, self.quiet);
     }
-    fn apps(&mut self, cfg: &Config, f: &Frame<'_>) {
-        use crate::state::{app_label, viewport_start};
-        self.header(&cfg.labels[0], if cfg.grid { "grid" } else { "list" });
-        let state = f.state;
-        if state.apps.is_empty() {
-            self.zone(0, [2, 24, 316, 123], "empty", |p| {
-                p.spans(149, 62, TERMINAL_ICON, 2, p.quiet);
-                p.center(91, "No apps installed", p.ink, 1);
-            });
-        } else {
-            let (columns, rows) = if cfg.grid { (3, 2) } else { (1, LIST_VISIBLE) };
-            let first = viewport_start(state.app, state.apps.len(), columns, rows);
-            if cfg.grid {
-                const GRID_TOP: u16 = 26;
-                const CELL_W: u16 = 102;
-                const CELL_H: u16 = 59;
-                const TILE_W: u16 = CELL_W - 5;
-                for slot in 0..columns * rows {
-                    let x = 5 + (slot % columns) as u16 * CELL_W;
-                    let y = GRID_TOP + (slot / columns) as u16 * CELL_H;
-                    let name = state.apps.get(first + slot);
-                    let selected = first + slot == state.app;
-                    self.zone(slot, [x, y, TILE_W, CELL_H], &format!("{selected}\n{}", name.map_or("", String::as_str)), |p| {
-                        let Some(name) = name else { return; };
-                        if selected {
-                            p.rect(x, y + 1, TILE_W, CELL_H - 3, p.selection_tint());
-                            p.rect(x + 3, y + 4, 3, CELL_H - 8, p.accent);
-                        }
-                        let color = if selected { p.accent } else { p.ink };
-                        let icon = if state.installed && first + slot == 0 { ICONS[1] } else { TERMINAL_ICON };
-                        p.spans(x + (TILE_W - 33) / 2, y + 7, icon, 3, color);
-                        let room = TILE_W - 16;
-                        let label = app_label(name, usize::from((room + 1) / 6));
-                        let scale = if Self::width(&label, 2) <= room { 2 } else { 1 };
-                        p.text(x + (TILE_W - Self::width(&label, scale)) / 2,
-                            y + 37 + 7 * (2 - scale) / 2, &label, color, scale);
-                    });
-                }
-                let height = CELL_H * rows as u16;
-                let count = state.apps.len().div_ceil(columns);
-                self.zone(6, [310, GRID_TOP, 2, height], &format!("{}/{count}", first / columns), |p| {
-                    if let Some(rail) = ScrollRail::new(GRID_TOP, height, first / columns, count, rows) {
-                        p.paint_scroll_rail(rail);
-                    }
-                });
-            } else {
-                let rail = ScrollRail::new(LIST_TOP, LIST_ROW * rows as u16, first, state.apps.len(), rows);
-                for slot in 0..rows {
-                    let name = state.apps.get(first + slot).map_or("", String::as_str);
-                    let label = app_label(name, usize::from((LIST_VALUE_RIGHT - LIST_LABEL_X + 1) / 6));
-                    self.list_row(slot, LIST_TOP + slot as u16 * LIST_ROW, LIST_ROW, (&label, ""),
-                                  first + slot == state.app, rail);
-                }
-            }
-        }
-        let key = cfg.key(6);
-        let mut move_keys = cfg.movement();
-        if cfg.grid { move_keys.push_str(&format!(" {}/{}", cfg.key(2), cfg.key(3))); }
-        let mut keys = vec![(&*move_keys, "Move"), (&*key, "View"), ("Alt+Tab", "Switch")];
-        if state.installed { keys.insert(1, ("Enter", "Open")); }
-        self.footer(&keys, "");
-    }
     fn store_name(&mut self, y: u16, name: &str, offset: u16, color: u16) {
         let clip = self.clip;
         self.clip = [LIST_LABEL_X, y, STORE_NAME_WIDTH, 14];
@@ -548,7 +486,7 @@ impl Pixel {
         let option = match screen {
             Screen::Home => u8::from(cfg.visible) | (u8::from(cfg.home_light) << 1),
             Screen::Lock(_) => u8::from(cfg.visible),
-            Screen::Apps => u8::from(cfg.grid),
+            Screen::Apps => u8::from(cfg.grid) | (u8::from(cfg.home_light) << 1) | (u8::from(cfg.visible) << 2),
             Screen::Files => u8::from(frame.files.as_ref().unwrap().body.preview()),
             Screen::Store => {
                 let view = &frame.state.store.as_ref().unwrap().view;
@@ -568,14 +506,14 @@ impl Pixel {
         self.layout = Some(key);
         if self.full { self.palette(cfg); }
         if self.full {
-            if frame.screen != Screen::Home {
+            if !matches!(frame.screen, Screen::Home | Screen::Apps) {
                 self.rect(0, 0, 320, 170, if frame.screen == Screen::Sleep { 0 } else { self.bg });
             }
             self.damage.push(FULL);
         }
         match frame.screen {
             Screen::Home => collage::draw(self, cfg, frame),
-            Screen::Apps => self.apps(cfg, frame),
+            Screen::Apps => collage::draw_apps(self, cfg, frame),
             Screen::Files => self.files(cfg, frame),
             Screen::Terminal => self.terminal(frame),
             Screen::Store => self.store(cfg, frame),
