@@ -63,46 +63,6 @@ def clean_title(crop):
     return Image.fromarray(rgb)
 
 
-def pen_underline(paper):
-    # Keep the original lettering undistorted. Extend just the blank paper
-    # below it so the ink, including the crossed ends, stays on the sheet.
-    width, height = paper.size
-    seam = 52
-    extra_paper = 10
-    tall = Image.new("RGBA", (width, height + extra_paper))
-    tall.paste(paper.crop((0, 0, width, seam)), (0, 0))
-    tail = paper.crop((0, seam, width, height))
-    tall.paste(tail.resize((width, height + extra_paper - seam), Image.Resampling.BICUBIC), (0, seam))
-    scale = 5
-    stroke = Image.new("L", (width*scale, tall.height*scale))
-    draw = ImageDraw.Draw(stroke)
-
-    def line(points, widths):
-        """Short rounded pen strokes with small, deliberate weight variation."""
-        pts = [(round(x*scale), round(y*scale)) for x, y in points]
-        for i, (start, end) in enumerate(zip(pts, pts[1:])):
-            weight = max(1, round(widths[i] * scale))
-            draw.line([start, end], fill=255, width=weight)
-            for x, y in (start, end):
-                r = (weight - 1) / 2
-                draw.ellipse((x-r, y-r, x+r, y+r), fill=255)
-
-    # Let the stroke bow gently before rising; it is not a ruled baseline.
-    line([(33, 62.1), (48, 62.6), (65, 62.2), (85, 60.2),
-          (105, 57), (123, 53), (141, 48.4)], [1.6,2.5,3,3.2,2.65,1.4])
-    # Keep the outward flare, closer to upright than the main stroke's
-    # previous framing marks.
-    line([(42, 55.7), (43.6, 61.5), (46, 67.3)], [1.6,2.55])
-    line([(50.5, 54.8), (51.4, 61), (54, 66.9)], [2.45,1.85])
-    line([(129.4, 45.8), (127.4, 52.3), (125.6, 58.5)], [2.5,2])
-    line([(138.6, 44), (136.8, 50.6), (134.9, 56.2)], [2.2,1.7])
-
-    mask = stroke.resize(tall.size, Image.Resampling.LANCZOS)
-    color = Image.composite(Image.new("RGB", tall.size, (23, 20, 18)), tall.convert("RGB"), mask)
-    color.putalpha(tall.getchannel("A"))
-    return color
-
-
 def sticker(box, size, tape=False):
     crop = ref.crop(box)
     a = np.array(crop if tape else clean_title(crop), dtype=float)
@@ -120,8 +80,6 @@ def sticker(box, size, tape=False):
         alpha = np.where(opaque,255,0).astype("uint8")
     rgba = np.dstack((a.clip(0,255).astype("uint8"),alpha))
     image = Image.fromarray(rgba).resize(size, Image.Resampling.LANCZOS)
-    if not tape:
-        image = pen_underline(image)
     entry = len(sprites), *image.size
     r,g,b,alpha = np.asarray(image).astype("uint16").transpose(2,0,1)
     px=((r>>3)<<11|(g>>2)<<5|(b>>3)).astype("<u2")

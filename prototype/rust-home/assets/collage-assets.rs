@@ -195,7 +195,7 @@ const LABEL: &[Glyph] = &[
     (23862, 9, 16),
     (24006, 11, 16),
 ];
-const TITLE: Glyph = (0, 160, 75);
-const TAPE: Glyph = (36000, 44, 13);
+const TITLE: Glyph = (0, 160, 65);
+const TAPE: Glyph = (31200, 44, 13);
 #[allow(dead_code)] // Source for collage-type.py.
 const ICONS: &[Glyph] = &[(24182, 17, 17), (24471, 21, 12), (24723, 18, 17), (25029, 21, 17), (25386, 13, 9)];

@@ -97,16 +97,10 @@ def check_art(screen):
         for y in range(57, 86):
             r, g, b = sample(screen, x, y)
             assert not (r > 185 and g > 108 and r - b > 86), (x, y, r, g, b)
-    assert sum(max(sample(screen, x, y)) < 145 for x in range(145, 185)
-               for y in range(80, 87)) >= 25, "the black underline is missing"
-    # Both pen flicks at either end cross the stroke and sit on the paper.
-    for x, y in ((35, 62), (138, 49), (42, 56), (45, 67), (51, 55), (53, 66),
-                 (129, 46), (125, 57), (138, 45), (135, 55)):
-        assert paper_alpha(80 + x, 27 + y) >= 230
-        assert max(sample(screen, 80 + x, 27 + y)) < 76, (x, y)
-    for x in (45, 51):
-        assert paper_alpha(80 + x, 27 + 71) >= 230
-        assert min(sample(screen, 80 + x, 27 + 71)) > 160
+    assert height == 65, "the title paper should use its original height"
+    for x, y in ((44, 60), (60, 57), (83, 56), (115, 51), (126, 48)):
+        assert paper_alpha(80 + x, 27 + y) >= 220
+        assert min(sample(screen, 80 + x, 27 + y)) > 155, "the paper below Zero should be plain"
 
 
 binary = str(Path(sys.argv[1]).resolve())
@@ -185,4 +179,4 @@ with tempfile.TemporaryDirectory() as d:
             ui.send(b"b")
             _, restored = frame(ui)
             assert restored == home
-print("Title tape, underline, sticky-note label margins, both palettes, status, directional movement, damage and app return passed")
+print("Title tape, unmarked paper, sticky-note label margins, both palettes, status, directional movement, damage and app return passed")
