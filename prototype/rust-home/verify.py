@@ -891,69 +891,118 @@ def verify_wifi(rust, fixture_binary, work):
     assert not library_trace.exists() and b"GDBus-debug" not in output
 
 
+def popup_matches(frame, title):
+    glyphs, _ = collage_font()
+    x = 160 - sum(glyphs[ord(ch)-32][1] for ch in title)//2
+    return sample(frame, 82, 70) == bytes((255, 239, 189)) and paper_matches(frame, title, x, 70)
+
+
+def verify_system(rust, work):
+    work.mkdir()
+    for palette in ("dark", "light"):
+        image = work / f"{palette}-system.png"
+        config = work / "system.ini"
+        config.write_text(f"[display]\nhome_theme={palette}\n")
+        subprocess.run([rust,"--demo","system","--config",config,"--snapshot",image],check=True)
+        frame = png_rgb(image)
+        assert (sum(sample(frame,2,2)) > 600) == (palette == "light")
+        for text,x,y in (("System",33,27),("Battery",24,53),("Wi-Fi",24,85),("Uptime",24,118)):
+            assert paper_matches(frame,text,x,y), text
+        yellow=sample(frame,17,60)
+        assert yellow[0] > yellow[1]+12 and yellow[1] > yellow[2]+35
+        assert max(sample(frame,84,97)) < 74 and max(sample(frame,96,97)) > 74, "3/4 signal bars"
+        for text,y in (("78%",53),("Workshop WiFi",85),("2h 14m",118)):
+            glyphs,_ = collage_font()
+            x = 289-sum(glyphs[ord(ch)-32][1] for ch in text)
+            assert paper_matches(frame,text,x,y), text
+
+
 def verify_store(fixture_binary, work):
-    # The stock app provides rows over CZAPP. Keep this rendering regression
-    # independent of catalogue state and use the real Shell Store entry point.
+    # Exercise both protocol shapes with a long catalogue title, a details
+    # command, and a short second item. The app, not the renderer, owns focus.
     work.mkdir()
     app = work / "cardputer-zero-store"
     app.write_text("""#!/usr/bin/python3 -IB
 import os
-os.write(1, b"CZAPP 1 store 1.0-alpha")
+import socket
+link = socket.socket(fileno=0)
+link.sendall(b"CZAPP 1 store 1.0-alpha")
 focus = 0
-while packet := os.read(0, 256):
+legacy = True
+name = "W" * 32
+for packet in iter(lambda: link.recv(256), b""):
     if packet == b"K d":
         focus = 1
-    if packet.startswith(b"V ") or packet == b"K d":
-        rows = ["S 0 2", "Test catalogue", "App description", ""]
-        rows.append(f"{int(focus == 0)}Files 1.0-alpha|Available")
-        rows.append(f"{int(focus == 1)}Store 1.0-alpha|Installed")
-        os.write(1, "\\n".join(rows).encode())
+    if packet == b"K r":
+        legacy = False
+    if packet == b"K u":
+        focus = 0
+    if packet == b"K e" and not legacy:
+        rows = ["A 1", name, "Available 1.0-alpha", "Installed --",
+                "Description line", "", "", "", "", "Awaiting action", "sudo example"]
+    elif packet.startswith(b"V ") or packet.startswith(b"K "):
+        if legacy:
+            rows = ["S 0 2", "Test catalogue", "App description", "",
+                    f"{int(focus == 0)}Files 1.0-alpha|Available",
+                    f"{int(focus == 1)}Store 1.0-alpha|Installed"]
+        else:
+            rows = ["L 0 2", "Test catalogue", f"{int(focus == 0)}{name}", f"{int(focus == 1)}Short title"]
+    else:
+        continue
+    link.sendall("\\n".join(rows).encode())
 """)
     app.chmod(0o755)
+    bitmap = json.loads((HERE / "assets/bitmap.json").read_text())
     image = work / "store.png"
-    font = json.loads((HERE / "assets/bitmap.json").read_text())["font"]
     env = {"CZ_TEST_APPS_DIR": str(work), "CZ_TEST_MEMORY_IMAGE": str(image)}
-    with Pty(memory_argv(fixture_binary, True, ["--demo", "apps"]), work, pixels=True,
-             env_extra=env) as ui:
-        assert_damage(ui, 108_800)
-        ui.send(b"cc\r")
-        deadline = time.monotonic() + 2
-        while True:
-            ui.receive(max(0, deadline - time.monotonic()))
-            try:
-                first = png_rgb(image)
-            except (AssertionError, struct.error, zlib.error):
-                # The Store's initial and first app frames can arrive back-to-back.
-                continue
-            if bitmap_matches(first, "Test catalogue", 20, 23, font):
-                break
-        check_highlight(first, 33, 23)
-        ui.send(b"x")
-        ui.receive()
-        second = png_rgb(image)
-        check_highlight(second, 58, 23)
-        assert sample(second, 317, 33) == sample(second, 318, 33)
+    for palette in ("dark", "light"):
+        config = work / "store.ini"
+        config.write_text(f"[display]\nhome_theme={palette}\n")
+        with Pty(memory_argv(fixture_binary, True, ["--demo", "apps", "--config", str(config)]), work,
+                 pixels=True, env_extra=env) as ui:
+            def expect(test, key=None):
+                if key: ui.send(key)
+                deadline = time.monotonic()+3
+                while True:
+                    ui.receive(max(.01,deadline-time.monotonic()))
+                    try:
+                        frame=png_rgb(image)
+                        if test(frame): return frame
+                    except (AssertionError,struct.error,zlib.error):
+                        if time.monotonic() >= deadline: raise
+                    if time.monotonic() >= deadline: raise AssertionError("Store render did not arrive")
+            assert_damage(ui, 108_800)
+            is_ink = lambda f,x,y: max(sample(f,x,y)) < 74
+            legacy = expect(lambda f: paper_matches(f,"Files 1.0-alpha",22,63),b"cc\r")
+            assert (sum(sample(legacy,2,2)) > 600) == (palette == "light")
+            paper_highlight(legacy,61,17)
+            moved = expect(lambda f: sample(f,17,90)[1] > sample(f,17,90)[0]+25,b"x")
+            paper_highlight(moved,82,17)
+            expect(lambda f: paper_matches(f,"Short title",20,84),b"r")
+            marquee = expect(lambda f: is_ink(f,21,68) or is_ink(f,23,67),b"f")
+            animated = expect(lambda f: f[61*960:82*960] != marquee[61*960:82*960])
+            assert animated[:61*960] == marquee[:61*960] and animated[82*960:] == marquee[82*960:]
+            (work / f"{palette}-store-list.png").write_bytes(image.read_bytes())
+            detail = expect(lambda f: reader_letters(f,"sudo example",12,141,bitmap),b"\r")
+            assert paper_matches(detail,"Store",33,27)
+            assert reader_letters(detail,"Description line",12,88,bitmap)
+            (work / f"{palette}-store-details.png").write_bytes(image.read_bytes())
+            returned = expect(lambda f: sample(f,17,71)[1] > sample(f,17,71)[0]+25,b"\x1b")
+            # The long ink run can cover most of the center row; sample the lower paper edge.
+            for x in (17,160,302):
+                r,g,b = sample(returned,x,79)
+                assert g > r+22 and b > r+11
 
 
 def verify(baseline, rust, fixture_binary, work):
-    original = work / "baseline.png"
-    native = work / "candidate.png"
     config = work / "custom.ini"
     config.write_text("[display]\nforeground=cyan\nclock=12h\nbright=off\n"
                       "[navigation]\ndefault_item=files\n[labels]\napps=Applications\n")
-    rg = ["system"]
     home = work / "fixture-home"
     home.mkdir()
     (home / "docs").mkdir()
     (home / "docs" / "hello.txt").write_text("Preview\nSecond line\twith a tab\n")
     (home / "empty").touch()
-    for screen in rg:
-        for args in ([], ["--config", str(config)]):
-            env = dict(os.environ, HOME=str(home), LC_ALL="C", TZ="UTC",
-                       XDG_CONFIG_HOME=str(work), XDG_STATE_HOME=str(work))
-            subprocess.run([baseline, "--demo", screen, *args, "--snapshot", original], check=True, env=env)
-            subprocess.run([rust, "--demo", screen, *args, "--snapshot", native], check=True, env=env)
-            assert png_rgb(native) == png_rgb(original), (screen, args)
 
     for size in ((64, 21), (63, 20), (40, 14)):
         for args in (["--demo", "system"], ["--demo", "lock"]):
@@ -976,9 +1025,16 @@ def verify(baseline, rust, fixture_binary, work):
         with Pty(memory_argv(entry, entry == rust, ["--demo", "home"]), work, pixels=True) as pty:
             assert_damage(pty, 108_800)
             pty.send(b"x")
-            assert_damage(pty, 21_760 if entry == rust else 24_320)
+            def focus_damage():
+                if entry == baseline:
+                    assert_damage(pty,24_320)
+                else:
+                    report = pty.receive()
+                    # The Collage Home test asserts each sticker's exact area.
+                    assert len(report) == 8 and 0 < int.from_bytes(report,"little") < 24_320
+            focus_damage()
             pty.send(b"\x1b[A")
-            assert_damage(pty, 21_760 if entry == rust else 24_320)
+            focus_damage()
             pty.send(b"?")
             assert pty.drain() == b""
 
@@ -1027,7 +1083,7 @@ def verify(baseline, rust, fixture_binary, work):
     race.mkdir()
     target = race / "a.txt"
     target.write_text("Original")
-    with Pty([rust, "--demo", "files"], work, env_extra={"HOME": str(race)}) as pty:
+    with Pty([fixture_binary, "--demo", "files"], work, env_extra={"HOME": str(race)}) as pty:
         pty.until(b"a.txt")
         target.unlink()
         os.mkfifo(target)
@@ -1050,7 +1106,7 @@ def verify(baseline, rust, fixture_binary, work):
 
 if __name__ == "__main__":
     baseline, rust, fixture_binary = (Path(arg).resolve() for arg in sys.argv[1:])
-    with tempfile.TemporaryDirectory(dir=HERE) as scratch:
+    with tempfile.TemporaryDirectory(prefix="cz-native-ui-") as scratch:
         work = Path(scratch)
         apps_work = work / "apps"
         apps_work.mkdir()
@@ -1060,6 +1116,7 @@ if __name__ == "__main__":
         verify_home_menu(rust, home_work)
         verify_layouts(fixture_binary, work / "layouts")
         verify_store(fixture_binary, work / "store")
+        verify_system(rust, work / "system")
         files_work = work / "files"
         files_work.mkdir()
         verify_files(fixture_binary, fixture_binary, files_work)

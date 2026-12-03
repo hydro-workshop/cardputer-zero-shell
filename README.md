@@ -35,7 +35,14 @@ ui=./prototype/rust-home/build/cardputer-zero-ui-rust
 
 Use lowercase **f** for ↑, **z** for ←, **x** for ↓, and **c** for →. These mirror the matching positions in the stock V5 Fn layer. Fn plus those keys also works through the arrow sequences, as do external arrow keys. Login and shell typing use the system keymap. The letter shortcuts keep navigation usable without switching layers. Term opens from Home; Files, Term and Store are available in either Apps layout. System displays status read from Linux. The demo Apps fixture is display-only.
 
-The pixel Home screen uses the dark Collage layout, with a torn-paper title and teal focus note. The four shortcuts are unchanged. Use **Left/Right** or **Z/C** along the row and Enter to open; Up/Down and **F/X** still work. Set `home_theme = light` under `[display]` for a light backdrop with the same layout. The status visibility setting hides Wi-Fi and battery without hiding the clock. The ANSI fallback and other screens keep their existing layouts.
+**Settings → Appearance** has separate **Layout** (Collage or Retro) and
+**Palette** (Dark or Light) options. The default is dark Collage. Both Home
+layouts offer the same four shortcuts, with either arrow axis (or F/Z/X/C)
+and Enter. Retro currently covers Home; the other pixel screens use
+Collage. Choices apply without restarting or closing apps and are saved for
+next time. The status option hides Wi-Fi and battery from the shared
+Collage strip without hiding the clock. The ANSI fallback remains a
+text interface. Term keeps its full 52×15 terminal pane.
 
 By default the unlocked UI blanks after 60 seconds of inactivity. Press any key that the terminal delivers to wake to the clock and lock screen. The lock screen defaults to a separate 10-second visible period after a manual lock or wake. The wake key is discarded. Press Tab followed by Enter to resume where you left off. An intervening or reversed key press cannot unlock it. Press **L** to open the same lock screen immediately.
 

@@ -124,10 +124,10 @@ fn note_ink(p: &mut Pixel, x: usize, y: usize, (at, w, h): Glyph, center: usize,
     }
 }
 
-fn signal_bars(p: &mut Pixel, x: usize, level: u8, ink: u16, bg: u16) {
+fn signal_bars(p: &mut Pixel, x: usize, bottom: u16, level: u8, ink: u16, bg: u16) {
     let muted = blend(bg, ink, 95);
     for (index, height) in [3u16, 5, 8, 11].into_iter().enumerate() {
-        fill(p, [(x + index * 4) as u16, 16 - height, 3, height],
+        fill(p, [(x + index * 4) as u16, bottom - height, 3, height],
              if index < usize::from(level) { ink } else { muted });
     }
 }
@@ -170,7 +170,7 @@ fn status_bar(p: &mut Pixel, cfg: &crate::Config, frame: &crate::Frame<'_>, slot
             text(p, CARD_TYPE, 8, 5, &frame.clock, STATUS_LETTERS, ink);
             text(p, CARD_TYPE, date_x, 5, &short_date, STATUS_LETTERS, ink);
             let network_x = name_end - width(&network, STATUS_LETTERS);
-            signal_bars(p, network_x - 20, strength, ink, bg);
+            signal_bars(p, network_x - 20, 16, strength, ink, bg);
             text(p, CARD_TYPE, network_x, 5, &network, STATUS_LETTERS, ink);
             text(p, CARD_TYPE, battery_x, 5, battery, STATUS_LETTERS, ink);
         }
@@ -235,3 +235,7 @@ pub(super) use settings::draw as draw_settings;
 #[path = "collage-lock.rs"]
 mod lock;
 pub(super) use lock::draw as draw_lock;
+
+#[path = "collage-remaining.rs"]
+mod remaining;
+pub(super) use remaining::{hold, store, store_width, STORE_NAME_WIDTH, system, terminal};

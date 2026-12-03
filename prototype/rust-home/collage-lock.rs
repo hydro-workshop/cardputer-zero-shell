@@ -22,7 +22,7 @@ fn status(p: &mut Pixel, f: &Frame<'_>, bg: u16, ink: u16) {
     if !dirty(p, 0, zone, &format!("{network}\n{battery}\n{bars}")) { return; }
     fill(p, zone, bg);
     let x = network_end - width(&network, STATUS_LETTERS);
-    signal_bars(p, x-20, bars, ink, bg);
+    signal_bars(p, x-20, 16, bars, ink, bg);
     text(p, CARD_TYPE, x, 5, &network, STATUS_LETTERS, ink);
     text(p, CARD_TYPE, battery_x, 5, battery, STATUS_LETTERS, ink);
 }

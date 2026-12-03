@@ -1,6 +1,5 @@
 """Play synthetic trusted marker events through both Shell renderers."""
 from pathlib import Path
-import json
 import os
 import sys
 import tempfile
@@ -9,9 +8,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 RUST = ROOT / "prototype/rust-home"
 sys.path.insert(0, str(RUST))
-from verify import Pty, bitmap_matches, memory_argv, png_rgb, sample
+from verify import Pty, memory_argv, png_rgb, popup_matches, sample
 
-FONT = json.loads((RUST / "assets/bitmap.json").read_text())["font"]
 TITLE = "Hold Tab to lock"
 
 def put(directory, name, payload, mode=0o600):
@@ -50,13 +48,13 @@ def test(binary, destination, pixel):
             p.receive()
             assert time.monotonic_ns() >= start + 300_000_000
             shown = png_rgb(image)
-            assert bitmap_matches(shown, TITLE, (320 - (len(TITLE) * 6 - 1)) // 2, 75, FONT)
+            assert popup_matches(shown, TITLE)
             assert sample(shown, 16, 34) == sample(before, 16, 34)
             tick = time.monotonic() + .55
             while time.monotonic() < tick:
                 p.receive(max(.1, tick - time.monotonic() + .15))
             moved = png_rgb(image)
-            assert sample(shown, 200, 91) != sample(moved, 200, 91)
+            assert sample(shown, 187, 94) != sample(moved, 187, 94)
         else:
             p.until(TITLE.encode())
             assert time.monotonic_ns() >= start + 300_000_000
@@ -88,7 +86,7 @@ def test(binary, destination, pixel):
         if pixel:
             p.receive()
             locked = png_rgb(image)
-            assert not bitmap_matches(locked, TITLE, (320 - (len(TITLE) * 6 - 1)) // 2, 75, FONT)
+            assert not popup_matches(locked, TITLE)
         else:
             p.until(b"[ LOCKED ]")
 

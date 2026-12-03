@@ -26,7 +26,7 @@ fn center_y(y: u16, height: u16, label: &str, face: &[Glyph]) -> usize {
     usize::from(y) + (usize::from(height).saturating_sub(last+1-first))/2 - first
 }
 
-fn ink_text(p: &mut Pixel, mut x: usize, y: u16, h: u16, label: &str, face: &[Glyph], ink: u16) {
+pub(super) fn ink_text(p: &mut Pixel, mut x: usize, y: u16, h: u16, label: &str, face: &[Glyph], ink: u16) {
     let at = center_y(y, h, label, face);
     let clip = usize::from(y + h).saturating_sub(at);
     for ch in label.chars() {
@@ -36,10 +36,10 @@ fn ink_text(p: &mut Pixel, mut x: usize, y: u16, h: u16, label: &str, face: &[Gl
     }
 }
 
-struct Sheet { bg: u16, quiet: u16 }
+pub(super) struct Sheet { pub(super) bg: u16, pub(super) quiet: u16 }
 
 impl Sheet {
-    fn row(&self, p: &mut Pixel, slot: usize, y: u16, h: u16,
+    pub(super) fn row(&self, p: &mut Pixel, slot: usize, y: u16, h: u16,
            (label, value): (&str, &str), selected: bool, opens: bool) {
         let area = [X,y,END-X,h];
         if !dirty(p, slot, area, &format!("{selected}:{opens}:{label}\n{value}")) { return; }
@@ -55,7 +55,7 @@ impl Sheet {
         ink_text(p, right-dw, y, h, &detail, STATUS_LETTERS, if selected { TILE_INK } else { self.quiet });
     }
 
-    fn line(&self, p: &mut Pixel, slot: usize, y: u16, h: u16,
+    pub(super) fn line(&self, p: &mut Pixel, slot: usize, y: u16, h: u16,
             line: &str, face: &[Glyph], ink: u16) {
         let area = [X,y,END-X,h];
         if !dirty(p, slot, area, line) { return; }
@@ -78,13 +78,13 @@ impl Sheet {
         }
     }
 
-    fn footer(&self, p: &mut Pixel, notice: &str, keys: &[(&str, &str)]) {
+    pub(super) fn footer(&self, p: &mut Pixel, notice: &str, keys: &[(&str, &str)]) {
         self.mono(p, 11, BODY_END, notice);
         let hint = keys.iter().map(|(key, action)| format!("{key} {action}")).collect::<Vec<_>>().join("   ");
         self.mono(p, 12, 153, &hint);
     }
 
-    fn rail(&self, p: &mut Pixel, top: u16, h: u16, first: usize, count: usize, visible: usize) {
+    pub(super) fn rail(&self, p: &mut Pixel, top: u16, h: u16, first: usize, count: usize, visible: usize) {
         let rail = ScrollRail::new(top,h,first,count,visible);
         let edge = [316,TOP,4,BODY_END-TOP];
         if !dirty(p, 13, edge, &format!("{rail:?}")) { return; }

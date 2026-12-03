@@ -1,5 +1,4 @@
 """Exercise Alt+Tab with real stock app sessions and both Shell renderers."""
-import json
 import os
 from pathlib import Path
 import sys
@@ -11,10 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 RUST = ROOT / "prototype/rust-home"
 sys.path.insert(0, str(RUST))
 from test_pty import Screen
-from verify import Pty, bitmap_matches, memory_argv, png_rgb
+from verify import Pty, memory_argv, paper_matches, png_rgb
 
 BIN = Path(sys.argv[1]).resolve()
-FONT = json.loads((RUST / "assets/bitmap.json").read_text())["font"]
 NEXT = b"\x1b\t"
 
 def ansi_test(work):
@@ -104,18 +102,18 @@ def pixel_test(work):
     png = work / "screen.png"
     with Pty(memory_argv(BIN, True, ["--demo", "home"]), work, pixels=True,
              env_extra={"CZ_TEST_MEMORY_IMAGE": str(png)}) as ui:
-        def expect(text, x, y, scale):
+        def expect(text, x, y):
             end = time.monotonic() + 4
             while True:
                 ui.receive(max(.01, end - time.monotonic()))
                 try:
-                    if bitmap_matches(png_rgb(png), text, x, y, FONT, scale):
+                    if paper_matches(png_rgb(png), text, x, y):
                         return
                 except (OSError, ValueError, AssertionError, zlib.error):
                     pass  # The next frame may already be being written.
         ui.receive()
         ui.send(b"x\r")
-        expect("Term", 3, 3, 2)
+        expect("Term", 12, 8)
         ui.send(b"while [ ! -e output-go ]; do sleep .04; done; printf '%s' BACKGROUND\r")
         ui.send(NEXT)
         ui.receive()
@@ -123,7 +121,7 @@ def pixel_test(work):
         (work / "output-go").touch()
         assert not ui.drain(quiet=.25), "hidden PTY output drew a visible frame"
         ui.send(NEXT)
-        expect("Term", 3, 3, 2)
+        expect("Term", 12, 8)
 
 with tempfile.TemporaryDirectory() as tmp:
     ansi_test(Path(tmp) / "ansi")

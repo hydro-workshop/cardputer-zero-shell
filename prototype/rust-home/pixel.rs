@@ -9,15 +9,9 @@ pub const LIST_VISIBLE: usize = 4;
 const CONTENT_MARGIN: u16 = 2;
 const CONTENT_RIGHT: u16 = W as u16 - CONTENT_MARGIN;
 const CONTENT_WIDTH: u16 = CONTENT_RIGHT - CONTENT_MARGIN;
-const LIST_LABEL_X: u16 = 20;
-const LIST_VALUE_RIGHT: u16 = 293;
-const STORE_NAME_WIDTH: u16 = 320 - 2 * LIST_LABEL_X;
-const STORE_TOP: u16 = 32;
-const STORE_ROW: u16 = 25;
-
 pub fn store_motion(store: &Store, now: Instant) -> (u16, Option<Instant>) {
     let Some((_, name)) = store.view.active_name() else { return (0, None); };
-    store.marquee(now, Pixel::width(name, 2).saturating_sub(STORE_NAME_WIDTH))
+    store.marquee(now, collage::store_width(name).saturating_sub(collage::STORE_NAME_WIDTH))
 }
 
 pub type Rect = [u16; 4];
@@ -27,10 +21,6 @@ fn intersects([x, y, w, h]: Rect, [a, b, c, d]: Rect) -> bool {
     x < a + c && a < x + w && y < b + d && b < y + h
 }
 include!(env!("CZ_ASSETS"));
-
-fn content_row(y: u16, height: u16) -> Rect {
-    [CONTENT_MARGIN, y, CONTENT_WIDTH, height]
-}
 
 #[derive(Clone, Copy, Debug)]
 struct ScrollRail {
@@ -113,17 +103,6 @@ impl Pixel {
             x += 6 * scale;
         }
     }
-    fn terminal_text(&mut self, mut x: u16, y: u16, value: &str) {
-        for byte in value.bytes() {
-            let glyph = match byte {
-                b'a'..=b'z' => TERMINAL_LOWERCASE[usize::from(byte - b'a')],
-                32..=126 => GLYPHS[usize::from(byte - 32)],
-                _ => GLYPHS[usize::from(b'?' - 32)],
-            };
-            self.spans(x, y, glyph, 1, self.ink);
-            x += 6;
-        }
-    }
     fn center(&mut self, y: u16, value: &str, color: u16, scale: u16) {
         self.text(320_u16.saturating_sub(Self::width(value, scale)) / 2, y, value, color, scale);
     }
@@ -139,20 +118,6 @@ impl Pixel {
         }
         paint(self);
         self.clip = FULL;
-    }
-    fn footer(&mut self, keys: &[(&str, &str)], notice: &str) {
-        self.zone(41, [2, 152, 316, 16], &format!("{keys:?}\n{notice}"), |p| {
-            p.rect(2, 152, 316, 1, p.quiet);
-            if !notice.is_empty() { p.text(3, 158, notice, p.ink, 1); return; }
-            let mut x = 3;
-            for &(key, action) in keys {
-                let width = Self::width(key, 1) + 4;
-                p.rect(x, 156, width, 11, p.accent);
-                p.text(x + 2, 158, key, p.bg, 1);
-                p.text(x + width + 4, 158, action, p.ink, 1);
-                x += width + Self::width(action, 1) + 13;
-            }
-        });
     }
     fn retro_home(&mut self, cfg: &Config, frame: &Frame<'_>) {
         let menu = if cfg.visible { 190 } else { CONTENT_WIDTH };
@@ -189,158 +154,16 @@ impl Pixel {
             });
         }
     }
-    fn right(&mut self, edge: u16, y: u16, text: &str, color: u16, scale: u16) {
-        self.text(edge.saturating_sub(Self::width(text, scale)), y, text, color, scale);
-    }
-    fn header(&mut self, title: &str, mode: &str) {
-        self.zone(40, content_row(2, 19), &format!("{title}\n{mode}"), |p| {
-            p.text(3, 3, title, p.ink, 2);
-            if !mode.is_empty() {
-                let width = Self::width(mode, 1) + 8;
-                p.rect(CONTENT_RIGHT - width, 4, width, 12, p.accent);
-                p.right(314, 6, mode, p.bg, 1);
-            }
-            p.rect(2, 20, 316, 1, p.quiet);
-        });
-    }
     fn selection(&mut self, [x, y, width, height]: Rect, selected: bool) -> u16 {
         if selected {
             self.rect(x, y, width, height, self.accent);
             self.bg
         } else { self.ink }
     }
-    fn menu_row(&mut self, slot: usize, bounds: Rect, selected: bool, content: &str,
-                rail: Option<ScrollRail>, paint: impl FnOnce(&mut Self, u16)) {
-        self.zone(slot, bounds, &format!("{selected}\n{content}\n{rail:?}"), |p| {
-            let [x, y, width, height] = bounds;
-            let color = p.selection([x, y + 1, width, height - 2], selected);
-            paint(p, color);
-            // Repaint the overlapping rail whenever this row is redrawn.
-            if let Some(rail) = rail { p.paint_scroll_rail(rail); }
-        });
-    }
-    fn list_row(&mut self, slot: usize, y: u16, height: u16, (label, value): (&str, &str),
-                selected: bool, rail: Option<ScrollRail>) {
-        self.menu_row(slot, content_row(y, height), selected, &format!("{label}\n{value}"), rail, |p, color| {
-            // Keep the existing text columns when the background extends to the right edge.
-            let room = LIST_VALUE_RIGHT - LIST_LABEL_X;
-            let gap = if value.is_empty() { 0 } else { 12 };
-            let label_width = Self::width(label, 2);
-            let value_scale = if label_width + gap + Self::width(value, 2) <= room { 2 } else { 1 };
-            let label_scale = if label_width + gap + Self::width(value, value_scale) <= room { 2 } else { 1 };
-            let text_y = |scale| y + (height - 7 * scale) / 2;
-            p.text(LIST_LABEL_X, text_y(label_scale), label, color, label_scale);
-            p.right(LIST_VALUE_RIGHT, text_y(value_scale), value, color, value_scale);
-        });
-    }
     fn selection_tint(&self) -> u16 {
         let bg = rgb888(self.bg);
         let accent = rgb888(self.accent);
         rgb565(std::array::from_fn(|i| ((u16::from(bg[i]) * 5 + u16::from(accent[i])) / 6) as u8))
-    }
-    fn paint_scroll_rail(&mut self, rail: ScrollRail) {
-        self.rect(310, rail.top, 2, rail.height, self.selection_tint());
-        self.rect(310, rail.thumb_top, 2, rail.thumb_height, self.quiet);
-    }
-    fn store_name(&mut self, y: u16, name: &str, offset: u16, color: u16) {
-        let clip = self.clip;
-        self.clip = [LIST_LABEL_X, y, STORE_NAME_WIDTH, 14];
-        self.text(LIST_LABEL_X - offset % 12, y, &name[usize::from(offset / 12)..], color, 2);
-        self.clip = clip;
-    }
-
-    fn store_details(&mut self, detail: &crate::store::Details, offset: u16) {
-        self.header("Store", "Details");
-        self.zone(0, [2, 27, 316, 20], &format!("{offset}\n{}", detail.name), |p| {
-            p.store_name(30, &detail.name, offset, p.ink);
-        });
-        for (i, version) in detail.versions.iter().enumerate() {
-            let y = 52 + i as u16 * 10;
-            self.zone(1 + i, [2, y, 316, 9], version, |p| p.text(LIST_LABEL_X, y, version, p.ink, 1));
-        }
-        for (i, line) in detail.description.iter().enumerate() {
-            let y = 79 + i as u16 * 9;
-            self.zone(3 + i, [2, y, 316, 9], line, |p| p.text(LIST_LABEL_X, y, line, p.quiet, 1));
-        }
-        for (i, line) in [&detail.notice, &detail.command].into_iter().enumerate() {
-            let y = 131 + i as u16 * 10;
-            self.zone(8 + i, [2, y, 316, 9], line, |p| p.text(LIST_LABEL_X, y, line, p.ink, 1));
-        }
-        let mut keys = vec![("R", "Refresh"), ("Esc", "Back")];
-        if let Some(action) = detail.action { keys.insert(0, ("Enter", action)); }
-        self.footer(&keys, "");
-    }
-
-    fn store(&mut self, cfg: &Config, f: &Frame<'_>) {
-        let view = &f.state.store.as_ref().unwrap().view;
-        if let Some(detail) = &view.details {
-            self.store_details(detail, f.store_offset);
-            return;
-        }
-        self.header("Store", "");
-        self.zone(11, [2, 22, 316, 10], &view.heading, |p| p.text(LIST_LABEL_X, 23, &view.heading, p.quiet, 1));
-        let rail = ScrollRail::new(STORE_TOP, STORE_ROW * LIST_VISIBLE as u16, view.first, view.count, LIST_VISIBLE);
-        for slot in 0..LIST_VISIBLE {
-            let (label, status, selected) = view.rows.get(slot)
-                .map_or(("", "", false), |row| (row.label.as_str(), row.status.as_str(), row.selected));
-            let y = STORE_TOP + slot as u16 * STORE_ROW;
-            if view.catalogue {
-                let offset = if selected { f.store_offset } else { 0 };
-                self.menu_row(slot, content_row(y, STORE_ROW), selected, &format!("{offset}\n{label}"),
-                              rail, |p, color| p.store_name(y + (STORE_ROW - 14) / 2, label, offset, color));
-            } else {
-                self.list_row(slot, y, STORE_ROW, (label, status), selected, rail);
-            }
-        }
-        if !view.catalogue {
-            for (i, detail) in view.detail.iter().enumerate() {
-                let y = 133 + i as u16 * 9;
-                self.zone(12 + i, [2, y, 316, 9], detail, |p| p.text(3, y, detail, p.quiet, 1));
-            }
-        }
-        let enter = if view.catalogue { "Details" } else { "Get" };
-        let exit = crate::app_exit_keys(cfg, f.escape_hold);
-        self.footer(&[(&cfg.movement(), "Move"), ("Enter", enter), ("R", "Refresh"), (&exit.0, exit.1)], "");
-    }
-
-    fn terminal(&mut self, f: &Frame<'_>) {
-        let pane = &f.state.terminal.as_ref().unwrap().view;
-        self.header(crate::TERM_LABEL, if pane.offset > 0 { "History" } else { "" });
-        for row in 0..15 {
-            let y = 25 + row as u16 * 8;
-            let empty = if row == 0 { pane.message } else { "" };
-            let text = pane.lines.get(row).map_or(empty, String::as_str);
-            let cursor = pane.cursor.filter(|&(at, col)| at == row && col < 52).map(|(_, col)| col);
-            self.zone(row, [3, y, 313, 8], &format!("{cursor:?}:{text}"), |p| {
-                p.terminal_text(3, y, &text[..text.len().min(52)]);
-                if let Some(col) = cursor { p.rect(3 + 6 * col as u16, y + 7, 5, 1, p.accent); }
-            });
-        }
-        self.footer(&[(if f.escape_hold { "Hold Esc" } else { "Ctrl-]" }, "Exit"), ("Ctrl-^", "Lock"), ("Alt+Tab", "Switch")], "");
-    }
-    fn system(&mut self, cfg: &Config, f: &Frame<'_>) {
-        self.header(&cfg.labels[2], "");
-        let value = &f.status.battery;
-        self.zone(0, [3, 30, 150, 45], value, |p| {
-            p.text(3, 30, "Battery", p.quiet, 1);
-            p.text(3, 42, value, p.ink, 2);
-            if let Some(capacity) = value.split_once('%').and_then(|(n, _)| n.parse::<u16>().ok()) {
-                let count = ((capacity * 5 + 50) / 100).max(u16::from(capacity > 0));
-                let segment = (150 - 8) / 5;
-                p.rect(3, 62, 5 * segment + 2, 11, p.quiet);
-                p.rect(5 + 5 * segment, 65, 3, 5, p.quiet);
-                p.rect(4, 63, 5 * segment, 9, p.bg);
-                for index in 0..count { p.rect(5 + index * segment, 64, segment - 2, 7, p.accent); }
-            }
-        });
-        for (id, y, name, value) in [(1, 85, "Wi-Fi", f.status.wifi), (2, 116, "Uptime", &*f.status.uptime)] {
-            self.zone(id, [2, y, 316, 29], value, |p| {
-                p.rect(2, y, 316, 1, p.quiet);
-                p.text(3, y + 7, name, p.quiet, 1);
-                p.right(317, y + 7, value, p.ink, 2);
-            });
-        }
-        self.footer(&[("Esc", "Back")], "");
     }
     fn hold_popup(&mut self, kind: crate::gesture::Hold, remaining: u8) {
         let [x, y, width, height] = HOLD_POPUP;
@@ -363,7 +186,8 @@ impl Pixel {
                 | (u8::from(cfg.home_light) << 1) | (u8::from(cfg.visible) << 2),
             Screen::Store => {
                 let view = &frame.state.store.as_ref().unwrap().view;
-                if view.details.is_some() { 2 } else { u8::from(view.catalogue) }
+                (if view.details.is_some() { 2 } else { u8::from(view.catalogue) })
+                    | (u8::from(cfg.home_light) << 2) | (u8::from(cfg.visible) << 3)
             },
             Screen::Settings => frame.state.settings_section.map_or(0, |section| section as u8 + 1)
                 | (u8::from(cfg.home_light) << 2) | (u8::from(cfg.visible) << 3),
@@ -374,7 +198,8 @@ impl Pixel {
                 Some(crate::wifi::Layout::Menu { lead }) => 3 + (lead as u8) * 4,
                 _ => 0,
             }) | (u8::from(cfg.home_light) << 6) | (u8::from(cfg.visible) << 7),
-            Screen::Updates => u8::from(cfg.home_light) | (u8::from(cfg.visible) << 1),
+            Screen::Updates | Screen::System => u8::from(cfg.home_light) | (u8::from(cfg.visible) << 1),
+            Screen::Terminal => u8::from(cfg.home_light),
             _ => 0,
         };
         let layout = cfg.layout.for_screen(screen);
@@ -393,8 +218,7 @@ impl Pixel {
             }
         }
         if self.full {
-            if layout == Layout::Retro || !matches!(frame.screen, Screen::Home | Screen::Apps | Screen::Files | Screen::Settings
-                         | Screen::Wifi | Screen::Updates | Screen::Timezone | Screen::Lock(_)) {
+            if layout == Layout::Retro || frame.screen == Screen::Sleep {
                 self.rect(0, 0, 320, 170, if frame.screen == Screen::Sleep { 0 } else { self.bg });
             }
             self.damage.push(FULL);
@@ -404,9 +228,9 @@ impl Pixel {
             Screen::Home => collage::draw(self, cfg, frame),
             Screen::Apps => collage::draw_apps(self, cfg, frame),
             Screen::Files => collage::draw_files(self, cfg, frame),
-            Screen::Terminal => self.terminal(frame),
-            Screen::Store => self.store(cfg, frame),
-            Screen::System => self.system(cfg, frame),
+            Screen::Terminal => collage::terminal(self, cfg, frame),
+            Screen::Store => collage::store(self, cfg, frame),
+            Screen::System => collage::system(self, cfg, frame),
             Screen::Settings | Screen::Wifi | Screen::Updates | Screen::Timezone =>
                 collage::draw_settings(self, cfg, frame),
             Screen::Lock(armed) => collage::draw_lock(self, cfg, frame, armed),
@@ -415,11 +239,20 @@ impl Pixel {
         if let Some((kind, remaining)) = frame.hold_popup {
             if self.full || self.hold_overlay != Some((kind, remaining))
                 || self.damage.iter().any(|r| intersects(*r, HOLD_POPUP)) {
-                self.hold_popup(kind, remaining);
+                if layout == Layout::Retro {
+                    self.hold_popup(kind, remaining);
+                } else {
+                    self.flush();
+                    collage::hold(self, kind, remaining);
+                }
                 if !self.full { self.damage.push(HOLD_POPUP); }
             }
         }
         self.hold_overlay = frame.hold_popup;
+        self.flush();
+    }
+
+    fn flush(&mut self) {
         if !self.batch.is_empty() {
             // Every nonempty rectangle is clipped within this 320×170 u16 surface.
             unsafe { cz_rects(self.data.as_mut_ptr(), self.batch.as_ptr(), self.batch.len()); }

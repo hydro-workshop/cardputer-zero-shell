@@ -15,11 +15,11 @@ with archived Python at **b4a1ac8**.
 | Home split, live status, glyphs, key mappings | RGB pixels compared in two configurations, ANSI at 64×21, 63×20 and 40×14, and the live Home cadence in the software A/B. |
 | Apps grid and list | PTY navigation, view toggle and restart. Grid/list interaction compared in the pixel fixture. |
 | Files | PTY navigation, controls, special entries, empty states and return to launcher. Pixel comparison for directories and preview. Regular files are pinned and checked before reading. |
-| System | Battery, Wi-Fi and uptime layouts compared on ANSI and pixels. |
+| System | Battery percentage, Wi-Fi strength and name, and uptime checked in both Collage palettes; ANSI compared to the baseline. |
 | Settings | Both renderers, theme switching, restart using existing XDG state files, and explicit-config overrides. |
 | Wi-Fi | ANSI and pixel entry-point fixtures cover joining, disconnecting and managing saved profiles. Private D-Bus coverage checks profile identity and stale selections. |
 | Lock and sleep | PTY blanking, wake-key consumption, Tab then Enter, wrong keys and restoring the previous page. Pixel comparison for visible lock and return. |
-| Built-in Tab hold | Inotify with a trusted disposable marker in a managed fixture. The release uses the fixed root-owned directory. Physical keyboard service remains a handheld check. |
+| Tab/Esc holds | The Collage overlays and ANSI fallback are exercised with trusted disposable markers. The release still uses the root-owned keyboard helper. |
 | Managed sign-out and login | Existing profile exercised in a disposable tty fixture including confirmation, timeout and status 75. Standalone sessions use the privacy lock. Production profile and getty are unchanged. Actual PAM and enrollment were not run. |
 | Renderer fallback | Release entry falls back to ANSI on PTY. Native tests cover ABI, exact panel matching and framebuffer mode validation. Live DRM/fbdev handoff remains a handheld check. |
 | CLI and recovery | Actual entry snapshots, fixture options, terminal restoration and no Quit hotkey. The unchanged stock profile preserves status 75. |
@@ -34,7 +34,10 @@ Existing preferences stay in the same XDG state directory. The new `layout`
 and `palette` files are written atomically alongside them. For unsaved
 preferences the defaults are Collage and Dark; `[display] layout` and the
 existing `home_theme` key set the initial choices. Configured timeouts
-still take precedence.
+still take precedence. Collage covers every visible pixel screen, including
+System, the Store catalogue and details, general notices and keyboard hold
+popups. Term uses matching chrome around a dedicated monospace 52×15 pane;
+the ANSI rescue renderer, stock login and fully blank sleep are unchanged.
 
 ## Reproduce tests and software timings
 

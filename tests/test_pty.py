@@ -200,15 +200,16 @@ def test_home():
             p.send(b"\x1b")
             p.expect("System", selected=True)
             p.send(b"x\r")
-            p.expect("Home / lock status")
+            p.expect("Wi-Fi", selected=True)
             p.expect("Esc Back")
             assert p.screen.rows[0][0][0] == ">"
-            p.expect("Apps view", selected=True)
+            p.send(b"x\r")
+            p.expect("Layout", selected=True)
             assert any(row[-3] == ("]", True) and not row[0][1] and not row[-1][1]
                        for row in p.screen.rows)
-            p.send(b"xx\r")
+            p.send(b"xxxx\r")
             p.expect("Off")
-            p.send(b"b")
+            p.send(b"bb")
             p.expect("Settings", selected=True)
             assert "78%" not in p.screen.text()
             p.send(b"l")
@@ -323,9 +324,9 @@ def test_themes():
             with terminal(columns, lines, term=term, config_home=root, state_home=root) as p:
                 p.expect("Appearance")
                 p.send(b"x\r")
-                p.expect("Theme")
+                p.expect("Retro accent")
                 p.expect("Default")
-                p.send(b"c")
+                p.send(b"xxc")
                 p.expect("Amber")
                 assert b"\x1b[0;33;40;1m" in p.output
                 p.stop()
@@ -335,7 +336,7 @@ def test_themes():
                 p.send(b"x\r")
                 p.expect("Amber")
                 assert b"\x1b[0;33;40;1m" in p.output
-                p.send(b"z")
+                p.send(b"xxz")
                 p.expect("Default")
                 assert b"\x1b[0;32;40;1m" in p.output
                 p.stop()
@@ -400,7 +401,7 @@ def test_managed_restart():
         with terminal(63, 20, **options) as p:
             p.expect("Fixture Setup")
             assert b"using ANSI" in p.output  # The PTY has no Cardputer DRM device.
-            p.send(b"x\r" + b"cx" * 3 + b"c")
+            p.send(b"x\rxx" + b"cx" * 3 + b"c")
             p.expect("List")
             p.expect("Amber")
             p.send(b"bx\rc")

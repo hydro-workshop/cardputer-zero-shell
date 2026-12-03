@@ -1,5 +1,4 @@
 """Exercise Evdev hold timing and the supported Shell app exit paths."""
-import json
 from pathlib import Path
 import runpy
 import sys
@@ -13,9 +12,8 @@ RUST = ROOT / "prototype/rust-home"
 sys.path.insert(0, str(RUST))
 from test_pty import Screen
 from test_tab_popup import put
-from verify import Pty, bitmap_matches, memory_argv, png_rgb
+from verify import Pty, memory_argv, png_rgb, popup_matches
 
-FONT = json.loads((RUST / "assets/bitmap.json").read_text())["font"]
 TITLE = "Hold Esc to exit"
 THREE = 3_000_000_000
 
@@ -103,7 +101,7 @@ def test(binary, work, pixel, kind):
                         if attempt == 29:
                             raise
                         time.sleep(.01)
-                return bitmap_matches(frame, TITLE, (320 - (len(TITLE) * 6 - 1)) // 2, 75, FONT)
+                return popup_matches(frame, TITLE)
             return TITLE in ansi.text()
 
         def await_state(check):
