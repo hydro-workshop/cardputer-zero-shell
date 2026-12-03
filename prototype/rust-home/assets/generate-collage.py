@@ -68,10 +68,11 @@ def pen_underline(paper):
     # below it so the ink, including the crossed ends, stays on the sheet.
     width, height = paper.size
     seam = 52
-    tall = Image.new("RGBA", (width, height + 5))
+    extra_paper = 10
+    tall = Image.new("RGBA", (width, height + extra_paper))
     tall.paste(paper.crop((0, 0, width, seam)), (0, 0))
     tail = paper.crop((0, seam, width, height))
-    tall.paste(tail.resize((width, height + 5 - seam), Image.Resampling.BICUBIC), (0, seam))
+    tall.paste(tail.resize((width, height + extra_paper - seam), Image.Resampling.BICUBIC), (0, seam))
     scale = 5
     stroke = Image.new("L", (width*scale, tall.height*scale))
     draw = ImageDraw.Draw(stroke)
@@ -86,13 +87,15 @@ def pen_underline(paper):
                 r = (weight - 1) / 2
                 draw.ellipse((x-r, y-r, x+r, y+r), fill=255)
 
-    line([(33, 62.6), (48, 61.7), (66, 60.3), (86, 57.7),
-          (105, 54.5), (123, 51.3), (141, 48.3)], [1.6,2.5,3,3.2,2.65,1.4])
-    # As they rise, the left pair leans left and the right pair leans right.
-    line([(39.6, 54.5), (43, 60.1), (47.2, 66.4)], [1.6,2.55])
-    line([(47.5, 53.4), (51, 59.4), (54.2, 65.2)], [2.45,1.85])
-    line([(130.6, 44.4), (126.8, 50.6), (122.9, 57.7)], [2.5,2])
-    line([(139.2, 43.1), (135.0, 49.6), (130.3, 55.7)], [2.2,1.7])
+    # Let the stroke bow gently before rising; it is not a ruled baseline.
+    line([(33, 62.1), (48, 62.6), (65, 62.2), (85, 60.2),
+          (105, 57), (123, 53), (141, 48.4)], [1.6,2.5,3,3.2,2.65,1.4])
+    # Keep the outward flare, closer to upright than the main stroke's
+    # previous framing marks.
+    line([(42, 55.7), (43.6, 61.5), (46, 67.3)], [1.6,2.55])
+    line([(50.5, 54.8), (51.4, 61), (54, 66.9)], [2.45,1.85])
+    line([(129.4, 45.8), (127.4, 52.3), (125.6, 58.5)], [2.5,2])
+    line([(138.6, 44), (136.8, 50.6), (134.9, 56.2)], [2.2,1.7])
 
     mask = stroke.resize(tall.size, Image.Resampling.LANCZOS)
     color = Image.composite(Image.new("RGB", tall.size, (23, 20, 18)), tall.convert("RGB"), mask)
