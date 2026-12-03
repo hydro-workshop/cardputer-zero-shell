@@ -231,3 +231,7 @@ pub(super) use files::draw as draw_files;
 #[path = "collage-settings.rs"]
 mod settings;
 pub(super) use settings::draw as draw_settings;
+
+#[path = "collage-lock.rs"]
+mod lock;
+pub(super) use lock::draw as draw_lock;

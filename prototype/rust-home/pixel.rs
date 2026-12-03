@@ -307,20 +307,6 @@ impl Pixel {
         }
         self.footer(&[("Esc", "Back")], "");
     }
-    fn lock(&mut self, cfg: &Config, f: &Frame<'_>, armed: bool) {
-        self.header("Locked", "");
-        if cfg.visible {
-            let value = format!("BAT {}  WI-FI {}", f.status.battery, f.status.wifi);
-            self.zone(0, [128, 3, 190, 15], &value, |p| p.right(317, 7, &value, p.quiet, 1));
-        }
-        self.zone(1, [2, 37, 316, 60], &f.lock_clock, |p| p.center(39, &f.lock_clock, p.accent, 8));
-        self.zone(2, [2, 106, 316, 17], &f.lock_date, |p| p.center(106, &f.lock_date, p.ink, 1));
-        let caption = f.state.caption();
-        self.zone(3, [2, 132, 316, 12], caption, |p| p.center(132, caption, p.quiet, 1));
-        let keys: &[(&str, &str)] = if f.state.confirm { &[("Enter", "Sign out"), ("Esc", "Cancel")] }
-            else if armed { &[("Enter", "Resume")] } else { &[("Tab", "then Enter")] };
-        self.footer(keys, "");
-    }
     fn hold_popup(&mut self, kind: crate::gesture::Hold, remaining: u8) {
         let [x, y, width, height] = HOLD_POPUP;
         self.rect(x, y, width, height, self.quiet);
@@ -336,7 +322,7 @@ impl Pixel {
         let screen = if matches!(frame.screen, Screen::Lock(_)) { Screen::Lock(false) } else { frame.screen };
         let option = match screen {
             Screen::Home => u8::from(cfg.visible) | (u8::from(cfg.home_light) << 1),
-            Screen::Lock(_) => u8::from(cfg.visible),
+            Screen::Lock(_) => u8::from(cfg.visible) | (u8::from(cfg.home_light) << 1),
             Screen::Apps => u8::from(cfg.grid) | (u8::from(cfg.home_light) << 1) | (u8::from(cfg.visible) << 2),
             Screen::Files => u8::from(frame.files.as_ref().unwrap().body.preview())
                 | (u8::from(cfg.home_light) << 1) | (u8::from(cfg.visible) << 2),
@@ -363,7 +349,7 @@ impl Pixel {
         if self.full { self.palette(cfg); }
         if self.full {
             if !matches!(frame.screen, Screen::Home | Screen::Apps | Screen::Files | Screen::Settings
-                         | Screen::Wifi | Screen::Updates | Screen::Timezone) {
+                         | Screen::Wifi | Screen::Updates | Screen::Timezone | Screen::Lock(_)) {
                 self.rect(0, 0, 320, 170, if frame.screen == Screen::Sleep { 0 } else { self.bg });
             }
             self.damage.push(FULL);
@@ -377,7 +363,7 @@ impl Pixel {
             Screen::System => self.system(cfg, frame),
             Screen::Settings | Screen::Wifi | Screen::Updates | Screen::Timezone =>
                 collage::draw_settings(self, cfg, frame),
-            Screen::Lock(armed) => self.lock(cfg, frame, armed),
+            Screen::Lock(armed) => collage::draw_lock(self, cfg, frame, armed),
             Screen::Sleep => {}
         }
         if let Some((kind, remaining)) = frame.hold_popup {

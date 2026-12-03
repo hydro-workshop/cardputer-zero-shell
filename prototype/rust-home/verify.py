@@ -166,9 +166,9 @@ def files_name_y(label, slot):
     return top + (19 - (max(rows) - min(rows) + 1)) // 2 - min(rows)
 
 
-def collage_letters(frame, label, x, y, face="CARD_LABELS", light_ink=False):
+def collage_letters(frame, label, x, y, face="CARD_LABELS", light_ink=False, *, quiet=False):
     glyphs, masks = collage_font(face)
-    cutoff = 150 if face == "STATUS_LETTERS" else 74
+    cutoff = 150 if face == "STATUS_LETTERS" or quiet else 74
     for char in label:
         start, w, h = glyphs[ord(char) - 32]
         for row in range(h):
@@ -555,8 +555,8 @@ def verify_files(rust, fixture_binary, work):
         ui.until(b"[GRID]")
 
 
-def paper_matches(frame, label, x, top, face="CARD_LABELS"):
-    return any(collage_letters(frame, label, x, y, face) for y in range(top - 7, top + 8))
+def paper_matches(frame, label, x, top, face="CARD_LABELS", *, quiet=False):
+    return any(collage_letters(frame, label, x, y, face, quiet=quiet) for y in range(top - 7, top + 8))
 
 
 def paper_highlight(frame, top, height):
@@ -565,6 +565,96 @@ def paper_highlight(frame, top, height):
         r, g, b = sample(frame, x, y)
         return g > r + 22 and b > r + 11
     assert teal(17) and teal(302) and sum(map(teal, range(17, 303))) >= 195, y
+
+
+def lock_clock_matches(frame, clock, suffix=""):
+    from ast import literal_eval
+    glyphs = literal_eval(re.search(r"const DIGITS: [^=]*= &(\[.*?\]);",
+                                  (HERE / "assets/collage-clock.rs").read_text(), re.S)[1])
+    bits = (HERE / "assets/collage-clock.bin").read_bytes()
+    shapes = [glyphs["0123456789:".index(ch)] for ch in clock]
+    letters, _ = collage_font()
+    extra = 7 + sum(letters[ord(ch)-32][1] for ch in suffix) if suffix else 0
+    x = (320 - sum(w for _, w, _ in shapes) - extra) // 2
+    for at, width, height in shapes:
+        y = 49 + (54 - height)//2
+        for row in range(height):
+            for col in range(width):
+                if bits[at + row*width + col] >= 235 and max(sample(frame,x+col,y+row)) >= 74:
+                    return False
+        x += width
+    return not suffix or collage_letters(frame, suffix, x+7, 79, quiet=True)
+
+
+def verify_lock(fixture_binary, work):
+    image = work / "lock-live.png"
+    config = work / "lock.ini"
+    env = {"CZ_TEST_MEMORY_IMAGE": str(image)}
+
+    def start(demo=True):
+        args = ["--config", str(config)]
+        if demo: args += ["--demo", "home"]
+        return Pty(memory_argv(fixture_binary, True, args),
+                   work, pixels=True, managed=not demo, env_extra=env)
+
+    def shots(ui, keys=None):
+        if keys is not None: ui.send(keys)
+        report = ui.receive()
+        assert len(report) == 8
+        return png_rgb(image), int.from_bytes(report, "little")
+
+    def label(frame, value, y, face="CARD_LABELS", *, quiet=False):
+        glyphs, _ = collage_font(face)
+        x = (320 - sum(glyphs[ord(ch)-32][1] for ch in value))//2
+        assert paper_matches(frame, value, x, y, face, quiet=quiet), value
+
+    for theme, clock in (("dark", "24h"), ("light", "12h")):
+        config.write_text(f"[display]\nhome_theme={theme}\nclock={clock}\nlock_timeout_seconds=0\n")
+        with start() as ui:
+            home, _ = shots(ui)
+            locked, _ = shots(ui, b"l")
+            assert paper_matches(locked, "Locked", 34, 33)
+            assert lock_clock_matches(locked, "02:15", "AM" if clock == "12h" else "")
+            label(locked, "Tue  21 Jan 2025", 103, quiet=True)
+            assert sample(locked, 160, 123)[1] > sample(locked, 160, 123)[0] + 25
+            label(locked, "Tab  then  Enter", 126)
+            (work / f"{theme}-lock.png").write_bytes(image.read_bytes())
+            ui.send(b"\r")
+            assert not ui.drain()
+            armed, damage = shots(ui, b"\t")
+            assert damage == 228*24*2
+            label(armed, "Enter  to unlock", 126)
+            assert locked[:120*960] == armed[:120*960]
+            (work / f"{theme}-armed.png").write_bytes(image.read_bytes())
+            assert shots(ui, b"\r")[0] == home
+
+    config.write_text("[display]\nlock_timeout_seconds=0\n[status]\nvisible=no\n")
+    with start(demo=False) as ui:
+        shots(ui)
+        locked, _ = shots(ui, b"l")
+        label(locked, "Shift+S  Sign out", 147, "STATUS_LETTERS")
+        confirm, _ = shots(ui, b"S")
+        label(confirm, "Sign out of this session?", 147, "STATUS_LETTERS")
+        label(confirm, "Enter  Sign out   /   Esc  Cancel", 126)
+        (work / "managed-signout.png").write_bytes(image.read_bytes())
+        assert shots(ui, b"\x1b")[0] == locked
+        shots(ui, b"S")
+        ui.send(b"\r")
+        ui.expected_exit = 75
+        assert ui.process.wait(timeout=3) == 75
+
+    config.write_text("[display]\nlock_timeout_seconds=1\n[status]\nvisible=no\n")
+    with start() as ui:
+        home, _ = shots(ui)
+        locked, _ = shots(ui, b"l")
+        assert len(set(locked[:21*960][::3])) == 1, "status off must hide Lock status"
+        blank, _ = shots(ui)
+        assert not any(blank)
+        assert shots(ui, b"\t")[0] == locked, "wake must consume the Tab key"
+        ui.send(b"\r")
+        assert not ui.drain()
+        shots(ui, b"\t")
+        assert shots(ui, b"\r")[0] == home
 
 
 def verify_settings(rust, fixture_binary, work):
@@ -618,7 +708,7 @@ def verify_settings(rust, fixture_binary, work):
         assert capture(ui, b"\x1b")[22*320*3:] == snapshots["home"][22*320*3:]
 
     config = work / "settings.ini"
-    config.write_text("[navigation]\nstart_screen=settings\n[session]\nsignout_seconds=3599\n")
+    config.write_text("[navigation]\nstart_screen=settings\n[status]\nvisible=no\n[session]\nsignout_seconds=3599\n")
     with Pty(memory_argv(fixture_binary, True, ["--config", str(config)]), work,
              pixels=True, managed=True, env_extra=env) as ui:
         capture(ui)
@@ -806,7 +896,7 @@ def verify(baseline, rust, fixture_binary, work):
     config = work / "custom.ini"
     config.write_text("[display]\nforeground=cyan\nclock=12h\nbright=off\n"
                       "[navigation]\ndefault_item=files\n[labels]\napps=Applications\n")
-    rg = ["system", "lock"]
+    rg = ["system"]
     home = work / "fixture-home"
     home.mkdir()
     (home / "docs").mkdir()
@@ -847,8 +937,7 @@ def verify(baseline, rust, fixture_binary, work):
             pty.send(b"?")
             assert pty.drain() == b""
 
-    # Keep historical parity on unchanged screens, including when reached
-    # through the updated Apps screen.
+    # Verify the Settings entry after unlocking back into Apps and returning Home.
     unchanged = (None, b"\r", b"v", b"\r", b"c", b"c", b"l", b"\t", b"\r", b"z", b"z", b"b", b"b", b"f")
     settings = (b"\r", b"xxxx", b"c")
 
@@ -864,11 +953,7 @@ def verify(baseline, rust, fixture_binary, work):
                 assert len(report) == 8, report
                 images.append((report, png_rgb(frame)))
         return images
-    before = transitions(baseline, False, unchanged)
     after = transitions(fixture_binary, True, unchanged + settings)
-    for index, (left, right) in enumerate(zip(before, after[:len(unchanged)], strict=True)):
-        if index in (6, 7):  # Unchanged Lock frames.
-            assert left == right, f"pixel or damage mismatch after transition {index}"
     for i in range(len(unchanged), len(after)):
         assert after[i - 1][1] != after[i][1], f"Settings failed to redraw after transition {i}"
 
@@ -935,8 +1020,11 @@ if __name__ == "__main__":
         settings_work = work / "settings"
         settings_work.mkdir()
         verify_settings(rust, fixture_binary, settings_work)
+        lock_work = work / "lock"
+        lock_work.mkdir()
+        verify_lock(fixture_binary, lock_work)
         wifi_work = work / "wifi"
         wifi_work.mkdir()
         verify_wifi(rust, fixture_binary, wifi_work)
         verify(baseline, rust, fixture_binary, work)
-    print("Apps and Files navigation, Settings scrolling, Wi-Fi fixtures and isolation, pixel and ANSI parity on unchanged screens, fallback and preference round-trip passed")
+    print("Apps and Files navigation, grouped Settings, Lock gestures, Wi-Fi fixtures and isolation, pixel and ANSI parity on unchanged screens, fallback and preference round-trip passed")

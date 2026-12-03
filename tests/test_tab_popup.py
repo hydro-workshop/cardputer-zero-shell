@@ -25,7 +25,7 @@ def test(binary, destination, pixel):
     marker.mkdir()
     image = destination / "current.png"
     cfg = destination / "settings.ini"
-    cfg.write_text("[display]\ntimeout_seconds=0\n[navigation]\nstart_screen=settings\n")
+    cfg.write_text("[display]\ntimeout_seconds=0\n[status]\nvisible=no\n[navigation]\nstart_screen=settings\n")
     args = ["--config", str(cfg)]
     argv = memory_argv(binary, True, args) if pixel else [str(binary), *args, "--renderer", "ansi"]
     with Pty(argv, destination, pixels=pixel, managed=True, env_extra={

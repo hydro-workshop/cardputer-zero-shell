@@ -20,11 +20,10 @@ from gi.repository import Gio, GLib
 ROOT = Path(__file__).resolve().parents[1]
 RUST = ROOT / "prototype/rust-home"
 sys.path.insert(0, str(RUST))
-from verify import collage_font, collage_letters, paper_matches, reader_letters, Pty, bitmap_matches, memory_argv, png_rgb, sample
+from verify import lock_clock_matches, collage_font, collage_letters, paper_matches, reader_letters, Pty, memory_argv, png_rgb, sample
 from test_pty import Screen
 
 BITMAP = json.loads((RUST / "assets/bitmap.json").read_text())
-FONT = BITMAP["font"]
 TIMEDATE = "org.freedesktop.timedate1"
 TIME_PATH = "/org/freedesktop/timedate1"
 POLKIT = "org.freedesktop.PolicyKit1"
@@ -178,8 +177,8 @@ class Display:
         deadline = time.monotonic() + 6
         while True:
             if self.pixel and self.frame:
-                if face == "legacy":
-                    match = bitmap_matches(self.frame, text, *xy, FONT, scale)
+                if face == "lock-clock":
+                    match = lock_clock_matches(self.frame, text)
                 elif face == "mono":
                     match = reader_letters(self.frame, text, *xy, BITMAP)
                 elif face == "status":
@@ -291,7 +290,7 @@ def run(binary, folder, pixel, mode, geometry):
             ui.send(b"zz\x1b\x1b")
             display.expect(clock, (8, 5), face="status")
             ui.send(b"l")
-            display.expect(clock, ((320 - (len(clock) * 6 - 1) * 8) // 2, 39), 8, face="legacy")
+            display.expect(clock, (0, 0), face="lock-clock")
 
 
 if __name__ == "__main__":

@@ -37,3 +37,9 @@ pixel uses two bytes for opacity, grain, and shadow; focus only changes its tint
 Run `python3 collage-sheet.py` to rebake the large torn notebook sheet. Both
 layouts share the Home typography and status bar. The sheet packs two bytes
 per pixel (opacity, grain and shadow); selection repaints only changed slots.
+
+## Collage Lock
+
+Run `python3 collage-clock.py /path/to/Kalam-Bold.ttf` with the same verified
+Kalam font to bake the eleven large clock glyphs. The masks preserve a shared
+baseline and are used directly; no font loading or scaling occurs at runtime.

@@ -532,7 +532,8 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
             terminal.capture(active && state.screen == Screen::Terminal)?;
             if active {
                 let big = size.0 >= 40 && size.1 >= 14;
-                let collage_status = matches!(state.screen, Screen::Home | Screen::Apps | Screen::Files)
+                let collage_status = matches!(state.screen, Screen::Home | Screen::Apps | Screen::Files
+                    | Screen::Settings | Screen::Wifi | Screen::Updates | Screen::Timezone | Screen::Lock(_))
                     && !matches!(display, Display::Ansi(_));
                 let visible = big && (state.screen == Screen::System || (cfg.visible &&
                     (collage_status || matches!(state.screen, Screen::Home | Screen::Lock(_)))));
