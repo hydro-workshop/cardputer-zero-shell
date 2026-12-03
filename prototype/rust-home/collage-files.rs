@@ -6,6 +6,8 @@ use super::super::{GLYPHS, TERMINAL_LOWERCASE};
 
 const TOP: u16 = 66;
 const ROW_H: u16 = 21;
+const HIGHLIGHT_INSET: u16 = 1;
+const HIGHLIGHT_H: u16 = ROW_H - 2 * HIGHLIGHT_INSET;
 const VISIBLE: usize = super::super::LIST_VISIBLE;
 const ROW_X: u16 = 15;
 const ROW_W: u16 = 290;
@@ -33,6 +35,24 @@ fn middle(value: &str, room: usize, face: &[super::Glyph]) -> String {
         else { right -= ch.len_utf8(); used[1] += w; }
     }
     format!("{}...{}", &value[..left], &value[right..])
+}
+
+// The handwritten masks share a baseline, but visible ink varies by label.
+fn name_y(y: u16, name: &str) -> usize {
+    let top = usize::from(y + HIGHLIGHT_INSET);
+    let mut bounds: Option<(usize, usize)> = None;
+    for ch in name.chars() {
+        let (start, w, h) = glyph(ch, CARD_LABELS);
+        for (row, pixels) in CARD_TYPE[start..start + w * h].chunks_exact(w).enumerate() {
+            if pixels.iter().any(|&alpha| alpha != 0) {
+                bounds = Some(bounds.map_or((row, row), |(first, last)| (first.min(row), last.max(row))));
+            }
+        }
+    }
+    bounds.map_or(top, |(first, last)| {
+        let ink_h = last - first + 1;
+        top + (usize::from(HIGHLIGHT_H) - ink_h) / 2 - first
+    })
 }
 
 fn reader_text(p: &mut Pixel, mut x: u16, y: u16, line: &str, ink: u16) {
@@ -83,12 +103,12 @@ pub(in super::super) fn draw(p: &mut Pixel, cfg: &Config, f: &Frame<'_>) {
                 if !dirty(p, slot, area, &key) { continue; }
                 page(p, area, bg, PAPER_TINT, false);
                 let Some(row) = row else { continue; };
-                if row.selected { page(p, [ROW_X,y+1,ROW_W,ROW_H-2],bg,TEAL,true); }
+                if row.selected { page(p, [ROW_X,y+HIGHLIGHT_INSET,ROW_W,HIGHLIGHT_H],bg,TEAL,true); }
                 else if slot > 0 { fill(p,[ROW_X+3,y,ROW_W-6,1],rgb565([226,210,182])); }
                 let symbol = match row.kind { Kind::Directory => FOLDER, Kind::File => FILE, Kind::Other => OTHER };
                 icon(p, 24, usize::from(y)+5, symbol, TILE_INK, 1);
                 let name = middle(&row.name, 256, CARD_LABELS);
-                text(p, CARD_TYPE, 43, usize::from(y)+2, &name, CARD_LABELS, TILE_INK);
+                text(p, CARD_TYPE, 43, name_y(y, &name), &name, CARD_LABELS, TILE_INK);
             }
             let rail = [307, TOP+1, 3, ROW_H*VISIBLE as u16-2];
             let key = format!("{first}:{count}");

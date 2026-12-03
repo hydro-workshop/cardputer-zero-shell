@@ -148,11 +148,26 @@ def sample(frame, x, y):
     return frame[at:at + 3]
 
 
-def collage_letters(frame, label, x, y):
+def collage_font():
     from ast import literal_eval
     glyphs = literal_eval(re.search(r"const CARD_LABELS: [^=]*= &(\[.*?\]);",
                                   (HERE / "assets/collage-type.rs").read_text(), re.S)[1])
     masks = (HERE / "assets/collage-type.bin").read_bytes()
+    return glyphs, masks
+
+
+def files_name_y(label, slot):
+    glyphs, masks = collage_font()
+    rows = set()
+    for char in label:
+        start, w, h = glyphs[ord(char) - 32]
+        rows.update(row for row in range(h) if any(masks[start + row*w:start + (row+1)*w]))
+    top = 67 + slot * 21
+    return top + (19 - (max(rows) - min(rows) + 1)) // 2 - min(rows)
+
+
+def collage_letters(frame, label, x, y):
+    glyphs, masks = collage_font()
     for char in label:
         start, w, h = glyphs[ord(char) - 32]
         for row in range(h):
@@ -442,7 +457,7 @@ def verify_apps(rust, fixture_binary, work):
                 app_screen = capture(ui, b"v")
                 grid_label(app_screen, 0, "Files")
             opened = capture(ui, b"\r")
-            assert any(collage_letters(opened, "Documents", 43, 68 + 21 * row) for row in range(4))
+            assert any(collage_letters(opened, "Documents", 43, files_name_y("Documents", row)) for row in range(4))
             assert capture(ui, b"b") == app_screen
         assert capture(ui, b"\x1b") != app_screen
     assert (work / "cardputer-zero-ui/view").read_bytes() == b"grid\n"
@@ -485,17 +500,28 @@ def verify_files(rust, fixture_binary, work):
             return g > r + 22 and b > r + 11
 
         assert collage_letters(top, "Files", 33, 30)
-        assert collage_letters(top, "Archive", 43, 68)
+        assert collage_letters(top, "Archive", 43, files_name_y("Archive", 0))
         assert all(teal(x, 74, top) for x in (18, 160, 302))
         assert not teal(302, 95, top)
+
+        def check_padding(pixels, slot):
+            top_edge = 67 + slot * 21
+            bottom_edge = top_edge + 18
+            ink = [y for y in range(top_edge - 1, bottom_edge + 2)
+                   if any(max(sample(pixels, x, y)) < 110 for x in range(43, 300))]
+            above, below = min(ink) - top_edge, bottom_edge - max(ink)
+            assert min(above, below) >= 2 and abs(above - below) <= 1, (above, below)
+
+        check_padding(top, 0)
         assert len(ui.drain()) == 0, "unchanged Files frame should stay idle"
         parent = capture(ui, b"xxxx")
-        assert collage_letters(parent, "Projects", 43, 110)
+        assert collage_letters(parent, "Projects", 43, files_name_y("Projects", 2))
         assert all(teal(x, 116, parent) for x in (18,160,302))
+        check_padding(parent, 2)
         assert sample(top, 308, 67) != sample(parent, 308, 67)
         child = capture(ui, b"c")
-        assert collage_letters(child, filename[:9], 43, 68)
-        assert any(collage_letters(child, ".txt", x, 68) for x in range(180, 280))
+        assert collage_letters(child, filename[:9], 43, files_name_y(filename, 0))
+        assert any(collage_letters(child, ".txt", x, files_name_y(filename, 0)) for x in range(180, 280))
         opened = capture(ui, b"\r")
         assert reader_letters(opened, "Survey line 01", 17, 66, bitmap)
         assert reader_letters(opened, "Survey line 11", 17, 146, bitmap)
