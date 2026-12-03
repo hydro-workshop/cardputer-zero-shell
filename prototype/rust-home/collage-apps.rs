@@ -1,5 +1,5 @@
 use super::{Pixel, Rect, W, rgb565, palette, status_bar, dirty, fill, blend,
-            width, fit_label, glyph, note_ink, text, CARD_TYPE, CARD_LABELS, STATUS_LETTERS, TILE_INK};
+            width, fit_label, glyph, text, CARD_TYPE, CARD_LABELS, STATUS_LETTERS, TILE_INK};
 use crate::{Config, Frame, state::viewport_start};
 
 const SHEET: Rect = [6, 23, 308, 142];
@@ -7,8 +7,15 @@ const PAPER: &[u8] = include_bytes!("assets/collage-sheet.bin");
 const BODY_TOP: u16 = 55;
 const GRID_W: u16 = 95;
 const GRID_H: u16 = 51;
-const STICKER_MASKS: &[u8] = include_bytes!("assets/collage-stickers.bin");
-include!("assets/collage-stickers.rs");
+// Stable but slightly irregular placements, in each cell's coordinates.
+const STICKER_OFFSETS: [(usize, usize); 6] = [
+    (42, 24), (50, 28), (46, 22), (48, 25), (44, 23), (50, 27),
+];
+const STICKER_LABEL_W: usize = 64;
+const CELL_W: usize = GRID_W as usize;
+const CELL_H: usize = GRID_H as usize;
+type Span = (i16, i16); // left and right inclusive, or left > right if empty
+const EMPTY_SPAN: Span = (CELL_W as i16, -1);
 
 const ROW_H: u16 = 26;
 const LEFT: u16 = 15;
@@ -61,56 +68,92 @@ fn page(p: &mut Pixel, rect: Rect, bg: u16, tint: [u8;3], pasted: bool) {
     }
 }
 
-// Place every sticker in its own redraw zone. The fixed pose, rim and shadow
-// stay put when focus moves; only the printed face changes colour.
+// Grow the ink's horizontal profile by a small circular margin. Quarter-pixel
+// extents soften the edges without a temporary image, font changes, or a
+// generic box. Taking the span per row closes the holes inside the artwork
+// and keeps a single backing behind the icon and word.
+fn contour(ink: &[Span; CELL_H], row: i16, radii: &[i16]) -> Span {
+    let mut bounds = (i16::MAX, i16::MIN);
+    let r = (radii.len() - 1) as i16;
+    for iy in (row-r).max(0)..=(row+r).min(CELL_H as i16-1) {
+        let (left, right) = ink[iy as usize];
+        if left > right { continue; }
+        let spread = radii[(iy-row).unsigned_abs() as usize];
+        bounds.0 = bounds.0.min(left*4-spread);
+        bounds.1 = bounds.1.max(right*4+spread);
+    }
+    bounds
+}
+
+fn coverage((left, right): Span, x: i16) -> u8 {
+    if left > right { return 0; }
+    let x = x*4;
+    let overlap = (right+2).min(x+2) - (left-2).max(x-2);
+    (overlap.clamp(0,4)*255/4) as u8
+}
+
 fn sticker(p: &mut Pixel, x: usize, y: usize, slot: usize, selected: bool, marker: &[u16], name: &str) {
-    let (cx, cy, lean, room) = STICKERS[slot];
-    let w = usize::from(GRID_W);
-    let h = usize::from(GRID_H);
+    let (cx, cy) = STICKER_OFFSETS[slot];
+    let mut ink = [0u8; CELL_W*CELL_H];
+    let mut spans = [EMPTY_SPAN; CELL_H];
+    let mut mark = |col: usize, row: usize, alpha: u8| {
+        ink[row*CELL_W+col] = alpha;
+        if alpha >= 48 {
+            let span = &mut spans[row];
+            span.0 = span.0.min(col as i16);
+            span.1 = span.1.max(col as i16);
+        }
+    };
+    let marker_w = marker.iter().copied().fold(0, |a, b| a | b);
+    let marker_w = (u16::BITS - marker_w.leading_zeros()) as usize;
+    let ink_w = (3*marker_w).div_ceil(2);
+    let ink_h = (3*marker.len()).div_ceil(2);
+    for row in 0..ink_h {
+        for col in 0..ink_w {
+            if marker[row*2/3] & (1 << (col*2/3)) != 0 {
+                mark(cx - ink_w/2 + col, cy - ink_h - 1 + row, 255);
+            }
+        }
+    }
+    let label = fit_label(name, STICKER_LABEL_W, CARD_LABELS);
+    let mut tx = cx - width(&label, CARD_LABELS).div_ceil(2);
+    for ch in label.chars() {
+        let (start,w,h) = glyph(ch, CARD_LABELS);
+        for row in 0..h {
+            for col in 0..w {
+                let alpha = CARD_TYPE[start+row*w+col];
+                if alpha != 0 { mark(tx+col, cy+1+row, alpha); }
+            }
+        }
+        tx += w;
+    }
+
+    const EDGE: &[i16] = &[21,20,19,17,13,6];
+    const FACE: &[i16] = &[13,12,10,5];
     let rim = rgb565([255, 250, 234]);
     let shadow = rgb565([85, 63, 42]);
     let face = rgb565(if selected { [117, 195, 181] } else {
         [[246, 221, 162], [220, 218, 238], [221, 231, 191],
          [238, 211, 197], [220, 231, 222], [249, 226, 179]][slot]
     });
-    for row in 0..h {
-        let start = (slot * h + row) * w * 2;
-        let target = (y + row) * W + x;
-        for (dst, px) in p.data[target..target+w].iter_mut()
-            .zip(STICKER_MASKS[start..start+w*2].chunks_exact(2)) {
-            let outer = px[0];
-            if outer < 255 { *dst = blend(*dst, shadow, (px[1] & 15) * 7); }
+    for row in 0..CELL_H {
+        let edge = contour(&spans, row as i16, EDGE);
+        let inside = contour(&spans, row as i16, FACE);
+        let cast = contour(&spans, row as i16-2, EDGE);
+        let first = ((edge.0.min(cast.0.saturating_add(4)) - 2) / 4).max(0) as usize;
+        let last = ((edge.1.max(cast.1.saturating_add(4)) + 2) / 4).clamp(0,CELL_W as i16-1) as usize;
+        if first > last { continue; }
+        let target = (y+row)*W+x;
+        for col in first..=last {
+            let outer = coverage(edge, col as i16);
+            let dst = &mut p.data[target+col];
+            if outer < 255 { *dst = blend(*dst, shadow, coverage(cast, col as i16-1)/3); }
             if outer != 0 {
                 *dst = blend(*dst, rim, outer);
-                *dst = blend(*dst, face, ((px[1] >> 4) * 17).min(outer));
+                *dst = blend(*dst, face, coverage(inside, col as i16).min(outer));
+                *dst = blend(*dst, TILE_INK, ink[row*CELL_W+col]);
             }
         }
-    }
-    let center = x + cx;
-    let marker_w = marker.iter().copied().fold(0, |a, b| a | b);
-    let marker_w = (u16::BITS - marker_w.leading_zeros()) as usize;
-    // Draw the existing pixel-art icons at 1.5x, leaving clear space
-    // between the icon and handwriting even for the taller stock icons.
-    let ink_w = (3*marker_w).div_ceil(2);
-    let ink_h = (3*marker.len()).div_ceil(2);
-    for col in 0..ink_w {
-        let dx = col as isize - (ink_w/2) as isize;
-        let skew = dx * lean;
-        let dy = (skew + skew.signum()*32) / 64;
-        let py = (y + cy - ink_h - 1).saturating_add_signed(dy);
-        let px = center - ink_w/2 + col;
-        for row in 0..ink_h {
-            if marker[row*2/3] & (1 << (col*2/3)) != 0 {
-                p.data[(py+row)*W+px] = TILE_INK;
-            }
-        }
-    }
-    let label = fit_label(name, room, CARD_LABELS);
-    let mut tx = center - width(&label, CARD_LABELS).div_ceil(2);
-    for ch in label.chars() {
-        let g = glyph(ch, CARD_LABELS);
-        note_ink(p, tx, y + cy + 2, g, center, lean);
-        tx += g.1;
     }
 }
 

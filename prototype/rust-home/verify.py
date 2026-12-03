@@ -240,18 +240,14 @@ def verify_apps(rust, fixture_binary, work):
             end += 1
         return label[:end] + "..."
 
-    def label_at(frame, label, x, y, center=0, lean=0, face=None):
+    def label_at(frame, label, x, y):
         ink = 0
         for c in label:
             at, w, h = letter(c)
             for row in range(h):
                 for col in range(w):
                     if masks[at+row*w+col] >= 235:
-                        skew = (x + col - center) * lean
-                        dy = ((abs(skew) + 32) // 64) * (-1 if skew < 0 else 1)
-                        assert max(sample(frame, x+col, y+row+dy)) < 74, (label, x, y, col, row)
-                        if face:
-                            assert face(x+col, y+row+dy) >= 10, (label, x, y, col, row)
+                        assert max(sample(frame, x+col, y+row)) < 74, (label, x, y, col, row)
                         ink += 1
             x += w
         assert ink
@@ -264,29 +260,31 @@ def verify_apps(rust, fixture_binary, work):
         y = 65 + slot * 26
         assert all(teal(frame, x, y) for x in (18, 160, 302)), "highlight must span the paper row"
 
-    stickers = literal_eval(re.search(r"const STICKERS: [^=]*= (\[.*?\]);",
-                                      (HERE / "assets/collage-stickers.rs").read_text(), re.S)[1])
-    cutouts = (HERE / "assets/collage-stickers.bin").read_bytes()
-    assert len(cutouts) == 6 * 95 * 51 * 2
-    assert len(set(cutouts[i:i+95*51*2] for i in range(0, len(cutouts), 95*51*2))) == 6
-    assert len({cy for _, cy, _, _ in stickers}) >= 4
-    assert min(s[2] for s in stickers) < 0 < max(s[2] for s in stickers)
+    offsets = literal_eval(re.search(r"const STICKER_OFFSETS: [^=]*= (\[.*?\]);",
+                                     (HERE / "collage-apps.rs").read_text(), re.S)[1])
+    assert len(set(offsets)) == 6
+    assert len({cy for _, cy in offsets}) >= 4
 
     def grid_label(frame, slot, value):
         left, top = 15 + (slot % 3) * 97, 55 + (slot // 3) * 51
-        cx, cy, lean, room = stickers[slot]
-        center = left + cx
-        label = fit(value, room)
-        x = center - (measure(label) + 1) // 2
-        def sticker_face(px, py):
-            lx, ly = px-left, py-top
-            assert 0 <= lx < 95 and 0 <= ly < 51
-            return cutouts[2 * ((slot * 51 + ly) * 95 + lx) + 1] >> 4
-        label_at(frame, label, x, top + cy + 2, center, lean, sticker_face)
+        cx, cy = offsets[slot]
+        label = fit(value, 64)
+        x = left + cx - (measure(label) + 1) // 2
+        label_at(frame, label, x, top + cy + 1)
 
     def grid_highlight(frame, slot):
-        cx, cy, _, _ = stickers[slot]
-        return teal(frame, 15 + (slot % 3) * 97 + cx - 23, 55 + (slot // 3) * 51 + cy)
+        left, top = 15 + (slot % 3) * 97, 55 + (slot // 3) * 51
+        cx, cy = offsets[slot]
+        # Full-strength teal marks the cutout's face. Use the pixel count
+        # rather than a fixed point: the sticker follows app-specific ink.
+        rows = [[x for x in range(95) if teal(frame, left+x, top+y)] for y in range(51)]
+        count = sum(map(len, rows))
+        if count > 100:
+            assert all(not row or (min(row) >= 3 and max(row) <= 91) for row in rows)
+            assert not rows[0] and not rows[-1]
+            assert max(map(len, rows[:cy-3])) <= 26, "the icon must not have a tile-width backing"
+            assert max(map(len, rows[cy:])) > 20, "the backing should grow to fit the name"
+        return count > 100
 
     with Pty(memory_argv(fixture_binary, True, args), work, pixels=True,
              env_extra={"CZ_TEST_MEMORY_IMAGE": str(png)}) as ui:
