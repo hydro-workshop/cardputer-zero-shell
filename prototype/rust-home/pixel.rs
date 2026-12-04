@@ -2,6 +2,8 @@ use crate::{Config, Frame, Screen, layout::Layout, store::Store};
 use std::time::Instant;
 #[path = "collage.rs"]
 mod collage;
+#[path = "retro.rs"]
+mod retro;
 
 pub const W: usize = 320;
 pub const H: usize = 170;
@@ -9,9 +11,13 @@ pub const LIST_VISIBLE: usize = 4;
 const CONTENT_MARGIN: u16 = 2;
 const CONTENT_RIGHT: u16 = W as u16 - CONTENT_MARGIN;
 const CONTENT_WIDTH: u16 = CONTENT_RIGHT - CONTENT_MARGIN;
-pub fn store_motion(store: &Store, now: Instant) -> (u16, Option<Instant>) {
+pub fn store_motion(store: &Store, layout: Layout, now: Instant) -> (u16, Option<Instant>) {
     let Some((_, name)) = store.view.active_name() else { return (0, None); };
-    store.marquee(now, collage::store_width(name).saturating_sub(collage::STORE_NAME_WIDTH))
+    let travel = match layout {
+        Layout::Collage => collage::store_width(name).saturating_sub(collage::STORE_NAME_WIDTH),
+        Layout::Retro => retro::store_travel(name),
+    };
+    store.marquee(now, travel)
 }
 
 pub type Rect = [u16; 4];
@@ -202,7 +208,7 @@ impl Pixel {
             Screen::Terminal => u8::from(cfg.home_light),
             _ => 0,
         };
-        let layout = cfg.layout.for_screen(screen);
+        let layout = cfg.layout;
         let key = (screen, layout, cfg.fg, cfg.bg, cfg.bright, option);
         self.full = self.layout != Some(key)
             || (self.hold_overlay.is_some() && frame.hold_popup.is_none());
@@ -223,18 +229,20 @@ impl Pixel {
             }
             self.damage.push(FULL);
         }
-        match frame.screen {
-            Screen::Home if layout == Layout::Retro => self.retro_home(cfg, frame),
-            Screen::Home => collage::draw(self, cfg, frame),
-            Screen::Apps => collage::draw_apps(self, cfg, frame),
-            Screen::Files => collage::draw_files(self, cfg, frame),
-            Screen::Terminal => collage::terminal(self, cfg, frame),
-            Screen::Store => collage::store(self, cfg, frame),
-            Screen::System => collage::system(self, cfg, frame),
-            Screen::Settings | Screen::Wifi | Screen::Updates | Screen::Timezone =>
-                collage::draw_settings(self, cfg, frame),
-            Screen::Lock(armed) => collage::draw_lock(self, cfg, frame, armed),
-            Screen::Sleep => {}
+        match layout {
+            Layout::Retro => self.draw_retro(cfg, frame),
+            Layout::Collage => match frame.screen {
+                Screen::Home => collage::draw(self, cfg, frame),
+                Screen::Apps => collage::draw_apps(self, cfg, frame),
+                Screen::Files => collage::draw_files(self, cfg, frame),
+                Screen::Terminal => collage::terminal(self, cfg, frame),
+                Screen::Store => collage::store(self, cfg, frame),
+                Screen::System => collage::system(self, cfg, frame),
+                Screen::Settings | Screen::Wifi | Screen::Updates | Screen::Timezone =>
+                    collage::draw_settings(self, cfg, frame),
+                Screen::Lock(armed) => collage::draw_lock(self, cfg, frame, armed),
+                Screen::Sleep => {}
+            },
         }
         if let Some((kind, remaining)) = frame.hold_popup {
             if self.full || self.hold_overlay != Some((kind, remaining))

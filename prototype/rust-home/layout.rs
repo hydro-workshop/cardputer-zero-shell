@@ -1,5 +1,5 @@
 //! Built-in presentation themes; configuration and app state are shared.
-use crate::{Key, Screen};
+use crate::Key;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum Layout {
@@ -23,14 +23,6 @@ impl Layout {
 
     pub(crate) fn next(self) -> Self {
         match self { Self::Collage => Self::Retro, Self::Retro => Self::Collage }
-    }
-
-    // A theme can opt in screen-by-screen, without a separate app stack.
-    pub(crate) fn for_screen(self, screen: Screen) -> Self {
-        match screen {
-            Screen::Home => self,
-            _ => Self::Collage,
-        }
     }
 
     pub(crate) fn home_focus(self, selected: usize, key: Key) -> usize {

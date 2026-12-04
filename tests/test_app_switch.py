@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUST = ROOT / "prototype/rust-home"
 sys.path.insert(0, str(RUST))
 from test_pty import Screen
-from verify import Pty, memory_argv, paper_matches, png_rgb
+from verify import Pty, memory_argv, paper_matches, png_rgb, use_collage
 
 BIN = Path(sys.argv[1]).resolve()
 NEXT = b"\x1b\t"
@@ -99,6 +99,7 @@ def ansi_test(work):
 
 def pixel_test(work):
     work.mkdir()
+    use_collage(work)
     png = work / "screen.png"
     with Pty(memory_argv(BIN, True, ["--demo", "home"]), work, pixels=True,
              env_extra={"CZ_TEST_MEMORY_IMAGE": str(png)}) as ui:

@@ -235,7 +235,7 @@ impl<'a> Frame<'a> {
                   else { state.timezone.view(size.0.min(64) - 4, size.1.min(21) - 7) });
         let (store_offset, store_redraw) = state.store.as_ref()
             .filter(|_| pixels && state.screen == Screen::Store)
-            .map_or((0, None), |store| pixel::store_motion(store, Instant::now()));
+            .map_or((0, None), |store| pixel::store_motion(store, cfg.layout, Instant::now()));
         Self { screen: state.screen, selected: state.selected, status, clock, date,
                lock_clock, lock_date, state, files, wifi, timezone, store_offset, store_redraw, hold_popup: None, escape_hold: false }
     }
@@ -540,7 +540,7 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
             terminal.capture(active && state.screen == Screen::Terminal)?;
             if active {
                 let big = size.0 >= 40 && size.1 >= 14;
-                let collage_status = matches!(state.screen, Screen::Home | Screen::Apps | Screen::Files
+                let collage_status = cfg.layout == layout::Layout::Collage && matches!(state.screen, Screen::Home | Screen::Apps | Screen::Files
                     | Screen::Settings | Screen::Wifi | Screen::Updates | Screen::Timezone | Screen::Lock(_)
                     | Screen::System | Screen::Store)
                     && !matches!(display, Display::Ansi(_));
@@ -556,7 +556,8 @@ fn loop_ui(mut cfg: Config, opts: &Options, fixture: Vec<String>) -> io::Result<
                     due_status = now + Duration::from_secs(cfg.refresh);
                 }
                 if visible && opts.demo.is_none() { deadlines.push(due_status); }
-                let wifi_visible = visible && opts.demo.is_none() && collage_status;
+                let wifi_visible = visible && opts.demo.is_none() && (collage_status ||
+                    (!matches!(display, Display::Ansi(_)) && matches!(state.screen, Screen::System | Screen::Lock(_))));
                 if wifi_visible {
                     if !was_wifi_visible || now >= due_home_wifi {
                         if home_probe.is_none() { home_probe = status::HomeProbe::open(); }

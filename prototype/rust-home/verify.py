@@ -212,6 +212,13 @@ def collage_selection(frame):
             for left, width in ((15, 74), (90, 73), (164, 73), (237, 75))]
 
 
+def use_collage(work):
+    """Opt visual checks into the layout whose geometry they assert."""
+    settings = work / "cardputer-zero-ui"
+    settings.mkdir(exist_ok=True)
+    (settings / "layout").write_text("collage\n")
+
+
 def verify_home_menu(rust, work):
     config = work / "home-options.ini"
     image = work / "home.png"
@@ -264,8 +271,12 @@ def verify_layouts(fixture, work):
         first = capture(ui)
         is_retro(first, False)
         capture(ui, b"\r")
-        capture(ui, b"x\r")
-        capture(ui, b"c")
+        retro_appearance = capture(ui, b"x\r")
+        collage_appearance = capture(ui, b"c")
+        assert retro_appearance != collage_appearance
+        assert sum(sample(retro_appearance, 20, 10)) > 80, "Retro header is visible"
+        assert sample(retro_appearance, 2, 24) != sample(retro_appearance, 0, 24), "Retro selected row"
+        assert sample(collage_appearance, 2, 24) != sample(collage_appearance, 17, 48), "Collage paper"
         capture(ui, b"x")
         capture(ui, b"c")
         capture(ui, b"b")
@@ -283,6 +294,7 @@ def verify_layouts(fixture, work):
         assert (work / "cardputer-zero-ui/palette").read_text() == "light\n"
 
 def verify_apps(rust, fixture_binary, work):
+    use_collage(work)
     fixture = work / "apps.txt"
     long_label = "abcdefghijklmnopqrstuvwxyz123456"
     names = ["Files", "Terminal", "Notes", "Clock", "Monitor", long_label]
@@ -508,6 +520,7 @@ def verify_apps(rust, fixture_binary, work):
 
 
 def verify_files(rust, fixture_binary, work):
+    use_collage(work)
     home = work / "field-kit"
     home.mkdir()
     for name in ("Archive", "Documents", "Downloads", "Manuals", "Projects", "Reference"):
@@ -630,6 +643,7 @@ def lock_clock_matches(frame, clock, suffix=""):
 
 
 def verify_lock(fixture_binary, work):
+    use_collage(work)
     image = work / "lock-live.png"
     config = work / "lock.ini"
     env = {"CZ_TEST_MEMORY_IMAGE": str(image)}
@@ -701,6 +715,7 @@ def verify_lock(fixture_binary, work):
 
 
 def verify_settings(rust, fixture_binary, work):
+    use_collage(work)
     isolated = dict(os.environ, HOME=str(work), XDG_CONFIG_HOME=str(work), XDG_STATE_HOME=str(work))
     snapshots = {}
     for name in ("home", "settings", "wifi", "timezone", "updates"):
@@ -737,8 +752,6 @@ def verify_settings(rust, fixture_binary, work):
         assert capture(ui, b"\r")[22*320*3:] == snapshots["wifi"][22*320*3:]
         assert capture(ui, b"\x1b")[22*320*3:] == snapshots["settings"][22*320*3:]
         check(capture(ui, b"x\r"), "Appearance", prefs[:5], 0)
-        check(capture(ui, b"c"), "Appearance", prefs[:5], 0)
-        check(capture(ui, b"c"), "Appearance", prefs[:5], 0)
         check(capture(ui, b"x"), "Appearance", prefs[:5], 1)
         check(capture(ui, b"xxxx"), "Appearance", prefs[1:], 4)
         check(capture(ui, b"\x1b"), "Settings", root, 1)
@@ -902,7 +915,7 @@ def verify_system(rust, work):
     for palette in ("dark", "light"):
         image = work / f"{palette}-system.png"
         config = work / "system.ini"
-        config.write_text(f"[display]\nhome_theme={palette}\n")
+        config.write_text(f"[display]\nlayout=collage\nhome_theme={palette}\n")
         subprocess.run([rust,"--demo","system","--config",config,"--snapshot",image],check=True)
         frame = png_rgb(image)
         assert (sum(sample(frame,2,2)) > 600) == (palette == "light")
@@ -957,7 +970,7 @@ for packet in iter(lambda: link.recv(256), b""):
     env = {"CZ_TEST_APPS_DIR": str(work), "CZ_TEST_MEMORY_IMAGE": str(image)}
     for palette in ("dark", "light"):
         config = work / "store.ini"
-        config.write_text(f"[display]\nhome_theme={palette}\n")
+        config.write_text(f"[display]\nlayout=collage\nhome_theme={palette}\n")
         with Pty(memory_argv(fixture_binary, True, ["--demo", "apps", "--config", str(config)]), work,
                  pixels=True, env_extra=env) as ui:
             def expect(test, key=None):
@@ -992,6 +1005,34 @@ for packet in iter(lambda: link.recv(256), b""):
             for x in (17,160,302):
                 r,g,b = sample(returned,x,79)
                 assert g > r+22 and b > r+11
+
+
+    config.write_text("[display]\nlayout=retro\n")
+    with Pty(memory_argv(fixture_binary, True, ["--demo", "apps", "--config", str(config)]),
+             work, pixels=True, env_extra=env) as ui:
+        font = bitmap["font"]
+
+        def expect(check, key=None):
+            if key: ui.send(key)
+            deadline = time.monotonic() + 3
+            while True:
+                ui.receive(max(.01, deadline-time.monotonic()))
+                try:
+                    pixels = png_rgb(image)
+                    if check(pixels): return pixels
+                except (AssertionError, struct.error, zlib.error):
+                    if time.monotonic() >= deadline: raise
+                if time.monotonic() >= deadline: raise AssertionError("Retro Store frame did not arrive")
+
+        assert_damage(ui, 108_800)
+        expect(lambda f: bitmap_matches(f, "Files 1.0-alpha", 20, 37, font, 2), b"cc\r")
+        start = expect(lambda f: bitmap_matches(f, "WWWW", 20, 37, font, 2), b"r")
+        moved = expect(lambda f: f[37*960:51*960] != start[37*960:51*960])
+        assert moved[:37*960] == start[:37*960] and moved[51*960:] == start[51*960:]
+        detail = expect(lambda f: bitmap_matches(f, "Description line", 20, 79, font), b"\r")
+        assert bitmap_matches(detail, "Store", 3, 3, font, 2)
+        assert bitmap_matches(detail, "sudo example", 20, 141, font)
+        expect(lambda f: not bitmap_matches(f, "Description line", 20, 79, font), b"\x1b")
 
 
 def verify(baseline, rust, fixture_binary, work):

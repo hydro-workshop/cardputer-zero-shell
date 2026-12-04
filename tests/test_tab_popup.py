@@ -18,12 +18,12 @@ def put(directory, name, payload, mode=0o600):
     tmp.chmod(mode)
     tmp.replace(directory / name)
 
-def test(binary, destination, pixel):
+def test(binary, destination, pixel, layout):
     marker = destination / "gestures"
     marker.mkdir()
     image = destination / "current.png"
     cfg = destination / "settings.ini"
-    cfg.write_text("[display]\ntimeout_seconds=0\n[status]\nvisible=no\n[navigation]\nstart_screen=settings\n")
+    cfg.write_text(f"[display]\nlayout={layout}\ntimeout_seconds=0\n[status]\nvisible=no\n[navigation]\nstart_screen=settings\n")
     args = ["--config", str(cfg)]
     argv = memory_argv(binary, True, args) if pixel else [str(binary), *args, "--renderer", "ansi"]
     with Pty(argv, destination, pixels=pixel, managed=True, env_extra={
@@ -48,7 +48,7 @@ def test(binary, destination, pixel):
             p.receive()
             assert time.monotonic_ns() >= start + 300_000_000
             shown = png_rgb(image)
-            assert popup_matches(shown, TITLE)
+            assert (popup_matches(shown, TITLE) if layout == "collage" else sample(shown, 78, 65) != sample(before, 78, 65))
             assert sample(shown, 16, 34) == sample(before, 16, 34)
             tick = time.monotonic() + .55
             while time.monotonic() < tick:
@@ -93,8 +93,8 @@ def test(binary, destination, pixel):
 if __name__ == "__main__":
     fixture = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix="cz-hold-ui-") as work:
-        for pixel in (False, True):
-            dest = Path(work) / str(pixel)
+        for pixel, layout in ((False, "retro"), (True, "retro"), (True, "collage")):
+            dest = Path(work) / f"{pixel}-{layout}"
             dest.mkdir()
-            test(fixture, dest, pixel)
+            test(fixture, dest, pixel, layout)
     print("The live Tab popup moves, cancels, and defers to the real lock event in both renderers")

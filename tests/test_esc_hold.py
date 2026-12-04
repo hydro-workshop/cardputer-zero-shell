@@ -12,7 +12,7 @@ RUST = ROOT / "prototype/rust-home"
 sys.path.insert(0, str(RUST))
 from test_pty import Screen
 from test_tab_popup import put
-from verify import Pty, memory_argv, png_rgb, popup_matches
+from verify import Pty, memory_argv, png_rgb, popup_matches, sample
 
 TITLE = "Hold Esc to exit"
 THREE = 3_000_000_000
@@ -68,10 +68,10 @@ def helper_test():
         assert hold.fire(5 * THREE + 900) == 4 * THREE + 900
 
 
-def test(binary, work, pixel, kind):
+def test(binary, work, pixel, kind, layout="collage"):
     work.mkdir()
     cfg, png, gesture, apps = (work / name for name in ("config.ini", "frame.png", "gestures", "apps"))
-    cfg.write_text("[display]\ntimeout_seconds=0\n[status]\nvisible=off\n[navigation]\nstart_screen=apps\n")
+    cfg.write_text(f"[display]\nlayout={layout}\ntimeout_seconds=0\n[status]\nvisible=off\n[navigation]\nstart_screen=apps\n")
     apps.mkdir()
     for app in ("files", "store", "terminal"):
         dst = apps / ("cardputer-zero-" + app)
@@ -101,6 +101,10 @@ def test(binary, work, pixel, kind):
                         if attempt == 29:
                             raise
                         time.sleep(.01)
+                if layout == "retro":
+                    top = sample(frame, 78, 65)
+                    return (top == sample(frame, 241, 65) == sample(frame, 78, 104)
+                            and top != sample(frame, 79, 66))
                 return popup_matches(frame, TITLE)
             return TITLE in ansi.text()
 
@@ -186,5 +190,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="cz-esc-") as d:
         for pixel, app in ((False, "files"), (False, "store"), (False, "terminal"), (True, "files")):
             test(Path(sys.argv[1]).resolve(), Path(d) / f"{pixel}-{app}", pixel, app)
+        test(Path(sys.argv[1]).resolve(), Path(d) / "retro-files", True, "files", "retro")
     print("Physical Esc timing, cancellation and app exit passed through the Shell")
 
