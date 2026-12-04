@@ -216,7 +216,7 @@ def use_collage(work):
     """Opt visual checks into the layout whose geometry they assert."""
     settings = work / "cardputer-zero-ui"
     settings.mkdir(exist_ok=True)
-    (settings / "layout").write_text("collage\n")
+    (settings / "config.ini").write_text("[display]\nlayout=collage\n")
 
 
 def verify_home_menu(rust, work):
@@ -301,9 +301,9 @@ def verify_apps(rust, fixture_binary, work):
     names += [f"App {n:02}" for n in range(7, 21)]
     fixture.write_text("\n".join(names) + "\n")
     config = work / "apps.ini"
-    config.write_text("[navigation]\nstart_screen=apps\n")
+    config.write_text("[display]\nlayout=collage\n[navigation]\nstart_screen=apps\n")
     list_config = work / "list.ini"
-    list_config.write_text("[navigation]\napps_view=list\n")
+    list_config.write_text("[display]\nlayout=collage\n[navigation]\napps_view=list\n")
     args = ["--demo", "apps", "--fixture", str(fixture)]
     png = work / "apps-live.png"
     snapshots = {}
@@ -497,7 +497,7 @@ def verify_apps(rust, fixture_binary, work):
         ui.send(b"\x1b")
         ui.until(b"BAT")
     assert (work / "cardputer-zero-ui/view").read_bytes() == b"list\n"
-    config.write_text("[navigation]\nstart_screen=apps\n[status]\nvisible=no\n")
+    config.write_text("[display]\nlayout=collage\n[navigation]\nstart_screen=apps\n[status]\nvisible=no\n")
     with Pty(memory_argv(fixture_binary, True, real), work, pixels=True,
              env_extra={"CZ_TEST_MEMORY_IMAGE": str(png)}) as ui:
         listed = capture(ui)
@@ -666,7 +666,7 @@ def verify_lock(fixture_binary, work):
         assert paper_matches(frame, value, x, y, face, quiet=quiet), value
 
     for theme, clock in (("dark", "24h"), ("light", "12h")):
-        config.write_text(f"[display]\nhome_theme={theme}\nclock={clock}\nlock_timeout_seconds=0\n")
+        config.write_text(f"[display]\nlayout=collage\nhome_theme={theme}\nclock={clock}\nlock_timeout_seconds=0\n")
         with start() as ui:
             home, _ = shots(ui)
             locked, _ = shots(ui, b"l")
@@ -685,7 +685,7 @@ def verify_lock(fixture_binary, work):
             (work / f"{theme}-armed.png").write_bytes(image.read_bytes())
             assert shots(ui, b"\r")[0] == home
 
-    config.write_text("[display]\nlock_timeout_seconds=0\n[status]\nvisible=no\n")
+    config.write_text("[display]\nlayout=collage\nlock_timeout_seconds=0\n[status]\nvisible=no\n")
     with start(demo=False) as ui:
         shots(ui)
         locked, _ = shots(ui, b"l")
@@ -700,7 +700,7 @@ def verify_lock(fixture_binary, work):
         ui.expected_exit = 75
         assert ui.process.wait(timeout=3) == 75
 
-    config.write_text("[display]\nlock_timeout_seconds=1\n[status]\nvisible=no\n")
+    config.write_text("[display]\nlayout=collage\nlock_timeout_seconds=1\n[status]\nvisible=no\n")
     with start() as ui:
         home, _ = shots(ui)
         locked, _ = shots(ui, b"l")
@@ -766,7 +766,7 @@ def verify_settings(rust, fixture_binary, work):
         assert capture(ui, b"\x1b")[22*320*3:] == snapshots["home"][22*320*3:]
 
     config = work / "settings.ini"
-    config.write_text("[navigation]\nstart_screen=settings\n[status]\nvisible=no\n[session]\nsignout_seconds=3599\n")
+    config.write_text("[display]\nlayout=collage\n[navigation]\nstart_screen=settings\n[status]\nvisible=no\n[session]\nsignout_seconds=3599\n")
     with Pty(memory_argv(fixture_binary, True, ["--config", str(config)]), work,
              pixels=True, managed=True, env_extra=env) as ui:
         capture(ui)

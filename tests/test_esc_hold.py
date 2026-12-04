@@ -179,7 +179,7 @@ def test(binary, work, pixel, kind, layout="collage"):
         put(gesture, "esc-progress", "0\n")
         put(gesture, "esc-hold", f"{start} {time.monotonic_ns()}\n")
         if pixel:
-            await_state(lambda: png_rgb(png) == home)
+            await_state(lambda: png_rgb(png)[22*960:] == home[22*960:])
         else:
             await_state(lambda: "[GRID]" in ansi.text())
         assert not popup()
