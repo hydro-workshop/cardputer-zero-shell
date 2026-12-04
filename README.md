@@ -38,9 +38,9 @@ Use lowercase **f** for ↑, **z** for ←, **x** for ↓, and **c** for →. Th
 **Settings → Appearance** has separate **Layout** (Collage or Retro) and
 **Palette** (Dark or Light) options. The default is dark Retro. Both Home
 layouts offer the same four shortcuts, with either arrow axis (or F/Z/X/C)
-and Enter. Retro currently covers Home; the other pixel screens use
-Collage. Choices apply without restarting or closing apps and are saved for
-next time. The status option hides Wi-Fi and battery from the shared
+and Enter. The selected layout applies to all pixel screens, stock app
+views, and hold-to-lock and hold-to-exit overlays. Choices apply immediately
+without restarting or closing apps and are saved for next time. The status option hides Wi-Fi and battery from the shared
 Collage strip without hiding the clock. The ANSI fallback remains a
 text interface. Term keeps its full 52×15 terminal pane.
 
@@ -72,7 +72,7 @@ To change the defaults, copy [config.example.ini](config.example.ini) to **$XDG_
 
 Set the ANSI palette and brightness, clock format, status visibility and sampling interval, home selection, startup screen, apps view, labels and letter bindings. Colour names are the eight standard ANSI colours. Labels support up to 14 printable ASCII characters. Bindings use distinct lowercase ASCII letters, alongside the fixed arrows, Enter and Esc.
 
-**Settings → Theme** cycles Default, Amber, Ice and High contrast. Left and Right or Enter apply the selection immediately in both renderers and save it to **$XDG_STATE_HOME/cardputer-zero-ui/theme**. Default uses the foreground and background in the configuration. Pixel text advances by six pixels per glyph at unit scale. ANSI uses single-width terminal cells. Remove old navigation overrides from **[keys]** to adopt the new defaults, or set **up=f**, **left=z**, **down=x** and **right=c** there.
+**Settings → Appearance → Retro accent** cycles Default, Amber, Ice and High contrast. Left and Right or Enter apply the selection immediately in both renderers and save it to **$XDG_STATE_HOME/cardputer-zero-ui/theme**. Default uses the foreground and background in the configuration. Pixel text advances by six pixels per glyph at unit scale. ANSI uses single-width terminal cells. Remove old navigation overrides from **[keys]** to adopt the new defaults, or set **up=f**, **left=z**, **down=x** and **right=c** there.
 
 **Settings → Screen timeout** controls the unlocked UI and offers Off, 15 s, 30 s, 60 s, 120 s and 300 s. **Lock timeout** controls how long the lock screen stays visible and offers Off, 5 s, 10 s, 15 s, 30 s, 60 s and 120 s. Use Left or Right to cycle, or Enter for the next value. The UI saves these values separately in **$XDG_STATE_HOME/cardputer-zero-ui/screen-timeout** and **lock-timeout**, with **~/.local/state** as the default. It replaces the changed state file atomically and leaves the INI intact. The app saves clock format, Apps view, status visibility and text brightness in the same state directory. User choices apply on the next login. The app accepts a legacy **[keys] quit** entry as inert so older config files still load.
 
@@ -138,7 +138,7 @@ restarting the Shell, or rebooting.
 
 ## Timezone
 
-Open **Settings → Timezone** to see the system's current timezone. Choose a
+Open **Settings → Date & time → Timezone** to see the system's current timezone. Choose a
 region with **F/X** (or **Up/Down**) and open it with **Enter**. Press **/** to
 search all regions and type a city, region, or both, for example
 `new york america`. Search ignores case and treats spaces like underscores.

@@ -1,5 +1,47 @@
 # Cardputer Zero UI updates
 
+## Password-free updates for one account
+
+On a system with the account update launcher installed, **Settings → Updates**
+offers **Check → Download → Install** for signed Shell builds.
+Install activates it for the signed-in account and restarts Shell on tty1,
+without a reboot or administrator prompt. The root-owned system Shell stays
+in place. The account launcher rechecks the stored signature and executes the
+verified bytes from a sealed file descriptor. An invalid account copy or one
+that fails to start falls back to the system Shell.
+
+With the matching Store build, open an app's details, choose **Stage**, then
+**Install**. This rechecks the current catalogue and the package and activates
+it for the same account. Close and reopen Store after updating Store itself.
+
+The first migration for an existing 1.4-alpha installation needs a trusted
+one-time installation of the new account launcher, supported tty1 profile,
+and the first feature-capable Shell and Store. The older binary-only updater
+cannot install the launcher/profile by itself. A fresh full installation
+includes the launcher and profile. Keep system baselines as independent
+recovery copies; this feature does not offer to modify them. Older installations
+without the launcher still show the existing tty2 flow.
+
+If you need the system fallback explicitly, sign in as yourself, not as root:
+
+```sh
+cardputer-zero-user-update use-system shell
+cardputer-zero-user-update use-system store
+```
+
+These flags apply at next launch; replace `use-system` with `use-account`
+to try the account copy again. A verified Shell copy that failed to start
+stays rejected until a different signed copy is installed. System files,
+other accounts, and the system-level signature verifiers are never modified
+by these account commands.
+
+For a device without the account launcher, see the [legacy tty2 update
+and recovery instructions](#legacy-tty2-updates-and-recovery), the
+[stock app migration](docs/stock-migration.md), or the
+[offline bootstrap for 1.0-alpha](#one-time-offline-bootstrap-from-the-published-10-alpha).
+
+## Legacy tty2 updates and recovery
+
 Shell 1.3-alpha fixes lowercase rendering and preserves input queued as
 Terminal opens. It updates the Shell only. On a provisioned 1.2-alpha device
 with the GitHub redirect fix, use the normal Settings update below. The
@@ -152,38 +194,3 @@ check should report that the installed version is up to date. Use tty2 for
 an on-device smoke test of the normal sudo and SELinux behavior. A rollback
 to 1.0-alpha removes access to the Updates screen, so return to 1.1-alpha
 using the tty2 rollback command again.
-
-## Password-free updates for one account
-
-On a system with the account update launcher installed, **Settings → Updates**
-can check, download, and install a signed Shell build entirely from the Shell.
-Install activates it for the signed-in account and restarts Shell on tty1,
-without a reboot or administrator prompt. The root-owned system Shell stays
-in place. The account launcher rechecks the stored signature and executes the
-verified bytes from a sealed file descriptor. An invalid account copy or one
-that fails to start falls back to the system Shell.
-
-With the matching Store build, open an app's details, choose **Stage**, then
-**Install**. This rechecks the current catalogue and the package and activates
-it for the same account. Close and reopen Store after updating Store itself.
-
-The first migration for an existing 1.4-alpha installation needs a trusted
-one-time installation of the new account launcher, supported tty1 profile,
-and the first feature-capable Shell and Store. The older binary-only updater
-cannot install the launcher/profile by itself. A fresh full installation
-includes the launcher and profile. Keep system baselines as independent
-recovery copies; this feature does not offer to modify them. Older installations
-without the launcher still show the existing tty2 flow.
-
-If you need the system fallback explicitly, sign in as yourself, not as root:
-
-```sh
-cardputer-zero-user-update use-system shell
-cardputer-zero-user-update use-system store
-```
-
-These flags apply at next launch; replace `use-system` with `use-account`
-to try the account copy again. A verified Shell copy that failed to start
-stays rejected until a different signed copy is installed. System files,
-other accounts, and the system-level signature verifiers are never modified
-by these account commands.
