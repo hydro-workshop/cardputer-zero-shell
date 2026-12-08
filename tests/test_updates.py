@@ -243,11 +243,11 @@ class Updates(unittest.TestCase):
                 return 200, [], json.dumps(releases).encode()
             name = path.rsplit("/", 1)[-1]
             if host == "github.com":
-                self.assertEqual(path, f'/{M["REPO"]}/releases/download/v1.10-alpha/{name}')
+                self.assertEqual(path, f'/{M["REPO_NAMES"][0]}/releases/download/v1.10-alpha/{name}')
                 return 302, [f"https://{approved}{cdn}{name}"], b""
             self.assertEqual((host, path), (approved, cdn + name))
             return 200, [], assets[name]
-        with patch.dict(G, request=request):
+        with patch.dict(G, release_repo=lambda: M["REPO_NAMES"][0], request=request):
             self.assertEqual(M["fetch_check"]("1.1-alpha"), "AVAILABLE 1.10-alpha")
             self.assertEqual(len(requests), 5)
             self.assertFalse(any(M["PAYLOAD"] in item[1] for item in requests))
@@ -256,6 +256,30 @@ class Updates(unittest.TestCase):
         self.assertEqual(self.bundle.read_bytes(), self.pack(assets))
         self.assertEqual(self.tx(), "Installed UI 1.10-alpha")
 
+    def test_repository_follow_uses_pinned_id_and_only_approved_names(self):
+        release_repo = M["release_repo"]
+        release_repo.cache_clear()
+        try:
+            for identity, owner, valid in (
+                (M["REPO_ID"], M["REPO_NAMES"][0], True),
+                (M["REPO_ID"], M["REPO_NAMES"][1], True),
+                (M["REPO_ID"] + 1, M["REPO_NAMES"][1], False),
+                (M["REPO_ID"], "unknown/cardputer-zero-shell", False),
+            ):
+                release_repo.cache_clear()
+                with self.subTest(owner=owner, identity=identity), patch.dict(
+                        G, request=unittest.mock.Mock(return_value=(200, [], json.dumps(
+                        {"id": identity, "full_name": owner}).encode()))):
+                    if valid:
+                        self.assertEqual(release_repo(), owner)
+                    else:
+                        with self.assertRaisesRegex(ERROR, "Unexpected GitHub release repository"):
+                            release_repo()
+                    G["request"].assert_called_once_with(
+                        "api.github.com", M["REPO_PATH"], 256 * 1024, api=True)
+        finally:
+            release_repo.cache_clear()
+
     def test_release_asset_redirect_paths(self):
         host = "release-assets.githubusercontent.com"
         for path in ("/github-production-release-asset-123/asset",
@@ -263,7 +287,7 @@ class Updates(unittest.TestCase):
                      "/future/cdn/layout/asset"):
             target = path + "?name=cardputer%2Dzero&token=A%2FB"
             responses = [(302, [f"https://{host}{target}"], b""), (200, [], b"asset")]
-            with self.subTest(path=path), patch.dict(G, request=unittest.mock.Mock(side_effect=responses)):
+            with self.subTest(path=path), patch.dict(G, release_repo=lambda: M["REPO_NAMES"][0], request=unittest.mock.Mock(side_effect=responses)):
                 self.assertEqual(M["fetch"]("1.2-alpha", M["MANIFEST"], 256), b"asset")
                 self.assertEqual(G["request"].call_count, 2)
                 G["request"].assert_called_with(host, target, 256)
@@ -278,7 +302,7 @@ class Updates(unittest.TestCase):
             f"https://{host}/asset\\more", f"https://{host}/invalid%2X", f"https://{host}/invalid[]",
             f"https://{host}/" + "x" * 8192, "https://[invalid/asset",
         ):
-            with self.subTest(url=url[:128]), patch.dict(G, request=unittest.mock.Mock(
+            with self.subTest(url=url[:128]), patch.dict(G, release_repo=lambda: M["REPO_NAMES"][0], request=unittest.mock.Mock(
                     return_value=(302, [url], b""))):
                 with self.assertRaisesRegex(ERROR, "Invalid GitHub asset redirect"):
                     M["fetch"]("1.2-alpha", M["MANIFEST"], 256)
@@ -287,12 +311,12 @@ class Updates(unittest.TestCase):
     def test_redirect_is_followed_at_most_once(self):
         url = "https://release-assets.githubusercontent.com/asset"
         responses = [(302, [url], b""), (307, [url], b"")]
-        with patch.dict(G, request=unittest.mock.Mock(side_effect=responses)):
+        with patch.dict(G, release_repo=lambda: M["REPO_NAMES"][0], request=unittest.mock.Mock(side_effect=responses)):
             with self.assertRaisesRegex(ERROR, "GitHub update asset unavailable"):
                 M["fetch"]("1.2-alpha", M["MANIFEST"], 256)
             self.assertEqual(G["request"].call_count, 2)
         for locations in ([], [url, url]):
-            with self.subTest(locations=locations), patch.dict(G, request=unittest.mock.Mock(
+            with self.subTest(locations=locations), patch.dict(G, release_repo=lambda: M["REPO_NAMES"][0], request=unittest.mock.Mock(
                     return_value=(302, locations, b""))):
                 with self.assertRaisesRegex(ERROR, "Invalid GitHub asset redirect"):
                     M["fetch"]("1.2-alpha", M["MANIFEST"], 256)
@@ -304,10 +328,10 @@ class Updates(unittest.TestCase):
             (302, ["https://release-assets.githubusercontent.com@invalid.example/github-production-release-asset-y"], b""),
             (302, ["http://release-assets.githubusercontent.com/github-production-release-asset-y"], b""),
         ):
-            with self.subTest(response=response), patch.dict(G, request=lambda *_: response):
+            with self.subTest(response=response), patch.dict(G, release_repo=lambda: M["REPO_NAMES"][0], request=lambda *_: response):
                 with self.assertRaisesRegex(ERROR, "GitHub"):
                     M["fetch"]("1.2-alpha", M["MANIFEST"], 256)
-        with patch.dict(G, request=lambda *_, **__: (403, [], b"")):
+        with patch.dict(G, release_repo=lambda: M["REPO_NAMES"][0], request=lambda *_, **__: (403, [], b"")):
             with self.assertRaisesRegex(ERROR, "release list unavailable"):
                 M["fetch_check"]("1.1-alpha")
         with patch.object(G["http"].client,

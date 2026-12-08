@@ -194,3 +194,7 @@ check should report that the installed version is up to date. Use tty2 for
 an on-device smoke test of the normal sudo and SELinux behavior. A rollback
 to 1.0-alpha removes access to the Updates screen, so return to 1.1-alpha
 using the tty2 rollback command again.
+
+### GitHub organization move
+
+Install Shell 1.20-alpha before the move. Its signed executable carries the read-only update checker and downloader, which resolve the allowlisted release path from the permanent GitHub repository ID. The existing account installer still verifies the staged signed bundle and applies it. This does not require replacing the system updater to migrate from the current account-managed release. Install Store 1.4-alpha separately from Store to keep its catalogue reachable.

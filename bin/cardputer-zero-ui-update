@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import http.client
 import json
+from functools import lru_cache
 import os
 from pathlib import Path
 import platform
@@ -20,8 +21,10 @@ import sys
 import tempfile
 from urllib.parse import urlsplit
 
-REPO = "hydro-workshop/cardputer-zero-shell"
-RELEASES = f"/repos/{REPO}/releases?per_page=30"
+REPO_ID = 1477364393
+REPO_PATH = f"/repositories/{REPO_ID}"
+RELEASES = f"{REPO_PATH}/releases?per_page=30"
+REPO_NAMES = ("hydro-workshop/cardputer-zero-shell", "zervelop/cardputer-zero-shell")
 MANIFEST = "cardputer-zero-ui-update.manifest"
 SIGNATURE = MANIFEST + ".sig"
 PAYLOAD = "cardputer-zero-ui-update.bin"
@@ -281,10 +284,23 @@ def select_release(data):
     return max(found)[1] if found else None
 
 
+@lru_cache(maxsize=1)
+def release_repo():
+    status, _, data = request("api.github.com", REPO_PATH, 256 * 1024, api=True)
+    require(status == 200, "GitHub repository lookup unavailable")
+    try:
+        item = json.loads(data)
+    except (ValueError, UnicodeError) as error:
+        raise UpdateError("Invalid GitHub repository response") from error
+    require(type(item) is dict and type(item.get("id")) is int and item["id"] == REPO_ID
+            and item.get("full_name") in REPO_NAMES, "Unexpected GitHub release repository")
+    return item["full_name"]
+
+
 def fetch(text, name, limit):
     version(text)
     require(name in NAMES, "Unsupported update asset")
-    status, locations, data = request("github.com", f"/{REPO}/releases/download/v{text}/{name}", limit)
+    status, locations, data = request("github.com", f"/{release_repo()}/releases/download/v{text}/{name}", limit)
     if status in (301, 302, 303, 307, 308):
         require(len(locations) == 1, "Invalid GitHub asset redirect")
         url = locations[0]

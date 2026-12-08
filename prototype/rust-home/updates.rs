@@ -1,5 +1,6 @@
 use std::{io::Read, os::{fd::AsRawFd, unix::fs::MetadataExt}, process::{Child, Command, Stdio}};
 
+#[cfg(cz_test)]
 const HELPER: &str = "/usr/local/bin/cardputer-zero-ui-update";
 pub const USER_HELPER: &str = "/usr/local/bin/cardputer-zero-user-update";
 
@@ -57,12 +58,24 @@ impl Updates {
             };
             return;
         }
+        #[cfg(cz_test)]
         let program = std::ffi::OsString::from(if matches!(&operation, Operation::Install(_)) { USER_HELPER } else { HELPER });
         #[cfg(cz_test)]
         let program = std::env::var_os(if matches!(&operation, Operation::Install(_)) {
             "CZ_TEST_USER_UPDATE_HELPER"
         } else { "CZ_TEST_UPDATE_HELPER" }).unwrap_or(program);
+        #[cfg(cz_test)]
         let mut command = Command::new(program);
+        #[cfg(not(cz_test))]
+        let mut command = if matches!(&operation, Operation::Install(_)) {
+            Command::new(USER_HELPER)
+        } else {
+            // The signed OTA ELF carries the network helper. Previous installs
+            // can update it without replacing their root-owned installer.
+            let mut python = Command::new("/usr/bin/python3");
+            python.args(["-IB", "-c", include_str!("../../bin/cardputer-zero-ui-update")]);
+            python
+        };
         command.env_clear();
         let current = crate::VERSION.trim();
         match &operation {
